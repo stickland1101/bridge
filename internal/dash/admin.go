@@ -137,6 +137,21 @@ func newSalt() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// RoleOf 返回指定用户的角色；不存在返回空串。
+func (s *AdminStore) RoleOf(user string) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, u := range s.file.Users {
+		if u.User == user {
+			return u.Role
+		}
+	}
+	return ""
+}
+
 // ListUsers 返回账号列表（脱敏，不含 hash/salt）。
 func (s *AdminStore) ListUsers() []map[string]string {
 	s.mu.RLock()

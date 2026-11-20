@@ -90,6 +90,12 @@ type Config struct {
 
 	AdminStore *AdminStore // 管理员/审计（可选，nil 表示不启用写接口鉴权增强）
 	LogStore   *LogStore   // 日志源（可选，nil 表示不启用日志页）
+
+	// TrustProxy 信任反向代理透传的 X-Forwarded-User（仅当请求来自回环）。
+	// 用于「nginx 已做 basic auth、dash 只负责角色映射」的部署：
+	// 浏览器 → nginx(basic auth) → dash(回环)，nginx 认证通过后把用户名放进头，
+	// dash 据此认定 admin。因 dash 只监听回环，外部无法伪造该头。
+	TrustProxy bool
 }
 
 // Collector 定时采集并保留环形历史。
@@ -364,19 +370,50 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 		}
 	})
 
-	// 认证：优先用 AdminStore 多账号；否则回退到旧的 single user:pass。
+	// 认证：信任代理 > AdminStore 多账号 > 旧的 single user:pass。
 	var auth http.Handler = mux
 	var user, pass string
 	if authSpec != "" {
 		user, pass, _ = strings.Cut(authSpec, ":")
 	}
-	if c.cfg.AdminStore != nil && (c.cfg.AdminStore.Enabled() || user != "") {
+	if c.cfg.TrustProxy {
+		// 反向代理模式：信任 nginx 透传的 X-Forwarded-User（仅回环来源）。
+		auth = c.proxyAuth(mux, c.cfg.AdminStore)
+	} else if c.cfg.AdminStore != nil && (c.cfg.AdminStore.Enabled() || user != "") {
 		st := c.cfg.AdminStore
 		auth = c.authMiddleware(mux, st, user, pass)
 	} else if authSpec != "" {
 		auth = singleAuth(mux, user, pass)
 	}
 	return auth
+}
+
+// proxyAuth 信任反向代理透传的用户名（仅回环来源）。角色优先从 admins.json
+// 查（可用账号文件精细控制谁有管理权）；账号文件不存在则该用户视为 admin。
+func (c *Collector) proxyAuth(next http.Handler, st *AdminStore) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := r.Header.Get("X-Forwarded-User")
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		ip := net.ParseIP(host)
+		loopback := ip != nil && ip.IsLoopback()
+		if user == "" || !loopback {
+			w.Header().Set("WWW-Authenticate", `Basic realm="bridge dash"`)
+			http.Error(w, "401 unauthorized (proxy auth required)", http.StatusUnauthorized)
+			return
+		}
+		role := RoleAdmin
+		if st != nil && st.Enabled() {
+			if p := st.RoleOf(user); p != "" {
+				role = p
+			} else {
+				// 账号文件存在但该用户不在表中：拒绝。
+				http.Error(w, "403 user not allowed", http.StatusForbidden)
+				return
+			}
+		}
+		ctx := context.WithValue(r.Context(), principalKey{}, &Principal{User: user, Role: role})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // viewerOf 构造当前访问者身份。

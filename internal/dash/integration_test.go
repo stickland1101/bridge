@@ -166,3 +166,74 @@ func TestIntegrationFallbackMode(t *testing.T) {
 		t.Fatalf("回退模式 me 异常: %+v", snap.Me)
 	}
 }
+
+func TestIntegrationProxyAuth(t *testing.T) {
+	col, _, _ := newTestCollector(t)
+	col.cfg.TrustProxy = true
+	h := col.Handler("")
+
+	// 非回环来源 → 401（模拟外部伪造）
+	req := httptest.NewRequest("GET", "/api/state", nil)
+	req.RemoteAddr = "8.8.8.8:1234"
+	req.Header.Set("X-Forwarded-User", "admin")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 401 {
+		t.Fatalf("非回环来源应 401, got %d", w.Code)
+	}
+
+	// 回环 + 已授权用户（admin 在账号表中）→ admin
+	req = httptest.NewRequest("GET", "/api/state", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("X-Forwarded-User", "admin")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("回环代理认证应 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var snap Snapshot
+	json.Unmarshal(w.Body.Bytes(), &snap)
+	if !snap.Me.IsAdmin || snap.Me.User != "admin" {
+		t.Fatalf("代理 admin 身份异常: %+v", snap.Me)
+	}
+
+	// 回环 + viewer 用户 → 只读
+	req = httptest.NewRequest("GET", "/api/state", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("X-Forwarded-User", "view")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	snap = Snapshot{}
+	json.Unmarshal(w.Body.Bytes(), &snap)
+	if snap.Me.IsAdmin || snap.Me.Role != RoleViewer {
+		t.Fatalf("代理 viewer 身份异常: %+v", snap.Me)
+	}
+
+	// 回环 + 不在账号表中的用户 → 403
+	req = httptest.NewRequest("GET", "/api/state", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("X-Forwarded-User", "stranger")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 403 {
+		t.Fatalf("未知用户应 403, got %d", w.Code)
+	}
+
+	// 无账号文件时：回环代理用户视为 admin（nginx 已认证即可）
+	st2, _ := NewAdminStore("", "", "", "")
+	col2 := New(loadRouter(t, ""), Config{TrustProxy: true, AdminStore: st2})
+	h2 := col2.Handler("")
+	req = httptest.NewRequest("GET", "/api/state", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("X-Forwarded-User", "collin")
+	w = httptest.NewRecorder()
+	h2.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("无账号文件代理认证应 200, got %d", w.Code)
+	}
+	snap = Snapshot{}
+	json.Unmarshal(w.Body.Bytes(), &snap)
+	if !snap.Me.IsAdmin {
+		t.Fatalf("无账号文件时代理用户应为 admin: %+v", snap.Me)
+	}
+}

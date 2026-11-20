@@ -35,6 +35,7 @@ func cmdDash(args []string) {
 	adminFile := fs.String("admin-file", defaultDashAdminFile(), "管理员账号文件（空=仅用 -auth 单账号）")
 	auditFile := fs.String("audit-file", defaultDashAuditFile(), "审计日志文件")
 	logsFile := fs.String("logs-file", defaultDashLogsFile(), "日志源配置文件")
+	trustProxy := fs.Bool("trust-proxy-auth", false, "信任反向代理透传的 X-Forwarded-User（仅回环来源，用于 nginx 已做 basic auth 的场景）")
 	fs.Parse(args)
 
 	opts := dash.Options{Listen: *listen, Interval: time.Duration(*interval) * time.Second, Auth: *auth}
@@ -69,6 +70,7 @@ func cmdDash(args []string) {
 		Version:    "v" + Version,
 		AdminStore: adminStore,
 		LogStore:   logStore,
+		TrustProxy: *trustProxy,
 		LocalSys: func() proto.SysInfo {
 			return server.CollectSysInfo("local", "/")
 		},
