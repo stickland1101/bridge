@@ -102,9 +102,14 @@ type Health struct {
 	MaxSessions  int    `json:"max_sessions"`
 	SessionIdleS int    `json:"session_idle_s"` // 空闲会话回收阈值（秒）
 	Session      bool   `json:"session"`
-	Host         string `json:"host"`
-	ErrText      string `json:"-"`
-	LatencyM     int64  `json:"-"`
+	// 会话韧性（R1/P2）可观测字段。
+	SessionResume     bool   `json:"session_resume"`       // 是否启用可恢复会话
+	SessionGraceS     int    `json:"session_grace_s"`      // detach 保活宽限期（秒）
+	ResumableSessions int    `json:"resumable_sessions"`   // 当前存活的可恢复会话数
+	SessionQueueWaitS int    `json:"session_queue_wait_s"` // 排队等待上限（秒）
+	Host              string `json:"host"`
+	ErrText           string `json:"-"`
+	LatencyM          int64  `json:"-"`
 }
 
 // Health 发起健康检查（免签名，方便探针）。
@@ -309,6 +314,17 @@ func (c *Client) Exec(ctx context.Context, r ExecReq, onEvent func(Event)) (int,
 
 // Session 建立双工会话，返回已连接的 WS。
 func (c *Client) Session(ctx context.Context, cwd string, argv []string) (*websocket.Conn, error) {
+	return c.sessionWithQuery(ctx, cwd, argv, nil)
+}
+
+// SessionResumable 建立一条启用可恢复会话（R1）的 WS。
+// 老的 server 会忽略 resume 参数并走旧路径；新 server 启用 grace 后走解耦路径。
+func (c *Client) SessionResumable(ctx context.Context, cwd string, argv []string) (*websocket.Conn, error) {
+	return c.sessionWithQuery(ctx, cwd, argv, map[string]string{"resume": "1"})
+}
+
+// sessionWithQuery 是 Session 的实现，extra 用于附加额外 query（如 resume=1）。
+func (c *Client) sessionWithQuery(ctx context.Context, cwd string, argv []string, extra map[string]string) (*websocket.Conn, error) {
 	u, err := url.Parse(c.B.URL)
 	if err != nil {
 		return nil, err
@@ -327,6 +343,9 @@ func (c *Client) Session(ctx context.Context, cwd string, argv []string) (*webso
 	q.Set("cwd", cwd)
 	for _, a := range argv {
 		q.Add("arg", a)
+	}
+	for k, v := range extra {
+		q.Set(k, v)
 	}
 	u.RawQuery = q.Encode()
 

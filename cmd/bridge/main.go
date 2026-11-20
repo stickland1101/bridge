@@ -49,6 +49,8 @@ func main() {
 		cmdDash(os.Args[2:])
 	case "sync":
 		cmdSync(os.Args[2:])
+	case "session":
+		cmdSession(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Printf("bridge %s\n", Version)
 	case "help", "-h", "--help":
@@ -71,6 +73,7 @@ func usage() {
   bridge status  [-v]
   bridge dash    -listen 127.0.0.1:8765 [-auth user:pass]
   bridge sync     push|pull <local-dir>
+  bridge session  list|status           # 会话容量与韧性配置可观测
 
 环境变量:
   BRIDGE_CONFIG       后端配置文件 (默认 ~/.config/bridge/backends.json)

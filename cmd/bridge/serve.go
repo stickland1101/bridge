@@ -39,6 +39,9 @@ func cmdServe(args []string) {
 	maxJobs := fs.Int("max-jobs", 4, "并发任务上限")
 	maxSessions := fs.Int("max-sessions", 0, "并发会话上限；0 表示与 -max-jobs 相同")
 	sessionIdle := fs.Duration("session-idle", 0, "会话空闲回收时长（如 40m）；0 表示不回收（env BRIDGE_SESSION_IDLE）")
+	sessionGrace := fs.Duration("session-detach-grace", 0, "client 断线后会话保活宽限期（如 90s）；0 表示关闭可恢复会话（env BRIDGE_SESSION_DETACH_GRACE）")
+	replayCap := fs.Int("session-replay-cap", 512, "可恢复会话的重放缓冲容量（帧数）")
+	queueWait := fs.Duration("session-queue-wait", 0, "会话槽位满时排队等待最长时间（如 2m）；0 表示不排队（env BRIDGE_SESSION_QUEUE_WAIT）")
 	timeout := fs.Duration("timeout", 15*time.Minute, "单任务默认超时")
 	maxOut := fs.Int64("max-output", 8<<20, "单任务输出上限（字节）")
 	execLinger := fs.Duration("exec-linger", 0, "任务 exit 帧后继续持有连接多久（如 250ms），给慢链路留出最后一帧的送达时间")
@@ -53,6 +56,20 @@ func cmdServe(args []string) {
 		if s := strings.TrimSpace(os.Getenv("BRIDGE_SESSION_IDLE")); s != "" {
 			if d, err := time.ParseDuration(s); err == nil && d > 0 {
 				*sessionIdle = d
+			}
+		}
+	}
+	if *sessionGrace == 0 {
+		if s := strings.TrimSpace(os.Getenv("BRIDGE_SESSION_DETACH_GRACE")); s != "" {
+			if d, err := time.ParseDuration(s); err == nil && d > 0 {
+				*sessionGrace = d
+			}
+		}
+	}
+	if *queueWait == 0 {
+		if s := strings.TrimSpace(os.Getenv("BRIDGE_SESSION_QUEUE_WAIT")); s != "" {
+			if d, err := time.ParseDuration(s); err == nil && d > 0 {
+				*queueWait = d
 			}
 		}
 	}
@@ -82,17 +99,20 @@ func cmdServe(args []string) {
 	}
 
 	cfg := server.Config{
-		Name:         *name,
-		Token:        token,
-		AllowedRoots: rootList,
-		MaxJobs:      *maxJobs,
-		MaxSessions:  *maxSessions,
-		SessionIdle:  *sessionIdle,
-		JobTimeout:   *timeout,
-		MaxOutput:    *maxOut,
-		ExecLinger:   *execLinger,
-		AllowSession: *session,
-		ReadOnly:     *readOnly,
+		Name:               *name,
+		Token:              token,
+		AllowedRoots:       rootList,
+		MaxJobs:            *maxJobs,
+		MaxSessions:        *maxSessions,
+		SessionIdle:        *sessionIdle,
+		JobTimeout:         *timeout,
+		MaxOutput:          *maxOut,
+		ExecLinger:         *execLinger,
+		AllowSession:       *session,
+		ReadOnly:           *readOnly,
+		SessionDetachGrace: *sessionGrace,
+		SessionReplayCap:   *replayCap,
+		SessionQueueWait:   *queueWait,
 	}
 	handler := server.New(cfg).Handler()
 

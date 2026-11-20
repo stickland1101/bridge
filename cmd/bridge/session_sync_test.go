@@ -153,3 +153,57 @@ func TestTrackerSeesSessionFile(t *testing.T) {
 		t.Fatalf("path=%q id=%q", tr.Path(), tr.ID())
 	}
 }
+
+// 断线重连后：执行端在断开期间追加的内容应被 reconcile 合并回本地。
+func TestReconcileIncrementalPullsRemoteAppend(t *testing.T) {
+	cwd, _, c := testSessionEnv(t)
+	remoteCwd := "/work/project"
+	localPath, _ := writeLocalSession(t, cwd, "sess-r", cwd, `{"type":"message","id":"m1"}`+"\n")
+	plan := sessionfile.Plan{Kind: sessionfile.KindPath, LocalPath: localPath, ExpectedID: "sess-r", HasLocal: true}
+	remotePath := plan.RemotePath(remoteCwd)
+	// 远端 = 本地前缀 + 断开期间追加的两条。
+	remote := []byte(`{"type":"session","id":"sess-r","cwd":"` + remoteCwd + `"}` + "\n" +
+		`{"type":"message","id":"m1"}` + "\n" +
+		`{"type":"message","id":"m2","content":"while-disconnected"}` + "\n")
+	if err := sessionfile.WriteLocal(remotePath, remote); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSessionIncremental(context.Background(), c, plan, cwd, remoteCwd, remotePath, &logger{})
+	local, _ := os.ReadFile(localPath)
+	if !strings.Contains(string(local), "while-disconnected") {
+		t.Fatalf("远端追加未合并回本地: %s", local)
+	}
+	if h, _ := sessionfile.ReadHeader(local); h.Cwd != cwd {
+		t.Fatalf("本地 header cwd 应保留本地值: %q", h.Cwd)
+	}
+}
+
+// 真分叉：两侧各自追加不同内容，reconcile 应保留两者并写 .conflict。
+func TestReconcileIncrementalDivergenceKeepsConflict(t *testing.T) {
+	cwd, _, c := testSessionEnv(t)
+	remoteCwd := "/work/project"
+	localPath, _ := writeLocalSession(t, cwd, "sess-d", cwd, `{"type":"message","id":"m1"}`+"\n")
+	plan := sessionfile.Plan{Kind: sessionfile.KindPath, LocalPath: localPath, ExpectedID: "sess-d", HasLocal: true}
+	remotePath := plan.RemotePath(remoteCwd)
+	remote := []byte(`{"type":"session","id":"sess-d","cwd":"` + remoteCwd + `"}` + "\n" +
+		`{"type":"message","id":"m1"}` + "\n" +
+		`{"type":"message","id":"remote-only"}` + "\n")
+	if err := sessionfile.WriteLocal(remotePath, remote); err != nil {
+		t.Fatal(err)
+	}
+	// 本地也追加一条不同的（模拟双端并发写）。
+	localNow, _ := os.ReadFile(localPath)
+	localNow = append(localNow, []byte(`{"type":"message","id":"local-only"}`+"\n")...)
+	if err := sessionfile.WriteLocal(localPath, localNow); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSessionIncremental(context.Background(), c, plan, cwd, remoteCwd, remotePath, &logger{})
+	merged, _ := os.ReadFile(localPath)
+	if !strings.Contains(string(merged), "local-only") || !strings.Contains(string(merged), "remote-only") {
+		t.Fatalf("分叉合并应保留两侧: %s", merged)
+	}
+	conflict, err := os.ReadFile(localPath + ".conflict")
+	if err != nil || !strings.Contains(string(conflict), "diverged") {
+		t.Fatalf("应写 .conflict 告警: err=%v content=%s", err, conflict)
+	}
+}

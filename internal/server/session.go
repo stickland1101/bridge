@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -26,6 +27,13 @@ import (
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.AllowSession {
 		http.Error(w, "sessions disabled", http.StatusForbidden)
+		return
+	}
+	// 会话韧性（R1）：client 显式请求 resume=1 且服务端配置了 detach 宽限期时，
+	// 走「连接与进程解耦」的可恢复路径。未带参数或宽限期为 0 时保持旧行为，
+	// 保证旧 client / 旧部署字节级兼容。
+	if r.URL.Query().Get("resume") == "1" && s.cfg.SessionDetachGrace > 0 {
+		s.handleResumableSession(w, r)
 		return
 	}
 	q := r.URL.Query()
@@ -53,9 +61,20 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	if err := s.acquireSession(ctx); err != nil {
+	// 槽位满时排队等待（P2）；onQueued 发 Welcome 帧反馈排队位置。
+	// 旧 client 不认识 Welcome 帧会忽略，继续等待，行为兼容。
+	queuedNotified := false
+	if err := s.waitSessionSlot(ctx, func(pos int) {
+		queuedNotified = true
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = conn.WriteMessage(websocket.BinaryMessage,
+			proto.WelcomeFrame(proto.Welcome{Reason: fmt.Sprintf("queued:%d", pos)}))
+	}); err != nil {
 		writeAndClose(conn, websocket.CloseTryAgainLater, "busy")
 		return
+	}
+	if queuedNotified {
+		logf("session dequeued backend=%s cwd=%s", s.cfg.Name, cwd)
 	}
 	defer s.releaseSession()
 

@@ -39,6 +39,13 @@ type Config struct {
 	AllowSession bool          // 是否允许长驻会话
 	ReadOnly     bool          // 只读模式：拒绝一切写操作（fs put / exec）
 	ExecLinger   time.Duration // exit 帧后继续持有连接的时间，给慢链路留最后一帧；0 表示立即关
+
+	// 会话韧性（R1：client 断开、host 存活）。默认全 0 = 关闭，保持旧行为。
+	// 打开后：client 断开不立即杀进程，进入 SUSPENDED 保活 grace 时长，
+	// 输出进 replay buffer；带 resume_token 重连可 attach 续传；超时才回收。
+	SessionDetachGrace time.Duration // client 断开后的保活宽限期；0 表示关闭（断开即杀，旧行为）
+	SessionReplayCap   int           // 每会话 replay 环形缓冲容量；0 用默认 512
+	SessionQueueWait   time.Duration // 会话槽位满时排队等待的最长时间；0 表示不排队（旧行为：直接 busy）
 }
 
 // Server 是执行端 HTTP 服务。
@@ -51,6 +58,8 @@ type Server struct {
 	active   int64           // 已占任务槽
 	sessions int64           // 已占会话槽
 	probe    *sysprobe.Probe // 主机画像采集（保住上次采样才能算 cpu%/网速）
+
+	smgr *sessionManager // 可恢复会话注册表（R1）；默认关闭时不使用
 }
 
 // New 构造服务端。
@@ -93,6 +102,7 @@ func New(cfg Config) *Server {
 			},
 		},
 		probe: sysprobe.New(),
+		smgr:  newSessionManager(),
 	}
 }
 
@@ -184,16 +194,20 @@ func fmtPct(v float64) string {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"ok":             true,
-		"name":           s.cfg.Name,
-		"uptime_s":       int(time.Since(s.started).Seconds()),
-		"active":         atomic.LoadInt64(&s.active),
-		"max_jobs":       s.cfg.MaxJobs,
-		"sessions":       atomic.LoadInt64(&s.sessions),
-		"max_sessions":   s.cfg.MaxSessions,
-		"session_idle_s": int(s.cfg.SessionIdle.Seconds()),
-		"session":        s.cfg.AllowSession,
-		"host":           hostname(),
+		"ok":                   true,
+		"name":                 s.cfg.Name,
+		"uptime_s":             int(time.Since(s.started).Seconds()),
+		"active":               atomic.LoadInt64(&s.active),
+		"max_jobs":             s.cfg.MaxJobs,
+		"sessions":             atomic.LoadInt64(&s.sessions),
+		"max_sessions":         s.cfg.MaxSessions,
+		"session_idle_s":       int(s.cfg.SessionIdle.Seconds()),
+		"session":              s.cfg.AllowSession,
+		"session_resume":       s.cfg.SessionDetachGrace > 0,
+		"session_grace_s":      int(s.cfg.SessionDetachGrace.Seconds()),
+		"resumable_sessions":   s.smgr.count(),
+		"session_queue_wait_s": int(s.cfg.SessionQueueWait.Seconds()),
+		"host":                 hostname(),
 	})
 }
 
@@ -253,6 +267,51 @@ func (s *Server) acquireSession(ctx context.Context) error {
 func (s *Server) releaseSession() {
 	<-s.ssem
 	atomic.AddInt64(&s.sessions, -1)
+}
+
+// tryAcquireSessionSlot 非阻塞尝试拿会话槽位。
+func (s *Server) tryAcquireSessionSlot() bool {
+	select {
+	case s.ssem <- struct{}{}:
+		atomic.AddInt64(&s.sessions, 1)
+		return true
+	default:
+		return false
+	}
+}
+
+// waitSessionSlot 在槽位满时排队等待（P2：超容量挂起排队，借鉴 Slurm）。
+//
+// onQueued 每次等待轮次被调用一次（position 递增），用于向 client 反馈"排队中 + 位置"。
+// 拿到槽位返回 nil；超过 SessionQueueWait 或 context 取消返回 error（调用方回 busy）。
+// SessionQueueWait<=0 时不等待，直接返回错误（保持旧行为）。
+func (s *Server) waitSessionSlot(ctx context.Context, onQueued func(pos int)) error {
+	if s.tryAcquireSessionSlot() {
+		return nil
+	}
+	if s.cfg.SessionQueueWait <= 0 {
+		return errors.New("busy")
+	}
+	deadline := time.Now().Add(s.cfg.SessionQueueWait)
+	for pos := 1; ; pos++ {
+		if onQueued != nil {
+			onQueued(pos)
+		}
+		d := 200*time.Millisecond + time.Duration(pos%5)*100*time.Millisecond
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+		if s.tryAcquireSessionSlot() {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("queue timeout")
+		}
+	}
 }
 
 func logf(format string, args ...any) { log.Printf(format, args...) }

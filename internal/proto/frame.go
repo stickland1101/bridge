@@ -23,6 +23,15 @@ const (
 	TypeExit   byte = 0x04 // server -> client: 4 字节大端有符号退出码，随后连接关闭
 	TypeMeta   byte = 0x06 // server -> client: JSON Meta，会话建立后首帧
 	TypeCtrl   byte = 0x07 // client -> server: JSON Ctrl，窗口尺寸/信号
+
+	// 会话韧性扩展（0x08~0x0C），不碰热路径 0x01/0x02/0x03。
+	// 旧 client/server 不认识这些类型时会忽略（shim 的 switch 无 default 分支，
+	// server 侧对未知类型 continue），因此可独立、向后兼容地灰度启用。
+	TypeHello     byte = 0x08 // 双向: JSON Hello，握手/恢复点协商（首帧）
+	TypeWelcome   byte = 0x09 // server -> client: JSON Welcome，告知 resumed/head/resync
+	TypeSeq       byte = 0x0A // server -> client: 8 字节大端 seq，标记后续帧序号
+	TypeSnapshot  byte = 0x0B // server -> client: JSON/二进制 全量状态兜底
+	TypeHeartbeat byte = 0x0C // 双向: JSON Heartbeat，保活 + RTT 测量
 )
 
 // MaxFrame 单帧上限，防止恶意方用超大帧耗尽内存。

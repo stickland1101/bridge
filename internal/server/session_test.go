@@ -152,3 +152,17 @@ func TestHealthReportsSessionCapacity(t *testing.T) {
 		t.Fatalf("容量字段不对: jobs=%d/%d sess=%d/%d", h.Active, h.MaxJobs, h.Sessions, h.MaxSessions)
 	}
 }
+
+// health 应暴露会话韧性配置（P0 可观测），供 bridge session 子命令读取。
+func TestHealthReportsResilienceFields(t *testing.T) {
+	srv := newTestServer(t, Config{
+		MaxJobs: 3, MaxSessions: 5, AllowSession: true,
+		SessionDetachGrace: 90 * time.Second,
+		SessionReplayCap:   256,
+		SessionQueueWait:   2 * time.Minute,
+	})
+	h := healthOf(t, srv)
+	if !h.SessionResume || h.SessionGraceS != 90 || h.SessionQueueWaitS != 120 {
+		t.Fatalf("韧性字段不对: resume=%v grace=%d queue=%d", h.SessionResume, h.SessionGraceS, h.SessionQueueWaitS)
+	}
+}

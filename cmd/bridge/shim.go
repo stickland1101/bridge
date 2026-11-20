@@ -129,6 +129,47 @@ func cmdShim(args []string) {
 				argv = append([]string{remoteBin}, sessPlan.RemoteArgv(args, rp)...)
 			}
 		}
+		// 断联韧性（R1）：BRIDGE_SHIM_RESUME=1 时用带 Hello 握手 + full-jitter
+		// 重连的 resilient pump；否则保持原 pump，字节级兼容旧行为。
+		if envOr("BRIDGE_SHIM_RESUME", "0") == "1" {
+			rp := &resilientPump{
+				dial: func(ctx context.Context) (*websocket.Conn, error) {
+					return c.SessionResumable(ctx, remoteCwd, argv)
+				},
+				stdinBuf: stdinBuf,
+				emit: func(kind byte, data []byte) {
+					if kind == proto.TypeStderr {
+						os.Stderr.Write(data)
+					} else {
+						os.Stdout.Write(data)
+					}
+				},
+				logf: logf.Printf,
+				cfg:  resilientConfigFromEnv(),
+			}
+			// 重连成功后触发文件增量同步（可选，默认关闭保守）。
+			if envOr("BRIDGE_SESSION_INCREMENTAL", "0") == "1" && sessionRemotePath != "" {
+				rp.onReconnect = func() {
+					rc, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer rcancel()
+					reconcileSessionIncremental(rc, c, sessPlan, cwd, remoteCwd, sessionRemotePath, logf)
+				}
+			}
+			logf.Printf("FORWARD-RESILIENT backend=%s url=%s dial_ms=%d", b.Name, b.URL, time.Since(start).Milliseconds())
+			res := rp.run(ctx)
+			if sessionRemotePath != "" {
+				pullCtx, pullCancel := context.WithTimeout(context.Background(), 60*time.Second)
+				finishSession(pullCtx, c, sessPlan, cwd, remoteCwd, sessionRemotePath, logf)
+				pullCancel()
+			}
+			logf.Printf("SHIM-OUT backend=%s code=%d fallback=%v total_ms=%d", b.Name, res.Code, res.Fallback, time.Since(start).Milliseconds())
+			if res.Fallback && fallback {
+				// 网络不可恢复且此前无输出：安全回落本地，不会重复输出。
+				execLocal(logf, localBin, args, stdinBuf)
+			}
+			os.Exit(res.Code)
+		}
+
 		conn, err := c.Session(ctx, remoteCwd, argv)
 		if err != nil {
 			logf.Printf("DIAL-FAIL backend=%s err=%v", b.Name, err)
@@ -146,7 +187,10 @@ func cmdShim(args []string) {
 		os.Exit(code)
 	}
 
-	logf.Printf("NO-BACKEND fallback=%v", fallback)
+	// 零执行器（no-executor）：没有任何远端候选时，分流整体不生效，
+	// 会话直接回落本地 agent——这是「未分流」的正常语义，不是故障。
+	// 不唤醒、不启停、不等待（与 design §7.1 一致）。
+	logf.Printf("NO-BACKEND no_executor=true not_offloaded=true fallback=%v", fallback)
 	if fallback {
 		execLocal(logf, localBin, args, stdinBuf)
 	}
@@ -243,6 +287,79 @@ func finishSession(ctx context.Context, c *client.Client, plan sessionfile.Plan,
 		logf.Printf("SESSION-PULL-ERR %v", werr)
 	} else {
 		logf.Printf("SESSION-PULL ok bytes=%d -> %s", len(payload), target)
+	}
+
+}
+
+// reconcileSessionIncremental 在断线重连成功后做一次「基于 cursor 的增量对齐」。
+//
+// 与 prepareSession（会话开始前）/finishSession（结束后）不同，它在会话进行中、
+// 每次成功 attach 后调用，让断开期间执行端追加的内容被合并回本地，
+// 实现「连通后同步、文件与连接解耦」（设计文档 §5）。
+// 真分叉时把两侧追加写到 .conflict 文件告警，绝不静默丢数据。
+func reconcileSessionIncremental(ctx context.Context, c *client.Client, plan sessionfile.Plan, cwd, remoteCwd, remotePath string, logf *logger) {
+	if remotePath == "" || !plan.Active() || plan.LocalPath == "" {
+		return
+	}
+	remote, err := c.GetFile(ctx, remotePath)
+	if err != nil || len(remote) == 0 {
+		logf.Printf("SESSION-RECONCILE-SKIP %v", err)
+		return
+	}
+	if h, ok := sessionfile.ReadHeader(remote); ok && plan.ExpectedID != "" && h.ID != plan.ExpectedID {
+		logf.Printf("SESSION-RECONCILE-SKIP id_mismatch got=%s want=%s", h.ID, plan.ExpectedID)
+		return
+	}
+	local, lerr := os.ReadFile(plan.LocalPath)
+	if lerr != nil {
+		local = nil
+	}
+	curLocal, curRemote := sessionfile.ComputeCursor(local), sessionfile.ComputeCursor(remote)
+	m := sessionfile.MergeJSONL(local, remote)
+	logf.Printf("SESSION-RECONCILE action=%s local_lines=%d/%s remote_lines=%d/%s",
+		m.Action, curLocal.Lines, curLocal.Hash[:8], curRemote.Lines, curRemote.Hash[:8])
+
+	switch m.Action {
+	case sessionfile.MergeEqual, sessionfile.MergeRemoteNewer:
+		// 远端更完整：拉回本地（header cwd 改回本地）。
+		payload := remote
+		if rewritten, ok := sessionfile.RewriteHeaderCwd(remote, cwd); ok {
+			payload = rewritten
+		}
+		if werr := sessionfile.WriteLocal(plan.LocalPath, payload); werr != nil {
+			logf.Printf("SESSION-RECONCILE-WRITE-ERR %v", werr)
+		}
+	case sessionfile.MergeLocalNewer:
+		// 本地更完整：推到远端（header cwd 改成远端）。
+		payload := local
+		if rewritten, ok := sessionfile.RewriteHeaderCwd(local, remoteCwd); ok {
+			payload = rewritten
+		}
+		dir := filepath.Dir(remotePath)
+		if perr := c.PutFile(ctx, dir, filepath.Base(remotePath), payload, 0o644); perr != nil {
+			logf.Printf("SESSION-RECONCILE-PUSH-ERR %v", perr)
+		}
+	case sessionfile.MergeDiverged:
+		// 真并发：写合并结果到本地 + 落 .conflict 供审计告警。
+		payload := m.Merged
+		if rewritten, ok := sessionfile.RewriteHeaderCwd(m.Merged, cwd); ok {
+			payload = rewritten
+		}
+		if werr := sessionfile.WriteLocal(plan.LocalPath, payload); werr != nil {
+			logf.Printf("SESSION-RECONCILE-WRITE-ERR %v", werr)
+		}
+		conflictPath := plan.LocalPath + ".conflict"
+		var cb bytes.Buffer
+		cb.WriteString("=== session file diverged; both tails preserved ===\n")
+		cb.WriteString("--- local tail ---\n")
+		cb.Write(m.LocalTail)
+		cb.WriteString("\n--- remote tail ---\n")
+		cb.Write(m.RemoteTail)
+		if werr := sessionfile.WriteLocal(conflictPath, cb.Bytes()); werr == nil {
+			logf.Printf("SESSION-RECONCILE-CONFLICT wrote %s", conflictPath)
+		}
+	case sessionfile.MergeConflict:
+		logf.Printf("SESSION-RECONCILE-CONFLICT different session ids, skipped")
 	}
 }
 
