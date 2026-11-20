@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,6 +109,44 @@ func TestSessionIdleReaped(t *testing.T) {
 		}
 	}
 	waitSessions(t, srv, 0)
+}
+
+// 静默长管道命令（timeout 1500 python ... | tail -30）在 idle 超时后不得被杀。
+// 用文件标记证明命令自然跑完：被 SIGKILL 时标记不会出现。
+func TestSessionIdleActiveNotKilled(t *testing.T) {
+	root := t.TempDir()
+	flag := filepath.Join(root, "TAIL_DONE")
+	srv := newTestServer(t, Config{
+		MaxJobs:      2,
+		MaxSessions:  2,
+		SessionIdle:  300 * time.Millisecond,
+		AllowSession: true,
+		AllowedRoots: []string{root},
+	})
+	// sh 是根进程，sleep 是它的子进程；sleep 期间零输出。
+	conn := dialSession(t, srv, root, "sh", "-c", fmt.Sprintf("sleep 1; echo DONE > %s", flag))
+	waitSessions(t, srv, 1)
+
+	// 客户端不读不写：服务端发的 ping 收不到 pong，read deadline 会超时，
+	// 触发 idle-active 判据（进程组仍有 sleep 子进程）——此时不得杀进程。
+	_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			break
+		}
+	}
+
+	// 等标记文件出现——命令跑完才会写。
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(flag); err == nil {
+			return // 命令自然完成，未被误杀
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("静默长命令被误杀：标记文件未出现")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // 会话不占任务槽：4 个空闲 pi 不应让 exec 被判成饱和。

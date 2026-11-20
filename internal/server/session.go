@@ -121,8 +121,13 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	// conn.ReadMessage 会永远阻塞，槽位和子进程一起泄漏——曾出现过 4/4 常驻饱和，
 	// 所有新会话被迫退回本机。这里用 ping/pong 做活性探测，超时就当断线处理。
 	idle := s.cfg.SessionIdle
+	// extend 是统一的活性续命入口：pong、客户端 ping、以及子进程输出帧都会调用它。
+	// 提到外层是为了让 send 闭包和输出 pump 也能复用——过去只读侧续命，
+	// 长任务静默几十分钟后突然吐结果时，写侧的瞬间读 deadline 已超时，
+	// 会被误判成断线而杀掉整组。
+	extend := func() {}
 	if idle > 0 {
-		extend := func() { _ = conn.SetReadDeadline(time.Now().Add(idle)) }
+		extend = func() { _ = conn.SetReadDeadline(time.Now().Add(idle)) }
 		extend()
 		conn.SetPongHandler(func(string) error { extend(); return nil })
 		// 客户端主动 ping 时，除了回 pong 也要续命（ReadMessage 回来后 deadline 已被消费掉）。
@@ -175,6 +180,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	send := func(b []byte) bool {
 		select {
 		case out <- b:
+			extend() // 有输出即活跃，为静默中的长任务续命
 			return true
 		case <-closed:
 			return false
@@ -217,11 +223,26 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		for {
 			mt, data, err := conn.ReadMessage()
 			if err != nil {
-				shutdown()
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				if ne, ok := err.(net.Error); ok && ne.Timeout() {
-					logf("session idle-reap backend=%s pid=%d idle=%s cwd=%s", s.cfg.Name, cmd.Process.Pid, idle, cwd)
+				ne, isNetErr := err.(net.Error)
+				timedOut := isNetErr && ne.Timeout()
+				if timedOut && idle > 0 && groupIsActive(cmd.Process.Pid) {
+					// 读侧超时，但进程组还有子进程在跑——这是静默执行的长管道
+					// 命令（timeout 1500 python ... | tail -30）：上游算几十分钟、
+					// 下游 tail 攒到最后才吐末尾行，全程零帧，被"消息间隔"误判。
+					// 绝不杀进程：只退出读循环（gorilla 读超时后连接不可复用），
+					// 写侧与输出 pump 继续工作，等命令自然结束并正常下发 exit 帧，
+					// tail 因此有机会输出末尾 30 行。运行期本就不会有 stdin/Ctrl，
+					// 故放弃读侧不影响命令执行。
+					logf("session idle-detached backend=%s pid=%d idle=%s cwd=%s", s.cfg.Name, cmd.Process.Pid, idle, cwd)
+					return
 				}
+				shutdown()
+				if timedOut && idle > 0 {
+					logf("session idle-reap backend=%s pid=%d idle=%s cwd=%s", s.cfg.Name, cmd.Process.Pid, idle, cwd)
+				} else {
+					logf("session disconnect backend=%s pid=%d err=%v cwd=%s", s.cfg.Name, cmd.Process.Pid, err, cwd)
+				}
+				terminateGroup(cmd.Process.Pid)
 				return
 			}
 			if idle > 0 {
@@ -275,6 +296,30 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 func writeAndClose(conn *websocket.Conn, code int, msg string) {
 	conn.WriteControl(websocket.CloseMessage,
 		websocket.FormatCloseMessage(code, msg), time.Now().Add(time.Second))
+}
+
+// terminateGroup 先礼后兵地终止整个进程组：SIGTERM 让 timeout/python/tail
+// 有机会 flush 并自己收尾（tail 得以输出末尾 N 行），宽限期内若进程正常退出
+// 就不再升级；超时仍存活才 SIGKILL，杜绝孤儿常驻吃满槽位。
+//
+// 过去断联/空闲一律直接 SIGKILL 整组：tail 被硬杀，来不及吐出缓冲的末尾 30 行，
+// 上游 python 也被拦腰截断，用户侧看到的就是 "Command aborted"。
+func terminateGroup(pgid int) {
+	if pgid <= 0 {
+		return
+	}
+	// 进程组里还有活跃子进程 = 正在跑的长管道命令，多给 5s 让 tail flush。
+	grace := 2 * time.Second
+	if groupIsActive(pgid) {
+		grace = 5 * time.Second
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	go func() {
+		time.Sleep(grace)
+		if groupAlive(pgid) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+	}()
 }
 
 func signalByName(name string) syscall.Signal {

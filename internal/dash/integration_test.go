@@ -1,6 +1,7 @@
 package dash
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -235,5 +236,37 @@ func TestIntegrationProxyAuth(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &snap)
 	if !snap.Me.IsAdmin {
 		t.Fatalf("无账号文件时代理用户应为 admin: %+v", snap.Me)
+	}
+}
+
+func TestIntegrationSessionEvents(t *testing.T) {
+	col, _, dir := newTestCollector(t)
+	// 写一份会话事件文件，然后让采集器读它。
+	evPath := filepath.Join(dir, "sessions.jsonl")
+	events := "{\"ts\":1000,\"id\":\"s1\",\"kind\":\"START\"}\n" +
+		"{\"ts\":1001,\"id\":\"s1\",\"kind\":\"ROUTE\",\"backend\":\"agent-b\"}\n" +
+		"{\"ts\":1002,\"id\":\"s1\",\"kind\":\"RETRY\",\"reason\":\"net reset\"}\n" +
+		"{\"ts\":1003,\"id\":\"s1\",\"kind\":\"END\",\"code\":137,\"fail\":true}\n"
+	if err := os.WriteFile(evPath, []byte(events), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	col.cfg.SessionEventsPath = evPath
+	col.Refresh(context.Background())
+	h := col.Handler("")
+
+	// viewer 也可读会话/失败视图（只读排障数据）。
+	w := doReq(h, "GET", "/api/sessions", "view", "vpw", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "agent-b") {
+		t.Fatalf("sessions 接口异常: %d %s", w.Code, w.Body.String())
+	}
+	w = doReq(h, "GET", "/api/failures", "view", "vpw", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "137") {
+		t.Fatalf("failures 接口异常: %d %s", w.Code, w.Body.String())
+	}
+	// api/state 也应包含聚合结果。
+	w = doReq(h, "GET", "/api/state", "admin", "apw", "")
+	var snap Snapshot
+	if json.Unmarshal(w.Body.Bytes(), &snap) != nil || len(snap.Sessions) != 1 || len(snap.Failures) < 1 {
+		t.Fatalf("state 未含会话事件: %+v", snap)
 	}
 }

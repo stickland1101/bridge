@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/proto"
 	"github.com/stickland1101/bridge/internal/router"
+	"github.com/stickland1101/bridge/internal/sessionlog"
 )
 
 // Sample 是一个时间点的趋势样本（只存画曲线要用的几个数，省内存）。
@@ -61,21 +63,25 @@ type Backend struct {
 
 // Viewer 是当前访问者的身份信息，下发到前端做权限控制。
 type Viewer struct {
-	User    string `json:"user"`
-	Role    string `json:"role"`
-	IsAdmin bool   `json:"is_admin"`
-	AdminOn bool   `json:"admin_on"` // 是否启用了账号文件
-	LogsOn  bool   `json:"logs_on"`  // 是否启用了日志源配置
+	User       string `json:"user"`
+	Role       string `json:"role"`
+	IsAdmin    bool   `json:"is_admin"`
+	AdminOn    bool   `json:"admin_on"`    // 是否启用了账号文件
+	LogsOn     bool   `json:"logs_on"`     // 是否启用了日志源配置
+	SessionsOn bool   `json:"sessions_on"` // 是否启用了会话事件视图
 }
 
 // Snapshot 是一次完整采集的结果。
 type Snapshot struct {
-	TS         int64      `json:"ts"`
-	Version    string     `json:"version"`
-	Backends   []Backend  `json:"backends"`
-	Queue      QueueState `json:"queue"`
-	HistoryErr string     `json:"history_err"`
-	Me         Viewer     `json:"me,omitempty"` // 当前访问者身份（Handler 注入，不落采集缓存）
+	TS         int64                `json:"ts"`
+	Version    string               `json:"version"`
+	Backends   []Backend            `json:"backends"`
+	Queue      QueueState           `json:"queue"`
+	HistoryErr string               `json:"history_err"`
+	Sessions   []sessionlog.Session `json:"sessions"`     // 会话生命周期（最近 N 个）
+	Failures   []sessionlog.Event   `json:"failures"`     // 失败事件（最近 N 条）
+	EventsErr  string               `json:"events_err"`   // 事件文件读取错误
+	Me         Viewer               `json:"me,omitempty"` // 当前访问者身份（Handler 注入，不落采集缓存）
 }
 
 // Config 是采集器参数。
@@ -90,6 +96,10 @@ type Config struct {
 
 	AdminStore *AdminStore // 管理员/审计（可选，nil 表示不启用写接口鉴权增强）
 	LogStore   *LogStore   // 日志源（可选，nil 表示不启用日志页）
+
+	// SessionEventsPath 会话生命周期事件文件（shim 写）。空表示不展示会话视图。
+	SessionEventsPath string
+	SessionEventsN    int // 读取的事件条数上限，<=0 用默认 500
 
 	// TrustProxy 信任反向代理透传的 X-Forwarded-User（仅当请求来自回环）。
 	// 用于「nginx 已做 basic auth、dash 只负责角色映射」的部署：
@@ -154,6 +164,9 @@ func (c *Collector) Snapshot() Snapshot {
 		Version:    c.snap.Version,
 		HistoryErr: c.snap.HistoryErr,
 		Queue:      c.snap.Queue,
+		EventsErr:  c.snap.EventsErr,
+		Sessions:   append([]sessionlog.Session{}, c.snap.Sessions...),
+		Failures:   append([]sessionlog.Event{}, c.snap.Failures...),
 		Backends:   make([]Backend, len(c.snap.Backends)),
 	}
 	copy(out.Backends, c.snap.Backends)
@@ -238,6 +251,22 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 
 	out.TS = time.Now().Unix()
 	out.Queue = readQueue(c.cfg.QueuePath)
+
+	// 会话生命周期事件：从 shim 写的 JSONL 读尾部，聚合成会话与失败列表。
+	out.Sessions = []sessionlog.Session{}
+	out.Failures = []sessionlog.Event{}
+	if c.cfg.SessionEventsPath != "" {
+		n := c.cfg.SessionEventsN
+		if n <= 0 {
+			n = 500
+		}
+		events := sessionlog.ReadTail(c.cfg.SessionEventsPath, n)
+		out.Sessions = sessionlog.BuildSessions(events)
+		out.Failures = sessionlog.FailureEvents(events)
+		if _, err := os.Stat(c.cfg.SessionEventsPath); err != nil {
+			out.EventsErr = "事件文件不可读: " + err.Error()
+		}
+	}
 
 	c.mu.Lock()
 	for i := range out.Backends {
@@ -353,6 +382,10 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			writeJSON(w, snap)
 		case strings.HasSuffix(p, "/api/kill"):
 			c.handleKill(w, r)
+		case strings.HasSuffix(p, "/api/sessions"):
+			c.handleSessions(w, r)
+		case strings.HasSuffix(p, "/api/failures"):
+			c.handleFailures(w, r)
 		case strings.HasSuffix(p, "/api/logs/sources"):
 			c.handleLogSources(w, r)
 		case strings.HasSuffix(p, "/api/logs"):
@@ -430,6 +463,9 @@ func (c *Collector) viewerOf(r *http.Request) Viewer {
 	}
 	if c.cfg.LogStore != nil {
 		v.LogsOn = true
+	}
+	if c.cfg.SessionEventsPath != "" {
+		v.SessionsOn = true
 	}
 	return v
 }

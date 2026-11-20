@@ -9,6 +9,56 @@ import (
 	"strconv"
 )
 
+// handleSessions 返回会话生命周期视图（最近 N 个），只读、任何登录用户可见。
+func (c *Collector) handleSessions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "只接受 GET", http.StatusMethodNotAllowed)
+		return
+	}
+	n := 100
+	if s := r.URL.Query().Get("n"); s != "" {
+		if v, err := strconv.Atoi(s); err == nil && v > 0 {
+			n = v
+		}
+	}
+	snap := c.Snapshot()
+	sessions := snap.Sessions
+	if len(sessions) > n {
+		sessions = sessions[:n]
+	}
+	writeJSON(w, map[string]any{
+		"ok":       true,
+		"enabled":  c.cfg.SessionEventsPath != "",
+		"sessions": sessions,
+		"err":      snap.EventsErr,
+	})
+}
+
+// handleFailures 返回失败事件列表（最近 N 条），按时间倒序。
+func (c *Collector) handleFailures(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "只接受 GET", http.StatusMethodNotAllowed)
+		return
+	}
+	n := 100
+	if s := r.URL.Query().Get("n"); s != "" {
+		if v, err := strconv.Atoi(s); err == nil && v > 0 {
+			n = v
+		}
+	}
+	snap := c.Snapshot()
+	fails := snap.Failures
+	if len(fails) > n {
+		fails = fails[:n]
+	}
+	writeJSON(w, map[string]any{
+		"ok":       true,
+		"enabled":  c.cfg.SessionEventsPath != "",
+		"failures": fails,
+		"err":      snap.EventsErr,
+	})
+}
+
 // handleLogs 查日志尾部：?source=shim&lines=200
 func (c *Collector) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

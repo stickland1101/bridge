@@ -11,6 +11,7 @@ import (
 
 	"github.com/stickland1101/bridge/internal/proto"
 	"github.com/stickland1101/bridge/internal/session"
+	"github.com/stickland1101/bridge/internal/sessionlog"
 )
 
 // 本文件实现 shim 侧断联韧性（R1）：连接断开时按 full-jitter 退避重连，
@@ -86,11 +87,20 @@ type resilientPump struct {
 	// 由 shim 注入；nil 表示不做。这样文件同步与网络逻辑解耦（设计文档 §5）。
 	onReconnect func()
 
+	// event 记录生命周期事件（断连/重试/恢复），由 shim 注入；nil-safe。
+	event func(kind, reason string, fail bool)
+
 	mu        sync.Mutex
 	sessID    string
 	token     string
 	lastSeen  uint64
 	hasOutput bool
+}
+
+func (p *resilientPump) emitEvent(kind, reason string, fail bool) {
+	if p != nil && p.event != nil {
+		p.event(kind, reason, fail)
+	}
 }
 
 // run 主循环：握手 -> 转发 -> 断线退避重连，直到正常退出、context 取消或判定不可恢复。
@@ -107,6 +117,7 @@ func (p *resilientPump) run(ctx context.Context) resilientResult {
 		conn, err := p.dial(ctx)
 		if err != nil {
 			p.logf("RESUME-DIAL-FAIL attempt=%d err=%v", attempts, err)
+			p.emitEvent(sessionlog.KindDisconnect, "dial: "+err.Error(), true)
 		} else {
 			code, exit, again, herr := p.attempt(conn)
 			conn.Close()
@@ -119,6 +130,7 @@ func (p *resilientPump) run(ctx context.Context) resilientResult {
 			if !again {
 				return resilientResult{Code: code}
 			}
+			p.emitEvent(sessionlog.KindDisconnect, "connection lost", false)
 		}
 
 		// 判定是否还能重连。
@@ -135,6 +147,7 @@ func (p *resilientPump) run(ctx context.Context) resilientResult {
 		}
 		d := bo.Next()
 		totalWait += d
+		p.emitEvent(sessionlog.KindRetry, "backoff "+d.String(), false)
 		p.logf("RESUME-RETRY attempt=%d backoff=%s", attempts, d)
 		t := time.NewTimer(d)
 		select {
@@ -189,8 +202,11 @@ func (p *resilientPump) attempt(conn *websocket.Conn) (code int, exit bool, agai
 	p.mu.Unlock()
 
 	// 成功 attach 到既有会话 -> 触发文件增量同步（连通后同步）。
-	if welcome.Resumed && onReconnect != nil {
-		onReconnect()
+	if welcome.Resumed {
+		p.emitEvent(sessionlog.KindResume, "", false)
+		if onReconnect != nil {
+			onReconnect()
+		}
 	}
 
 	// 3) 启动 stdin -> conn 转发（随本 attempt 生命周期结束）。

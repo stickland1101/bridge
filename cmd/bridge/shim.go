@@ -20,6 +20,7 @@ import (
 	"github.com/stickland1101/bridge/internal/proto"
 	"github.com/stickland1101/bridge/internal/router"
 	"github.com/stickland1101/bridge/internal/sessionfile"
+	"github.com/stickland1101/bridge/internal/sessionlog"
 )
 
 // cmdShim 是 codeg 侧 PI_ACP_PI_COMMAND 的落点。
@@ -36,6 +37,18 @@ func cmdShim(args []string) {
 	// 让路由层复用同一份日志，避免写 stderr 污染 RPC 流。
 	router.Logf = logf.Printf
 
+	// 会话生命周期事件：默认写到 ~/.local/state/bridge/sessions.jsonl，
+	// 供 dash 的"失败事件"与"会话可视化"两个视图消费。BRIDGE_SESSIONS_FILE=0
+	// 可显式关闭。cwd 只记 basename 之外的完整路径不含命令正文，避免泄密。
+	sessPath := sessionlog.DefaultPath()
+	if os.Getenv("BRIDGE_SESSIONS_FILE") == "0" {
+		sessPath = ""
+	} else if p := os.Getenv("BRIDGE_SESSIONS_FILE"); p != "" && p != "1" {
+		sessPath = p
+	}
+	logf.sess = sessionlog.NewWriter(sessPath, sessionlog.NewSessionID(), "")
+	logf.event(sessionlog.KindStart, "", "", 0, false)
+
 	// stdin 必须从第一毫秒就开始读：codeg 拉起进程后立刻就会写第一条 prompt，
 	// 而这里还要探测/推目录、同步会话文件（可能几十秒）。没人读 stdin 时
 	// 内核管道只有 64KB，写满后对端 write 阻塞 —— 用户看到的就是"消息发不出去"。
@@ -45,6 +58,9 @@ func cmdShim(args []string) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		cwd = "/"
+	}
+	if logf.sess != nil {
+		logf.sess.SetCwd(cwd)
 	}
 	remoteBin := envOr("BRIDGE_REMOTE_BIN", "pi")
 	localBin := envOr("BRIDGE_LOCAL_BIN", "/usr/local/bin/pi")
@@ -156,6 +172,9 @@ func cmdShim(args []string) {
 				},
 				logf: logf.Printf,
 				cfg:  resilientConfigFromEnv(),
+				event: func(kind, reason string, fail bool) {
+					logf.event(kind, "", reason, 0, fail)
+				},
 			}
 			// 重连成功后触发文件增量同步（可选，默认关闭保守）。
 			if envOr("BRIDGE_SESSION_INCREMENTAL", "0") == "1" && sessionRemotePath != "" {
@@ -166,6 +185,8 @@ func cmdShim(args []string) {
 				}
 			}
 			logf.Printf("FORWARD-RESILIENT backend=%s url=%s dial_ms=%d", b.Name, b.URL, time.Since(start).Milliseconds())
+			logf.event(sessionlog.KindRoute, b.Name, "", 0, false)
+			logf.event(sessionlog.KindConnect, b.Name, "", 0, false)
 			res := rp.run(ctx)
 			if sessionRemotePath != "" {
 				pullCtx, pullCancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -175,18 +196,26 @@ func cmdShim(args []string) {
 			logf.Printf("SHIM-OUT backend=%s code=%d fallback=%v total_ms=%d", b.Name, res.Code, res.Fallback, time.Since(start).Milliseconds())
 			if res.Fallback && fallback {
 				// 网络不可恢复且此前无输出：安全回落本地，不会重复输出。
+				logf.event(sessionlog.KindFallback, b.Name, "resume giveup", 0, true)
 				execLocal(logf, localBin, args, stdinBuf)
 			}
+			if res.Fallback {
+				logf.event(sessionlog.KindFallback, b.Name, "resume giveup (no local fallback)", 0, true)
+			}
+			logf.event(sessionlog.KindEnd, b.Name, "", res.Code, res.Code != 0)
 			os.Exit(res.Code)
 		}
 
 		conn, err := c.Session(ctx, remoteCwd, argv)
 		if err != nil {
 			logf.Printf("DIAL-FAIL backend=%s err=%v", b.Name, err)
+			logf.event(sessionlog.KindDisconnect, b.Name, "dial failed: "+err.Error(), 0, true)
 			rt.Invalidate(b.Name)
 			continue
 		}
 		logf.Printf("FORWARD backend=%s url=%s dial_ms=%d", b.Name, b.URL, time.Since(start).Milliseconds())
+		logf.event(sessionlog.KindRoute, b.Name, "", 0, false)
+		logf.event(sessionlog.KindConnect, b.Name, "", 0, false)
 		code := pump(conn, stdinBuf, logf)
 		if sessionRemotePath != "" {
 			pullCtx, pullCancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -194,6 +223,7 @@ func cmdShim(args []string) {
 			pullCancel()
 		}
 		logf.Printf("SHIM-OUT backend=%s code=%d total_ms=%d", b.Name, code, time.Since(start).Milliseconds())
+		logf.event(sessionlog.KindEnd, b.Name, "", code, code != 0)
 		os.Exit(code)
 	}
 
@@ -201,6 +231,7 @@ func cmdShim(args []string) {
 	// 会话直接回落本地 agent——这是「未分流」的正常语义，不是故障。
 	// 不唤醒、不启停、不等待（与 design §7.1 一致）。
 	logf.Printf("NO-BACKEND no_executor=true not_offloaded=true fallback=%v", fallback)
+	logf.event(sessionlog.KindFallback, "", "no executor", 0, false)
 	if fallback {
 		execLocal(logf, localBin, args, stdinBuf)
 	}
@@ -573,6 +604,7 @@ func pump(conn *websocket.Conn, stdinBuf *stdinBuffer, logf *logger) int {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
 			logf.Printf("WS-READ-ERR %v", err)
+			logf.event(sessionlog.KindDisconnect, "", "ws read: "+err.Error(), 0, true)
 			return 255
 		}
 		f, err := proto.Parse(data)
@@ -738,7 +770,18 @@ func defaultLogPath() string {
 }
 
 // logger 只写文件或 stderr，永不写 stdout。
-type logger struct{ f *os.File }
+type logger struct {
+	f    *os.File
+	sess *sessionlog.Writer // 会话事件写入器（可选，nil-safe）
+}
+
+// event 记一条会话生命周期事件。Writer 为 nil 时是 no-op。
+func (l *logger) event(kind, backend, reason string, code int, fail bool) {
+	if l == nil {
+		return
+	}
+	l.sess.Emit(kind, backend, reason, code, fail)
+}
 
 func newLogger() *logger {
 	path := envOr("BRIDGE_LOG", defaultLogPath())

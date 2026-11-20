@@ -834,6 +834,38 @@ body.modal-open .content{overflow:hidden}
 .role-admin{background:var(--accent-soft);color:var(--accent)}
 .role-viewer{background:var(--info-soft);color:var(--info)}
 .mini-btn{min-height:26px;padding:2px 9px;font-size:11px}
+
+/* —— 会话生命周期 / 失败事件 —— */
+.sess-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px;align-items:start}
+.sess-card{padding:0;overflow:hidden}
+.sess-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.sess-card-head .sid{font-family:var(--font-mono);font-size:12px;font-weight:600}
+.sess-card-head .meta{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.sess-card-body{padding:12px 14px}
+.state-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600}
+.state-success{background:var(--success-soft);color:var(--success)}
+.state-failed{background:var(--danger-soft);color:var(--danger)}
+.state-fallback{background:var(--warning-soft);color:var(--warning)}
+.state-running{background:var(--info-soft);color:var(--info)}
+.timeline{list-style:none;margin:4px 0 0;padding:0}
+.tl-item{position:relative;display:flex;align-items:flex-start;gap:10px;padding:5px 0;font-size:12px}
+.tl-item::before{content:"";position:absolute;left:5px;top:0;bottom:0;width:1px;background:var(--line)}
+.tl-item:first-child::before{top:12px}
+.tl-item:last-child::before{bottom:auto;height:12px}
+.tl-dot{position:relative;z-index:1;width:11px;height:11px;margin-top:3px;border-radius:50%;background:var(--muted);border:2px solid var(--surface);box-shadow:0 0 0 1px var(--line);flex:none}
+.tl-dot.ok{background:var(--success)}
+.tl-dot.err{background:var(--danger)}
+.tl-dot.warn{background:var(--warning)}
+.tl-dot.info{background:var(--info)}
+.tl-body{min-width:0;flex:1;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.tl-kind{font-weight:600}
+.tl-when{color:var(--muted);font-variant-numeric:tabular-nums;font-size:11px}
+.tl-reason{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.sess-foot{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}
+.fail-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:12px}
+.fail-toolbar label{color:var(--muted);font-size:12px;display:inline-flex;align-items:center;gap:6px}
+.filter-chip{padding:3px 10px;border:1px solid var(--control-border);border-radius:999px;font-size:11px;color:var(--muted);cursor:pointer}
+.filter-chip.is-active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
 </style>
 </head>
 <body>
@@ -858,6 +890,14 @@ body.modal-open .content{overflow:hidden}
       <a class="nav-link" data-sec="queue" href="#queue">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
         <span>串行闸门</span>
+      </a>
+      <a class="nav-link" data-sec="sessions" href="#sessions" id="navSessions" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="12" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M8.5 6h4.5a3 3 0 0 1 3 3M15.5 12h-7a3 3 0 0 0-3 3"/></svg>
+        <span>会话</span>
+      </a>
+      <a class="nav-link" data-sec="failures" href="#failures" id="navFailures" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16h.01"/></svg>
+        <span>失败事件</span>
       </a>
       <a class="nav-link" data-sec="logs" href="#logs" id="navLogs" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16M4 10h16M4 15h11M4 20h8"/></svg>
@@ -971,6 +1011,36 @@ body.modal-open .content{overflow:hidden}
         </div>
       </section>
       <section class="view" id="queue"><div id="qbox"></div></section>
+      <section class="view" id="sessions" hidden>
+        <div class="section-bar"><h2>会话生命周期</h2><span id="sesssub"></span></div>
+        <div class="fail-toolbar" style="margin-top:12px">
+          <label>状态</label>
+          <button class="filter-chip is-active" data-sess-filter="all" type="button">全部</button>
+          <button class="filter-chip" data-sess-filter="failed" type="button">失败</button>
+          <button class="filter-chip" data-sess-filter="fallback" type="button">回落本地</button>
+          <button class="filter-chip" data-sess-filter="running" type="button">运行中</button>
+          <label>数量 <select id="sessN" class="input"><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option></select></label>
+          <button class="btn small" id="sessReload" type="button">刷新</button>
+        </div>
+        <div class="sess-grid" id="sessGrid"><div class="empty-state"><span class="spinner"></span><strong>加载会话…</strong></div></div>
+      </section>
+      <section class="view" id="failures" hidden>
+        <div class="section-bar"><h2>失败事件</h2><span id="failsub"></span></div>
+        <div class="panel" style="margin-top:12px">
+          <div class="panel-body">
+            <div class="fail-toolbar">
+              <label>类型</label>
+              <button class="filter-chip is-active" data-fail-filter="all" type="button">全部</button>
+              <button class="filter-chip" data-fail-filter="END" type="button">命令失败</button>
+              <button class="filter-chip" data-fail-filter="DISCONNECT" type="button">断连</button>
+              <button class="filter-chip" data-fail-filter="FALLBACK" type="button">回落本地</button>
+              <label>数量 <select id="failN" class="input"><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option></select></label>
+              <button class="btn small" id="failReload" type="button">刷新</button>
+            </div>
+            <div id="failList" class="qlist"></div>
+          </div>
+        </div>
+      </section>
       <section class="view" id="logs" hidden>
         <div class="section-bar"><h2>日志</h2><span id="logsub"></span></div>
         <div class="panel" style="margin-top:12px">
@@ -1079,8 +1149,8 @@ body.modal-open .content{overflow:hidden}
   var modal=$('#modal'), mBody=$('#mBody'), mOk=$('#mOk'), mCancel=$('#mCancel'), mClose=$('#mClose');
   var burger=$('#burger'), scrim=$('#scrim'), sidebar=$('#sidebar');
   var sections=Array.prototype.slice.call(document.querySelectorAll('section.view'));
-  var names={overview:'概览',backends:'后端',queue:'串行闸门',logs:'日志',admin:'管理'};
-  var ME={user:'',role:'',is_admin:false,admin_on:false,logs_on:false};
+  var names={overview:'概览',backends:'后端',queue:'串行闸门',sessions:'会话',failures:'失败事件',logs:'日志',admin:'管理'};
+  var ME={user:'',role:'',is_admin:false,admin_on:false,logs_on:false,sessions_on:false};
   var sectionsReady=false;
 
   function setFact(id,val,text,t){
@@ -1361,12 +1431,17 @@ body.modal-open .content{overflow:hidden}
     ME=me||ME;
     var showLogs=!!ME.logs_on;
     var showAdmin=!!(ME.admin_on&&ME.is_admin);
-    var nl=$('#navLogs'), na=$('#navAdmin');
+    var showSess=!!ME.sessions_on;
+    var nl=$('#navLogs'), na=$('#navAdmin'), ns=$('#navSessions'), nf=$('#navFailures');
     if(nl) nl.hidden=!showLogs;
     if(na) na.hidden=!showAdmin;
-    var secLogs=$('#logs'), secAdmin=$('#admin');
+    if(ns) ns.hidden=!showSess;
+    if(nf) nf.hidden=!showSess;
+    var secLogs=$('#logs'), secAdmin=$('#admin'), secSess=$('#sessions'), secFail=$('#failures');
     if(secLogs) secLogs.hidden=!showLogs;
     if(secAdmin) secAdmin.hidden=!showAdmin;
+    if(secSess) secSess.hidden=!showSess;
+    if(secFail) secFail.hidden=!showSess;
     // viewer 隐藏所有 kill 按钮。
     document.querySelectorAll('.kill').forEach(function(b){b.hidden=!ME.is_admin});
     // 账号管理表单仅 admin 可见。
@@ -1402,6 +1477,8 @@ body.modal-open .content{overflow:hidden}
       if(ME.logs_on&&!logSources.length) loadLogSources();
       var activeSec=(document.querySelector('section.view:not([hidden])')||{}).id;
       if(activeSec==='logs') loadLog();
+      else if(activeSec==='sessions') loadSessions();
+      else if(activeSec==='failures') loadFailures();
       else if(activeSec==='admin'){loadAdmin();loadAudit()}
       schedule(5000);
     }catch(e){
@@ -1615,6 +1692,116 @@ body.modal-open .content{overflow:hidden}
     if(!btn) return;
     askKill(btn.dataset.b,Number(btn.dataset.p),btn.dataset.cmd,btn);
   });
+
+  /* ---------- 会话生命周期 ---------- */
+  var sessFilter='all', failFilter='all';
+  var stateLabel={success:'成功',failed:'失败',fallback:'回落本地',running:'运行中'};
+  var kindTone={START:'info',ROUTE:'info',CONNECT:'info',RESUME:'ok',RETRY:'warn',DISCONNECT:'err',FALLBACK:'err',END:'ok'};
+  var sessCache=[], failCache=[];
+
+  function sessCard(s){
+    var tone=s.state==='success'?'ok':s.state==='failed'?'err':s.state==='fallback'?'warn':'info';
+    var when=s.end?fmtTime(s.end):fmtTime(s.start);
+    var head='<div class="sess-card-head"><span class="sid">#'+esc(sessionlogShort(s.id))+'</span>'+
+      '<span class="state-pill state-'+esc(s.state)+'"><span class="dot '+tone+'"></span>'+esc(stateLabel[s.state]||s.state)+'</span></div>';
+    var tl=(s.events||[]).map(function(e){
+      var t=kindTone[e.kind]||(e.fail?'err':'info');
+      var detail=e.backend?esc(e.backend):'';
+      if(e.code) detail+=(detail?' · ':'')+'code '+esc(e.code);
+      if(e.reason) detail+=(detail?' · ':'')+esc(e.reason);
+      return '<li class="tl-item"><span class="tl-dot '+t+'"></span><span class="tl-body">'+
+        '<span class="tl-kind">'+esc(sessionlogKindLabel(e.kind))+'</span>'+
+        '<span class="tl-when">'+fmtTime(e.ts)+(e.ms!=null?' (+'+dur(e.ms/1000)+')':'')+'</span>'+
+        (detail?'<span class="tl-reason">'+detail+'</span>':'')+'</span></li>';
+    }).join('');
+    var foot='<div class="sess-foot">'+
+      (s.backend?'<span>后端 <b>'+esc(s.backend)+'</b></span>':'')+
+      (s.cwd?'<span>'+esc(s.cwd)+'</span>':'')+
+      (s.retries?'<span>重试 '+esc(s.retries)+' 次</span>':'')+
+      '<span>开始 '+fmtTime(s.start)+'</span></div>';
+    return '<article class="card sess-card">'+head+'<div class="sess-card-body">'+
+      '<ul class="timeline">'+tl+'</ul>'+foot+'</div></article>';
+  }
+
+  function renderSessions(){
+    var box=$('#sessGrid');
+    if(!box) return;
+    var list=sessCache.filter(function(s){return sessFilter==='all'||s.state===sessFilter});
+    if(!list.length){box.innerHTML='<div class="empty-state"><strong>暂无会话记录</strong><p>有会话经过分流后，这里会显示完整生命周期。</p></div>';return}
+    box.innerHTML=list.map(sessCard).join('');
+  }
+
+  async function loadSessions(){
+    var box=$('#sessGrid');
+    if(!box||!ME.sessions_on) return;
+    var n=($('#sessN')&&$('#sessN').value)||'100';
+    try{
+      var r=await fetch('api/sessions?n='+n,{cache:'no-store'});
+      var j=await r.json();
+      sessCache=(j&&j.sessions)||[];
+      $('#sesssub').textContent=sessCache.length+' 个会话'+(j&&j.err?' · '+esc(j.err):'');
+      renderSessions();
+    }catch(e){box.innerHTML='<div class="empty-state"><strong>加载失败</strong><p>'+esc(e&&e.message?e.message:'网络错误')+'</p></div>'}
+  }
+
+  function renderFailures(){
+    var box=$('#failList');
+    if(!box) return;
+    var list=failCache.filter(function(f){return failFilter==='all'||f.kind===failFilter});
+    if(!list.length){box.innerHTML='<div class="empty-inline">暂无失败事件</div>';return}
+    box.innerHTML=list.map(function(f){
+      var bad=f.fail||f.kind==='FALLBACK'||(f.kind==='END'&&f.code);
+      return '<div class="qrow"><span class="when mono">'+fmtTime(f.ts)+'</span>'+
+        badge(sessionlogKindLabel(f.kind),bad?'badge-danger':'badge-warning',true)+
+        '<span class="cmd" title="'+esc(f.reason||'')+'">'+
+          (f.backend?'<b>'+esc(f.backend)+'</b> · ':'')+
+          esc(f.reason||(f.kind==='END'?('退出码 '+f.code):''))+
+          (f.cwd?' · '+esc(f.cwd):'')+'</span>'+
+        '<span class="pid">#'+esc(sessionlogShort(f.id))+'</span></div>';
+    }).join('');
+  }
+
+  async function loadFailures(){
+    var box=$('#failList');
+    if(!box||!ME.sessions_on) return;
+    var n=($('#failN')&&$('#failN').value)||'100';
+    try{
+      var r=await fetch('api/failures?n='+n,{cache:'no-store'});
+      var j=await r.json();
+      failCache=(j&&j.failures)||[];
+      $('#failsub').textContent=failCache.length+' 条事件';
+      renderFailures();
+    }catch(e){box.innerHTML='<div class="empty-inline">加载失败: '+esc(e&&e.message?e.message:'网络错误')+'</div>'}
+  }
+
+  // 事件类型标签（与后端 sessionlog.KindLabel 对齐）。
+  function sessionlogKindLabel(k){
+    return ({START:'启动',ROUTE:'分流',CONNECT:'连接',RESUME:'恢复',RETRY:'重试',DISCONNECT:'断连',FALLBACK:'回落本地',END:'结束'})[k]||k;
+  }
+  function sessionlogShort(id){return id?String(id).slice(0,12):'—'}
+
+  bindSessionEvents();
+
+  function bindSessionEvents(){
+    if($('#sessReload')) $('#sessReload').addEventListener('click',loadSessions);
+    if($('#failReload')) $('#failReload').addEventListener('click',loadFailures);
+    if($('#sessN')) $('#sessN').addEventListener('change',loadSessions);
+    if($('#failN')) $('#failN').addEventListener('change',loadFailures);
+    document.querySelectorAll('[data-sess-filter]').forEach(function(b){
+      b.addEventListener('click',function(){
+        sessFilter=b.getAttribute('data-sess-filter');
+        document.querySelectorAll('[data-sess-filter]').forEach(function(x){x.classList.toggle('is-active',x===b)});
+        renderSessions();
+      });
+    });
+    document.querySelectorAll('[data-fail-filter]').forEach(function(b){
+      b.addEventListener('click',function(){
+        failFilter=b.getAttribute('data-fail-filter');
+        document.querySelectorAll('[data-fail-filter]').forEach(function(x){x.classList.toggle('is-active',x===b)});
+        renderFailures();
+      });
+    });
+  }
 
   /* ---------- 日志 ---------- */
   var logSources=[], logTimer=null;

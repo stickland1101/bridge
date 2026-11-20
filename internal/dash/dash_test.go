@@ -267,7 +267,8 @@ func TestPageAndUnknownPath(t *testing.T) {
 	resp.Body.Close()
 	page := string(body)
 	// width=device-width 是移动端识别的前置条件：少了它手机会按 980px 虚拟屏渲染。
-	for _, want := range []string{"bridge", "api/state", "自动刷新", "width=device-width", "data-device"} {
+	for _, want := range []string{"bridge", "api/state", "自动刷新", "width=device-width", "data-device",
+		"id=\"sessions\"", "id=\"failures\"", "api/sessions", "api/failures", "会话生命周期", "失败事件"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("页面缺少 %q", want)
 		}
