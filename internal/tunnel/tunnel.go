@@ -9,6 +9,7 @@
 //	byte 5..    : payload
 //
 // 类型：
+//
 //	frameData (0x01) 数据
 //	frameEOF  (0x02) 本端不再发送该流的数据（半关闭）
 //	frameRST  (0x03) 强制关闭该流
@@ -232,15 +233,15 @@ func (m *Mux) Done() <-chan struct{} { return m.done }
 // abortPendingRead 设置读 deadline 并等待其返回。如果 SetReadDeadline 是
 // no-op，那个后台读会永远阻塞 → gorilla 的 Upgrade 卡死 → WS 会话超时。
 type Stream struct {
-	mux  *Mux
-	id   uint32
+	mux *Mux
+	id  uint32
 
-	mu      sync.Mutex
-	buf     []byte
-	eof     bool
-	closed  bool
-	notify  chan struct{} // 数据到达 / eof / 关闭时唤醒 Read（容量 1）
-	readDL  time.Time     // 读截止时间，零值表示无限制
+	mu     sync.Mutex
+	buf    []byte
+	eof    bool
+	closed bool
+	notify chan struct{} // 数据到达 / eof / 关闭时唤醒 Read（容量 1）
+	readDL time.Time     // 读截止时间，零值表示无限制
 
 	once      sync.Once
 	writeOnce sync.Once
@@ -311,10 +312,14 @@ func (s *Stream) Read(p []byte) (int, error) {
 
 		select {
 		case <-s.notify:
-			if timer != nil { timer.Stop() }
+			if timer != nil {
+				timer.Stop()
+			}
 			continue
 		case <-s.mux.done:
-			if timer != nil { timer.Stop() }
+			if timer != nil {
+				timer.Stop()
+			}
 			return 0, ErrClosed
 		case <-tc:
 			return 0, os.ErrDeadlineExceeded

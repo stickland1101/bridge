@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,10 +29,23 @@ func newResumableTestServer(t *testing.T, cfg Config) (*httptest.Server, *Server
 	return ts, srv
 }
 
-func websocketHeaders(ts string) http.Header {
+// websocketHeaders 为 /v1/session 握手生成 v2 签名头：签名必须覆盖实际 query，
+// 否则新 auth（query 纳入签名 + nonce 防重放）会拒绝握手。
+func websocketHeaders(t *testing.T, rawURL, ts string) http.Header {
+	t.Helper()
+	nonce, err := auth.NewNonce()
+	if err != nil {
+		t.Fatalf("nonce: %v", err)
+	}
+	q := ""
+	if i := strings.IndexByte(rawURL, '?'); i >= 0 {
+		q = rawURL[i+1:]
+	}
 	h := http.Header{}
+	h.Set(auth.HeaderVer, auth.SigVersion)
+	h.Set(auth.HeaderNonce, nonce)
 	h.Set(auth.HeaderTs, ts)
-	h.Set(auth.HeaderSig, auth.Sign(testToken, ts, "GET", "/v1/session", ""))
+	h.Set(auth.HeaderSig, auth.Sign(testToken, ts, nonce, http.MethodGet, "/v1/session", q, ""))
 	return h
 }
 
@@ -41,7 +55,7 @@ func dialResumable(t *testing.T, tsURL, cwd, sessionID, token string, lastSeen u
 		"&arg=" + url.QueryEscape("sh") + "&arg=" + url.QueryEscape("-c") +
 		"&arg=" + url.QueryEscape("printf A; sleep 1.2; printf B; sleep 30")
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	h := websocketHeaders(ts)
+	h := websocketHeaders(t, u, ts)
 	d := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 	conn, _, err := d.Dial(u, h)
 	if err != nil {
@@ -200,7 +214,7 @@ func TestResumeDisabledUsesLegacyPath(t *testing.T) {
 	ts, _ := newResumableTestServer(t, Config{MaxJobs: 2, MaxSessions: 4, AllowSession: true, AllowedRoots: []string{root}})
 	u := "ws" + ts.URL[len("http"):] + "/v1/session?resume=1&cwd=" + url.QueryEscape(root) +
 		"&arg=" + url.QueryEscape("sh") + "&arg=" + url.QueryEscape("-c") + "&arg=" + url.QueryEscape("echo LEGACY")
-	conn, _, err := websocket.DefaultDialer.Dial(u, websocketHeaders(strconv.FormatInt(time.Now().Unix(), 10)))
+	conn, _, err := websocket.DefaultDialer.Dial(u, websocketHeaders(t, u, strconv.FormatInt(time.Now().Unix(), 10)))
 	if err != nil {
 		t.Fatal(err)
 	}

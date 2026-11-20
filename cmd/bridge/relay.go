@@ -82,6 +82,7 @@ type relayServer struct {
 	agents map[string]*relayAgent
 	token  string
 	specs  []backendSpec
+	replay *auth.ReplayCache // REGISTER 握手 nonce 去重，拒绝重放
 }
 
 func cmdRelay(args []string) {
@@ -107,6 +108,7 @@ func cmdRelay(args []string) {
 		agents: make(map[string]*relayAgent),
 		token:  token,
 		specs:  specs,
+		replay: auth.NewReplayCache(),
 	}
 
 	// 允许的名字集合（来自 -backend），避免任意执行端注册占位。
@@ -137,9 +139,10 @@ func cmdRelay(args []string) {
 			return
 		}
 		var msg struct {
-			Name string `json:"name"`
-			TS   string `json:"ts"`
-			Sig  string `json:"sig"`
+			Name  string `json:"name"`
+			TS    string `json:"ts"`
+			Nonce string `json:"nonce"`
+			Sig   string `json:"sig"`
 		}
 		if json.Unmarshal(data, &msg) != nil {
 			log.Printf("REGISTER json: %s", data)
@@ -151,8 +154,13 @@ func cmdRelay(args []string) {
 			ws.Close()
 			return
 		}
-		if err := auth.Verify(rs.token, msg.TS, "REGISTER", msg.Name, "", msg.Sig, time.Now()); err != nil {
+		if err := auth.Verify(rs.token, msg.TS, msg.Nonce, "REGISTER", msg.Name, "", "", msg.Sig, time.Now()); err != nil {
 			log.Printf("REGISTER auth name=%s: %v", msg.Name, err)
+			ws.Close()
+			return
+		}
+		if !rs.replay.Accept(msg.Nonce, time.Now()) {
+			log.Printf("REGISTER replay nonce=%s name=%s", msg.Nonce, msg.Name)
 			ws.Close()
 			return
 		}
@@ -197,7 +205,7 @@ func cmdRelay(args []string) {
 		for _, a := range rs.agents {
 			out = append(out, agentView{
 				Name: a.name, Remote: a.remote,
-				Since: a.since.Format(time.RFC3339),
+				Since:   a.since.Format(time.RFC3339),
 				UptimeS: int64(time.Since(a.since).Seconds()),
 			})
 		}

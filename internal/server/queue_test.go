@@ -102,7 +102,7 @@ func TestSessionQueueEndToEnd(t *testing.T) {
 	// 第二条连接：走旧 handleSession（不带 resume），应收到 queued Welcome 帧。
 	u := "ws" + ts.URL[len("http"):] + "/v1/session?cwd=" + url.QueryEscape(root) +
 		"&arg=" + url.QueryEscape("echo") + "&arg=" + url.QueryEscape("DEQUEUED")
-	h := websocketHeaders(strconv.FormatInt(time.Now().Unix(), 10))
+	h := websocketHeaders(t, u, strconv.FormatInt(time.Now().Unix(), 10))
 	conn, _, err := websocket.DefaultDialer.Dial(u, h)
 	if err != nil {
 		t.Fatalf("排队连接 dial 失败: %v", err)

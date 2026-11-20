@@ -48,8 +48,8 @@ func newFakeBackend(t *testing.T) *fakeBackend {
 				"sessions":2,"max_sessions":6,"session_idle_s":2700,"session":true}`))
 		case "/v1/sysinfo":
 			f.calls.Add(1)
-			if err := auth.Verify(testToken, r.Header.Get(auth.HeaderTs), r.Method, r.URL.Path,
-				"", r.Header.Get(auth.HeaderSig), time.Now()); err != nil {
+			if err := auth.Verify(testToken, r.Header.Get(auth.HeaderTs), r.Header.Get(auth.HeaderNonce),
+				r.Method, r.URL.Path, r.URL.RawQuery, "", r.Header.Get(auth.HeaderSig), time.Now()); err != nil {
 				http.Error(w, err.Error(), http.StatusUnauthorized)
 				return
 			}
@@ -60,8 +60,8 @@ func newFakeBackend(t *testing.T) *fakeBackend {
 				"disk_path":"/","disk_total_mb":1000,"disk_used_mb":100,"disk_used_pct":10,"procs":7}`))
 		case "/v1/procs":
 			f.procCalls.Add(1)
-			if err := auth.Verify(testToken, r.Header.Get(auth.HeaderTs), r.Method, r.URL.Path,
-				"", r.Header.Get(auth.HeaderSig), time.Now()); err != nil {
+			if err := auth.Verify(testToken, r.Header.Get(auth.HeaderTs), r.Header.Get(auth.HeaderNonce),
+				r.Method, r.URL.Path, r.URL.RawQuery, "", r.Header.Get(auth.HeaderSig), time.Now()); err != nil {
 				http.Error(w, err.Error(), http.StatusUnauthorized)
 				return
 			}
@@ -74,8 +74,8 @@ func newFakeBackend(t *testing.T) *fakeBackend {
 		case "/v1/kill":
 			// 服务端也把 body 纳入哈希：这里必须照样算，否则测不出客户端漏签。
 			body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<10))
-			if err := auth.Verify(testToken, r.Header.Get(auth.HeaderTs), r.Method, r.URL.Path,
-				auth.BodyHash(body), r.Header.Get(auth.HeaderSig), time.Now()); err != nil {
+			if err := auth.Verify(testToken, r.Header.Get(auth.HeaderTs), r.Header.Get(auth.HeaderNonce),
+				r.Method, r.URL.Path, r.URL.RawQuery, auth.BodyHash(body), r.Header.Get(auth.HeaderSig), time.Now()); err != nil {
 				http.Error(w, err.Error(), http.StatusUnauthorized)
 				return
 			}

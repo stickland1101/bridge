@@ -76,8 +76,8 @@ func TestSysInfoOK(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		err := auth.Verify(token, r.Header.Get(auth.HeaderTs), r.Method, r.URL.Path,
-			"", r.Header.Get(auth.HeaderSig), time.Now())
+		err := auth.Verify(token, r.Header.Get(auth.HeaderTs), r.Header.Get(auth.HeaderNonce), r.Method,
+			r.URL.Path, r.URL.RawQuery, "", r.Header.Get(auth.HeaderSig), time.Now())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return

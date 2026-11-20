@@ -23,11 +23,11 @@ var Logf = func(format string, a ...any) {}
 
 // Config 是路由配置。
 type Config struct {
-	Backends      []client.Backend `json:"backends"`
-	HealthTTLS    int              `json:"health_ttl_s"`
+	Backends      []client.Backend  `json:"backends"`
+	HealthTTLS    int               `json:"health_ttl_s"`
 	FallbackLocal bool              `json:"fallback_local"`
-	LocalBin      string            `json:"local_bin"` // 本地兜底时执行的二进制
-	PathMap       map[string]string `json:"path_map"`  // 本地前缀 -> 远端前缀
+	LocalBin      string            `json:"local_bin"`    // 本地兜底时执行的二进制
+	PathMap       map[string]string `json:"path_map"`     // 本地前缀 -> 远端前缀
 	AutoPush      bool              `json:"auto_push"`    // 远端缺目录时自动推送
 	SyncPiAuth    bool              `json:"sync_pi_auth"` // 会话前同步 pi 认证到远端
 }

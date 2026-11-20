@@ -128,3 +128,66 @@ func TestResolveRemotePathUsesLocalSessionsDir(t *testing.T) {
 		t.Fatalf("remote path lost: %q", p.RemotePath("/work/proj"))
 	}
 }
+
+func TestSanitize(t *testing.T) {
+	hdr := `{"type":"session","id":"s1","cwd":"/work/x"}`
+	ok1 := `{"type":"message","id":"m1"}`
+	cases := []struct {
+		name     string
+		in       string
+		wantOK   bool
+		wantRep  bool
+		wantBody string
+	}{
+		{"empty", "", false, false, ""},
+		{"no header", "hello\n", false, false, ""},
+		{"header only", hdr + "\n", true, false, hdr + "\n"},
+		{"clean", hdr + "\n" + ok1 + "\n", true, false, hdr + "\n" + ok1 + "\n"},
+		{"truncated tail", hdr + "\n" + ok1 + "\n" + `{"type":"message","id":"m2","con`, true, true, hdr + "\n" + ok1 + "\n"},
+		{"missing trailing newline", hdr + "\n" + ok1, true, true, hdr + "\n" + ok1 + "\n"},
+		{"bad line in middle", hdr + "\n" + ok1 + "\nnot-json\n" + ok1 + "\n", true, true, hdr + "\n" + ok1 + "\n"},
+	}
+	for _, c := range cases {
+		out, rep, ok := Sanitize([]byte(c.in))
+		if ok != c.wantOK || rep != c.wantRep || string(out) != c.wantBody {
+			t.Errorf("%s: got ok=%v rep=%v out=%q want ok=%v rep=%v out=%q",
+				c.name, ok, rep, out, c.wantOK, c.wantRep, c.wantBody)
+		}
+	}
+}
+
+func TestStripSessionArgs(t *testing.T) {
+	args := []string{"--mode", "rpc", "--session", "/tmp/a.jsonl", "--model", "m", "--continue"}
+	got := strings.Join(StripSessionArgs(args), " ")
+	want := "--mode rpc --model m"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	got = strings.Join(StripSessionArgs([]string{"--session-id=abc", "--fork", "x", "--resume", "--x"}), " ")
+	if got != "--x" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestLatestSessionSkipsBroken(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", root)
+	dir := filepath.Join(root, "--work-x--")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	good := filepath.Join(dir, "2026-01-01T00-00-00-000Z_good.jsonl")
+	if err := os.WriteFile(good, []byte(`{"type":"session","id":"good"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 更晚写入的残骸：0 字节 与 无 header，都不该被 --continue 选中。
+	if err := os.WriteFile(filepath.Join(dir, "2026-01-02T00-00-00-000Z_empty.jsonl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "2026-01-03T00-00-00-000Z_bad.jsonl"), []byte("oops\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LatestSession("/work/x", dir); got != good {
+		t.Fatalf("LatestSession=%q want %q", got, good)
+	}
+}

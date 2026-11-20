@@ -52,10 +52,11 @@ func TestPrepareSessionPushesAndPullBack(t *testing.T) {
 	localPath, localData := writeLocalSession(t, cwd, "sess-1", cwd, `{"type":"message","id":"m1","content":"hi"}`+"\n")
 
 	plan := sessionfile.Plan{Kind: sessionfile.KindPath, LocalPath: localPath, ExpectedID: "sess-1", HasLocal: true}
-	remotePath, ok := prepareSession(context.Background(), c, plan, cwd, remoteCwd, &logger{})
-	if !ok {
-		t.Fatal("prepare failed")
+	res := prepareSession(context.Background(), c, plan, cwd, remoteCwd, &logger{})
+	if res.abandon || res.remotePath == "" {
+		t.Fatalf("prepare failed: %+v", res)
 	}
+	remotePath := res.remotePath
 	wantPath := filepath.Join(sessionfile.RemoteSessionsRoot(), sessionfile.EncodeCwd(remoteCwd), filepath.Base(localPath))
 	if remotePath != wantPath {
 		t.Fatalf("remote=%q want %q", remotePath, wantPath)
@@ -102,8 +103,8 @@ func TestPrepareSessionPrefersNewerRemote(t *testing.T) {
 	if err := sessionfile.WriteLocal(remotePath, newer); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := prepareSession(context.Background(), c, plan, cwd, remoteCwd, &logger{}); !ok {
-		t.Fatal("prepare failed")
+	if res := prepareSession(context.Background(), c, plan, cwd, remoteCwd, &logger{}); res.abandon || res.remotePath == "" {
+		t.Fatalf("prepare failed: %+v", res)
 	}
 	local, _ := os.ReadFile(localPath)
 	if !strings.Contains(string(local), "from-remote") {
@@ -205,5 +206,153 @@ func TestReconcileIncrementalDivergenceKeepsConflict(t *testing.T) {
 	conflict, err := os.ReadFile(localPath + ".conflict")
 	if err != nil || !strings.Contains(string(conflict), "diverged") {
 		t.Fatalf("应写 .conflict 告警: err=%v content=%s", err, conflict)
+	}
+}
+
+// 本地文件尾部被写了一半（进程被杀）：推送前必须截断到最后一条完整行，
+// 否则 pi 加载它时会以 code=1 退出，进而把整轮对话变成空回复。
+func TestPrepareSessionRepairsTruncatedLocal(t *testing.T) {
+	cwd, _, c := testSessionEnv(t)
+	remoteCwd := "/work/project"
+	localPath, _ := writeLocalSession(t, cwd, "sess-trunc", cwd, `{"type":"message","id":"m1","content":"hi"}`+"\n")
+	f, err := os.OpenFile(localPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"type":"message","id":"m2","content":"写了一半`); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	plan := sessionfile.Plan{Kind: sessionfile.KindPath, LocalPath: localPath, ExpectedID: "sess-trunc", HasLocal: true}
+	res := prepareSession(context.Background(), c, plan, cwd, remoteCwd, &logger{})
+	if res.abandon || res.remotePath == "" {
+		t.Fatalf("prepare failed: %+v", res)
+	}
+	remote, err := c.GetFile(context.Background(), res.remotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sessionfile.Usable(remote) {
+		t.Fatalf("pushed an unusable session file: %q", remote)
+	}
+	if strings.Contains(string(remote), "写了一半") {
+		t.Fatalf("truncated tail was pushed: %q", remote)
+	}
+	if !strings.Contains(string(remote), `"content":"hi"`) {
+		t.Fatalf("complete lines were lost: %q", remote)
+	}
+	local, err := os.ReadFile(localPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sessionfile.Usable(local) || strings.Contains(string(local), "写了一半") {
+		t.Fatalf("local file was not repaired: %q", local)
+	}
+}
+
+// 两侧都不可用（有内容但没有合法 header）：必须放弃恢复会话，并把残骸挪走，
+// 否则下次 --continue 还会选中它，形成「坏文件→崩溃→又生成坏文件」的循环。
+// 注意：文件根本不存在（或 0 字节）不算损坏——把路径交给 pi 让它就地新建即可。
+func TestPrepareSessionAbandonsAndQuarantines(t *testing.T) {
+	cwd, _, c := testSessionEnv(t)
+	remoteCwd := "/work/project"
+	localPath := filepath.Join(sessionfile.DefaultDir(cwd), "2026-01-01T00-00-00-000Z_sess-dead.jsonl")
+	if err := sessionfile.WriteLocal(localPath, []byte(`{"type":"message","id":"m1"}`+"\n"+"半截损坏内容")); err != nil {
+		t.Fatal(err)
+	}
+	plan := sessionfile.Plan{Kind: sessionfile.KindPath, LocalPath: localPath, ExpectedID: "", HasLocal: true}
+	res := prepareSession(context.Background(), c, plan, cwd, remoteCwd, &logger{})
+	if !res.abandon {
+		t.Fatalf("expected abandon, got %+v", res)
+	}
+	if _, err := os.Stat(localPath); !os.IsNotExist(err) {
+		t.Fatalf("broken session file was not quarantined: %v", err)
+	}
+	if _, err := os.Stat(sessionfile.DefaultDir(cwd)); err == nil {
+		ents, _ := os.ReadDir(sessionfile.DefaultDir(cwd))
+		for _, e := range ents {
+			if strings.HasSuffix(e.Name(), ".jsonl") {
+				t.Fatalf("sessions dir still holds a broken file: %s", e.Name())
+			}
+		}
+	}
+}
+
+// 文件不存在时保持原行为：路径照常传给 pi，由它就地新建。
+func TestPrepareSessionKeepsPathWhenNothingExists(t *testing.T) {
+	cwd, _, c := testSessionEnv(t)
+	remoteCwd := "/work/project"
+	localPath := filepath.Join(sessionfile.DefaultDir(cwd), "2026-01-01T00-00-00-000Z_sess-new.jsonl")
+	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plan := sessionfile.Plan{Kind: sessionfile.KindPath, LocalPath: localPath, HasLocal: false}
+	res := prepareSession(context.Background(), c, plan, cwd, remoteCwd, &logger{})
+	if res.abandon || res.remotePath == "" {
+		t.Fatalf("should keep remote path, got %+v", res)
+	}
+}
+
+// 执行端文件没有合法 header（半写/非会话）：不能拉回覆盖本地历史。
+func TestFinishSessionSkipsInvalidRemote(t *testing.T) {
+	cwd, _, c := testSessionEnv(t)
+	remoteCwd := "/work/project"
+	localPath, before := writeLocalSession(t, cwd, "sess-keep", cwd, `{"type":"message","id":"m1"}`+"\n")
+	plan := sessionfile.Plan{Kind: sessionfile.KindPath, LocalPath: localPath, ExpectedID: "sess-keep", HasLocal: true}
+	remotePath := plan.RemotePath(remoteCwd)
+	if err := sessionfile.WriteLocal(remotePath, []byte("not a session file\n")); err != nil {
+		t.Fatal(err)
+	}
+	finishSession(context.Background(), c, plan, cwd, remoteCwd, remotePath, &logger{})
+	after, _ := os.ReadFile(localPath)
+	if string(after) != string(before) {
+		t.Fatalf("invalid remote overwrote local history: %q", after)
+	}
+}
+
+// 配置推送按内容判定，控制面改了 models.json 必须能覆盖执行端旧副本。
+func TestEnsurePiAuthRepushesChangedContent(t *testing.T) {
+	cwd, remoteRoot, c := testSessionEnv(t)
+	_ = cwd
+	t.Setenv("BRIDGE_REMOTE_AGENT_DIR", filepath.Join(remoteRoot, "agent"))
+	agentDir := filepath.Join(os.Getenv("HOME"), ".pi", "agent")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(body string) {
+		if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"v":1}`)
+	ensurePiAuth(context.Background(), c, &logger{})
+	remote := filepath.Join(remoteRoot, "agent", "models.json")
+	if got, err := c.GetFile(context.Background(), remote); err != nil || string(got) != `{"v":1}` {
+		t.Fatalf("first push failed: %q %v", got, err)
+	}
+	// 内容变了：必须覆盖执行端旧副本（旧实现只在「目录条目不足」时才推）。
+	write(`{"v":2,"compat":true}`)
+	ensurePiAuth(context.Background(), c, &logger{})
+	if got, err := c.GetFile(context.Background(), remote); err != nil || string(got) != `{"v":2,"compat":true}` {
+		t.Fatalf("changed content was not pushed: %q %v", got, err)
+	}
+}
+
+// 会话 HOME 分区必须能被执行端上报，否则控制面看不见 tmpfs 写满。
+func TestSysInfoReportsSessionHome(t *testing.T) {
+	_, _, c := testSessionEnv(t)
+	si := c.SysInfo(context.Background())
+	if !si.OK {
+		t.Fatalf("sysinfo not ok: %s", si.ErrText)
+	}
+	if si.HomePath == "" || si.HomeTotal == 0 {
+		t.Fatalf("missing home disk fields: %+v", si)
+	}
+	if si.HomeFree <= 0 {
+		t.Fatalf("home free=%dMB total=%dMB", si.HomeFree, si.HomeTotal)
+	}
+	if ensureRemoteDisk(context.Background(), c, "test", &logger{}) != true {
+		t.Fatal("space is fine, should not refuse")
 	}
 }

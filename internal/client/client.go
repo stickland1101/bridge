@@ -82,13 +82,34 @@ func (c *Client) signPath(path string) string {
 	return path
 }
 
-// sign 为请求加上时间戳与签名。
-func (c *Client) sign(req *http.Request, bodyHash string) {
+// signHeader 生成签名头。查询串一起入签：/v1/session 的 argv/cwd、/v1/fs/* 的路径都在 query 里，
+// 只签 path 等于把执行内容暴露给任何能改写请求的中间层。nonce 保证同一签名只能用一次。
+func (c *Client) signHeader(method, path, query, bodyHash string) (http.Header, error) {
+	nonce, err := auth.NewNonce()
+	if err != nil {
+		return nil, err
+	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	sig := auth.Sign(c.B.Token, ts, req.Method, c.signPath(req.URL.Path), bodyHash)
-	req.Header.Set(auth.HeaderTs, ts)
-	req.Header.Set(auth.HeaderSig, sig)
-	req.Header.Set(auth.HeaderAuth, "Bridge "+c.B.Name)
+	sig := auth.Sign(c.B.Token, ts, nonce, method, c.signPath(path), query, bodyHash)
+	hdr := http.Header{}
+	hdr.Set(auth.HeaderVer, auth.SigVersion)
+	hdr.Set(auth.HeaderNonce, nonce)
+	hdr.Set(auth.HeaderTs, ts)
+	hdr.Set(auth.HeaderSig, sig)
+	hdr.Set(auth.HeaderAuth, "Bridge "+c.B.Name)
+	return hdr, nil
+}
+
+// sign 为请求加上版本、nonce、时间戳与签名。
+func (c *Client) sign(req *http.Request, bodyHash string) error {
+	hdr, err := c.signHeader(req.Method, req.URL.Path, req.URL.RawQuery, bodyHash)
+	if err != nil {
+		return err
+	}
+	for k, v := range hdr {
+		req.Header[k] = v
+	}
+	return nil
 }
 
 // Health 探测执行端。
@@ -164,7 +185,9 @@ func (c *Client) SysInfo(ctx context.Context) SysInfo {
 	if err != nil {
 		return SysInfo{ErrText: err.Error()}
 	}
-	c.sign(req, "")
+	if err := c.sign(req, ""); err != nil {
+		return SysInfo{ErrText: err.Error()}
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return SysInfo{ErrText: err.Error()}
@@ -191,7 +214,9 @@ func (c *Client) Procs(ctx context.Context, limit int) Procs {
 	if err != nil {
 		return Procs{ErrText: err.Error()}
 	}
-	c.sign(req, "")
+	if err := c.sign(req, ""); err != nil {
+		return Procs{ErrText: err.Error()}
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return Procs{ErrText: err.Error()}
@@ -225,7 +250,9 @@ func (c *Client) Kill(ctx context.Context, pid int, signal string) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	c.sign(req, auth.BodyHash(body))
+	if err := c.sign(req, auth.BodyHash(body)); err != nil {
+		return err
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return err
@@ -284,7 +311,9 @@ func (c *Client) Exec(ctx context.Context, r ExecReq, onEvent func(Event)) (int,
 		return -1, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	c.sign(req, auth.BodyHash(body))
+	if err := c.sign(req, auth.BodyHash(body)); err != nil {
+		return -1, err
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return -1, err
@@ -349,13 +378,10 @@ func (c *Client) sessionWithQuery(ctx context.Context, cwd string, argv []string
 	}
 	u.RawQuery = q.Encode()
 
-	hdr := http.Header{}
-	// WS 握手用空 body 签名，路径用服务端实际见到的相对路径。
-	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	sig := auth.Sign(c.B.Token, ts, http.MethodGet, c.signPath("/v1/session"), "")
-	hdr.Set(auth.HeaderTs, ts)
-	hdr.Set(auth.HeaderSig, sig)
-	hdr.Set(auth.HeaderAuth, "Bridge "+c.B.Name)
+	hdr, err := c.signHeader(http.MethodGet, "/v1/session", u.RawQuery, "")
+	if err != nil {
+		return nil, err
+	}
 
 	d := websocket.Dialer{
 		HandshakeTimeout: 20 * time.Second,
@@ -380,7 +406,9 @@ func (c *Client) PutTar(ctx context.Context, dest string, r io.Reader) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/gzip")
-	c.sign(req, "")
+	if err := c.sign(req, ""); err != nil {
+		return err
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return err
@@ -400,7 +428,9 @@ func (c *Client) GetTar(ctx context.Context, src string) (io.ReadCloser, error) 
 	if err != nil {
 		return nil, err
 	}
-	c.sign(req, "")
+	if err := c.sign(req, ""); err != nil {
+		return nil, err
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, err
@@ -431,7 +461,9 @@ func (c *Client) Stat(ctx context.Context, p string) (StatResp, error) {
 	if err != nil {
 		return StatResp{}, err
 	}
-	c.sign(req, "")
+	if err := c.sign(req, ""); err != nil {
+		return StatResp{}, err
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return StatResp{}, err

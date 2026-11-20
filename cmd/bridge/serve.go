@@ -220,8 +220,13 @@ func dialAndRegister(registerURL, name, token string) (*tunnel.Mux, error) {
 	}
 
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	sig := auth.Sign(token, ts, "REGISTER", name, "")
-	msg, _ := json.Marshal(map[string]string{"name": name, "ts": ts, "sig": sig})
+	nonce, err := auth.NewNonce()
+	if err != nil {
+		ws.Close()
+		return nil, fmt.Errorf("generate nonce: %w", err)
+	}
+	sig := auth.Sign(token, ts, nonce, "REGISTER", name, "", "")
+	msg, _ := json.Marshal(map[string]string{"name": name, "ts": ts, "nonce": nonce, "sig": sig})
 	if err := ws.WriteMessage(websocket.TextMessage, msg); err != nil {
 		ws.Close()
 		return nil, fmt.Errorf("send register: %w", err)

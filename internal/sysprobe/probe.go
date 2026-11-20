@@ -527,6 +527,10 @@ func userNameByUID(uid int) string {
 	return "uid:" + strconv.Itoa(uid)
 }
 
+// DiskUsage 返回 path 所在分区的总容量与已用量（字节）。
+// 导出给 server 采集「会话 HOME 分区」，与 diskPath 可能是两个分区（/work 与 /tmp）。
+func DiskUsage(path string) (total, used int64, ok bool) { return diskUsage(path) }
+
 func diskUsage(path string) (int64, int64, bool) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {

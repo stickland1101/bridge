@@ -115,11 +115,16 @@ with tarfile.open(fileobj=buf, mode='w:gz') as t:
 open(sys.argv[1], 'wb').write(buf.getvalue())
 PY
 TS=$(date +%s)
+NONCE=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+# v2 签名：query 也参与（dest 按 url.Values.Encode 规范化为百分号转义）。
+Q=$(python3 -c "import urllib.parse,sys;print('dest='+urllib.parse.quote_plus(sys.argv[1],safe=''))" "$SRV_ROOT/work")
 SIG=$(python3 -c "
-import hmac,hashlib
-print(hmac.new(b'$TOKEN', b'$TS'+b'\nPOST\n/v1/fs/put\n', hashlib.sha256).hexdigest())")
+import hmac,hashlib,sys
+payload=('2\n%s\n%s\nPOST\n/v1/fs/put\n%s\n\n' % (sys.argv[1],sys.argv[3],sys.argv[2])).encode()
+print(hmac.new(sys.argv[4].encode(), payload, hashlib.sha256).hexdigest())" "$TS" "$Q" "$NONCE" "$TOKEN")
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
-  "http://127.0.0.1:$BACKEND_PORT/v1/fs/put?dest=$SRV_ROOT/work" \
+  "http://127.0.0.1:$BACKEND_PORT/v1/fs/put?$Q" \
+  -H "X-Bridge-V: 2" -H "X-Bridge-Nonce: $NONCE" \
   -H "X-Bridge-Ts: $TS" -H "X-Bridge-Sig: $SIG" \
   -H "Content-Type: application/gzip" --data-binary @"$WORK/evil.tar.gz")
 [ "$CODE" != "200" ] && { echo "  ok   穿越包被拒 ($CODE)"; PASS=$((PASS+1)); } \

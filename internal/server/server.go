@@ -59,7 +59,8 @@ type Server struct {
 	sessions int64           // 已占会话槽
 	probe    *sysprobe.Probe // 主机画像采集（保住上次采样才能算 cpu%/网速）
 
-	smgr *sessionManager // 可恢复会话注册表（R1）；默认关闭时不使用
+	smgr   *sessionManager   // 可恢复会话注册表（R1）；默认关闭时不使用
+	replay *auth.ReplayCache // 时间窗内用过的 nonce，拒绝重放
 }
 
 // New 构造服务端。
@@ -101,8 +102,9 @@ func New(cfg Config) *Server {
 				return strings.Contains(o, r.Host)
 			},
 		},
-		probe: sysprobe.New(),
-		smgr:  newSessionManager(),
+		probe:  sysprobe.New(),
+		smgr:   newSessionManager(),
+		replay: auth.NewReplayCache(),
 	}
 }
 
@@ -124,8 +126,10 @@ func (s *Server) Handler() http.Handler {
 
 // auth 校验 HMAC 签名。
 //
-// JSON 请求会把 body 读进内存参与哈希（上限 1MiB），这样 body 被篡改也能被发现。
+// 签名覆盖 method、path、规范化 query 与 JSON body 哈希，
+// 这样 query 里的 argv/cwd/dest 被改写也能被发现。
 // tar 上传是流式的，不参与哈希——完整性由 tar 结构与 TLS 保证。
+// nonce 在校验通过后入重放缓存，同一份签名只能提交一次。
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Token == "" {
@@ -133,10 +137,19 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "server misconfigured: no token", http.StatusServiceUnavailable)
 			return
 		}
+		if v := r.Header.Get(auth.HeaderVer); v != auth.SigVersion {
+			http.Error(w, "signature v2 required", http.StatusUnauthorized)
+			return
+		}
 		ts := r.Header.Get(auth.HeaderTs)
 		sig := r.Header.Get(auth.HeaderSig)
+		nonce := r.Header.Get(auth.HeaderNonce)
 		if ts == "" || sig == "" {
 			http.Error(w, "missing signature", http.StatusUnauthorized)
+			return
+		}
+		if nonce == "" {
+			http.Error(w, "missing nonce", http.StatusUnauthorized)
 			return
 		}
 		bodyHash := ""
@@ -149,8 +162,13 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			bodyHash = auth.BodyHash(buf)
 			r.Body = io.NopCloser(bytes.NewReader(buf))
 		}
-		if err := auth.Verify(s.cfg.Token, ts, r.Method, r.URL.Path, bodyHash, sig, time.Now()); err != nil {
+		now := time.Now()
+		if err := auth.Verify(s.cfg.Token, ts, nonce, r.Method, r.URL.Path, r.URL.RawQuery, bodyHash, sig, now); err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if !s.replay.Accept(nonce, now) {
+			http.Error(w, "replayed request", http.StatusUnauthorized)
 			return
 		}
 		next(w, r)

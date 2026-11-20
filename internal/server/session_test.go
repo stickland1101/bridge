@@ -21,14 +21,22 @@ const testToken = "0123456789abcdef0123456789abcdef"
 // dialSession 用与 client 相同的方式签一个 WS 会话请求。
 func dialSession(t *testing.T, srv *httptest.Server, cwd string, argv ...string) *websocket.Conn {
 	t.Helper()
-	u := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/session?cwd=" + url.QueryEscape(cwd)
+	q := url.Values{}
+	q.Set("cwd", cwd)
 	for _, a := range argv {
-		u += "&arg=" + url.QueryEscape(a)
+		q.Add("arg", a)
 	}
+	u := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/session?" + q.Encode()
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	nonce, err := auth.NewNonce()
+	if err != nil {
+		t.Fatalf("nonce: %v", err)
+	}
 	hdr := http.Header{}
+	hdr.Set(auth.HeaderVer, auth.SigVersion)
+	hdr.Set(auth.HeaderNonce, nonce)
 	hdr.Set(auth.HeaderTs, ts)
-	hdr.Set(auth.HeaderSig, auth.Sign(testToken, ts, http.MethodGet, "/v1/session", ""))
+	hdr.Set(auth.HeaderSig, auth.Sign(testToken, ts, nonce, http.MethodGet, "/v1/session", q.Encode(), ""))
 	d := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 	conn, resp, err := d.Dial(u, hdr)
 	if err != nil {

@@ -32,6 +32,12 @@ func CollectSysInfo(name, diskPath string) SysInfo {
 	return si
 }
 
+// sessionHome 是会话/任务进程的 HOME，与 exec.go buildEnv 保持一致。
+//
+// 容器里 /tmp 是 tmpfs（512MB 起），pi 的会话文件、认证文件、pip/npm 缓存全在
+// 这里；写满会让 pi 以 ENOSPC 退出，控制面表现为「空回复」。因此单独上报。
+const sessionHome = "/tmp"
+
 // sysinfo 用服务端自己的 probe，避免与 CLI 的包级实例互抢采样。
 func (s *Server) sysinfo() SysInfo {
 	path := "/"
@@ -40,6 +46,16 @@ func (s *Server) sysinfo() SysInfo {
 	}
 	si := s.probe.Sys(path)
 	si.Name = s.cfg.Name
+	if total, used, ok := sysprobe.DiskUsage(sessionHome); ok {
+		si.HomePath = sessionHome
+		si.HomeTotal = total / (1 << 20)
+		si.HomeUsed = used / (1 << 20)
+		si.HomeFree = (total - used) / (1 << 20)
+		if total > 0 {
+			si.HomeUsedP = float64(used) * 100 / float64(total)
+			si.HomeUsedP = float64(int(si.HomeUsedP*10+0.5)) / 10
+		}
+	}
 	return si
 }
 

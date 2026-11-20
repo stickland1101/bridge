@@ -29,6 +29,11 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sessions disabled", http.StatusForbidden)
 		return
 	}
+	// 会话就是持久的命令执行：只读模式必须一并拒绝，否则 -read-only 形同虚设。
+	if s.cfg.ReadOnly {
+		http.Error(w, "read-only backend", http.StatusForbidden)
+		return
+	}
 	// 会话韧性（R1）：client 显式请求 resume=1 且服务端配置了 detach 宽限期时，
 	// 走「连接与进程解耦」的可恢复路径。未带参数或宽限期为 0 时保持旧行为，
 	// 保证旧 client / 旧部署字节级兼容。

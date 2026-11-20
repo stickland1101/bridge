@@ -26,6 +26,15 @@ type SysInfo struct {
 	DiskTotal int64   `json:"disk_total_mb"`
 	DiskUsed  int64   `json:"disk_used_mb"`
 	DiskUsedP float64 `json:"disk_used_pct"`
+
+	// 会话 HOME 所在分区（容器里是 /tmp 这个 tmpfs）。
+	// pi 的会话文件、认证文件、编译缓存都写在这里：写满会 ENOSPC，pi 直接
+	// 以 code=1 退出，控制面只看到「空回复」。所以选路前必须能看见这块盘。
+	HomePath  string  `json:"home_path"`
+	HomeTotal int64   `json:"home_total_mb"`
+	HomeUsed  int64   `json:"home_used_mb"`
+	HomeFree  int64   `json:"home_free_mb"`
+	HomeUsedP float64 `json:"home_used_pct"`
 	Procs     int     `json:"procs"`
 
 	// —— 以下为面板需要的扩展画像（HostPanel 的"资源趋势/内存详情/磁盘与网络"）——

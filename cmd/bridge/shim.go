@@ -120,13 +120,23 @@ func cmdShim(args []string) {
 		if cfg.SyncPiAuth {
 			ensurePiAuth(ctx, c, logf)
 		}
+		if !ensureRemoteDisk(ctx, c, b.Name, logf) {
+			rt.Invalidate(b.Name)
+			continue
+		}
 		start := time.Now()
 		argv := append([]string(nil), baseArgv...)
 		sessionRemotePath := ""
 		if sessOK && sessPlan.Active() {
-			if rp, ok := prepareSession(ctx, c, sessPlan, cwd, remoteCwd, logf); ok {
-				sessionRemotePath = rp
-				argv = append([]string{remoteBin}, sessPlan.RemoteArgv(args, rp)...)
+			res := prepareSession(ctx, c, sessPlan, cwd, remoteCwd, logf)
+			switch {
+			case res.abandon:
+				// 会话文件已损坏且无法修复：丢掉恢复参数让 pi 新建会话。
+				// 继续把坏文件传给 pi，它会直接 code=1 退出并打断 ACP 流。
+				argv = append([]string{remoteBin}, sessionfile.StripSessionArgs(args)...)
+			case res.remotePath != "":
+				sessionRemotePath = res.remotePath
+				argv = append([]string{remoteBin}, sessPlan.RemoteArgv(args, res.remotePath)...)
 			}
 		}
 		// 断联韧性（R1）：BRIDGE_SHIM_RESUME=1 时用带 Hello 握手 + full-jitter
@@ -197,52 +207,86 @@ func cmdShim(args []string) {
 	os.Exit(1)
 }
 
-// prepareSession 在转发前对齐本地与执行端的会话文件，返回执行端路径。
+// sessionSync 是 prepareSession 的结论。
+type sessionSync struct {
+	remotePath string // 可用的执行端会话路径；空表示沿用原始参数
+	abandon    bool   // 会话文件已损坏且无法修复，必须丢弃恢复参数
+}
+
+// prepareSession 在转发前对齐本地与执行端的会话文件。
 //
 // 顺序：先看执行端是否已有更完整的版本（有则拉回本地），再把本地版本推上去。
-// 任何一步失败都只记日志、不阻断会话——最差退化成原来的行为。
-func prepareSession(ctx context.Context, c *client.Client, plan sessionfile.Plan, cwd, remoteCwd string, logf *logger) (string, bool) {
+// 两侧内容都要先过 sessionfile.Sanitize：pi 遇到非法会话文件会直接 code=1
+// 退出（不是返回 RPC 错误），把坏文件递给它等于把会话打死。
+func prepareSession(ctx context.Context, c *client.Client, plan sessionfile.Plan, cwd, remoteCwd string, logf *logger) sessionSync {
 	remotePath := plan.RemotePath(remoteCwd)
 	if remotePath == "" {
-		return "", false
+		return sessionSync{}
 	}
 
 	// JSONL 是追加写，行数比字节数更能反映"谁更新"（本地 cwd 路径通常更长）。
+	// 只统计「合法行」，否则执行端的半截尾行会让它显得更完整。
 	var localData []byte
+	localOK := false
+	localHadBytes := false
+	localLines := 0
 	if plan.HasLocal && plan.LocalPath != "" {
-		if data, err := os.ReadFile(plan.LocalPath); err == nil {
-			localData = data
-		}
-	}
-	localLines := bytes.Count(localData, []byte("\n"))
-
-	remoteLines := 0
-	remote, rerr := c.GetFile(ctx, remotePath)
-	if rerr == nil && len(remote) > 0 {
-		if h, ok := sessionfile.ReadHeader(remote); ok {
-			if plan.ExpectedID == "" || h.ID == plan.ExpectedID {
-				remoteLines = bytes.Count(remote, []byte("\n"))
-				// 1) 执行端更完整：先拉回本地，避免用旧副本覆盖。
-				if remoteLines > localLines {
-					target := plan.LocalTarget(cwd, remotePath)
-					data := remote
-					if rewritten, ok := sessionfile.RewriteHeaderCwd(remote, cwd); ok {
-						data = rewritten
-					}
-					if werr := sessionfile.WriteLocal(target, data); werr != nil {
-						logf.Printf("SESSION-PULL-PRE-ERR %v", werr)
-					} else {
-						logf.Printf("SESSION-PULL-PRE ok lines=%d -> %s", remoteLines, target)
-						localData = data
-						localLines = remoteLines
+		if raw, err := os.ReadFile(plan.LocalPath); err == nil && len(raw) > 0 {
+			localHadBytes = true
+			if fixed, repaired, ok := sessionfile.Sanitize(raw); ok {
+				localData, localOK = fixed, true
+				if repaired {
+					logf.Printf("SESSION-REPAIR-LOCAL bytes=%d->%d path=%s", len(raw), len(fixed), plan.LocalPath)
+					if werr := sessionfile.WriteLocal(plan.LocalPath, fixed); werr != nil {
+						logf.Printf("SESSION-REPAIR-LOCAL-ERR %v", werr)
 					}
 				}
+			} else {
+				logf.Printf("SESSION-LOCAL-INVALID bytes=%d path=%s", len(raw), plan.LocalPath)
+			}
+		}
+	}
+	if localOK {
+		localLines = sessionfile.LineCount(localData)
+	}
+
+	// 执行端：只有 header 匹配预期 id 的内容才认。
+	var remoteData []byte
+	remoteOK := false
+	remoteLines := 0
+	remote, rerr := c.GetFile(ctx, remotePath)
+	remoteHadBytes := rerr == nil && len(remote) > 0
+	if remoteHadBytes {
+		if h, ok := sessionfile.ReadHeader(remote); !ok {
+			logf.Printf("SESSION-REMOTE-INVALID bytes=%d no_header path=%s", len(remote), remotePath)
+		} else if plan.ExpectedID != "" && h.ID != plan.ExpectedID {
+			logf.Printf("SESSION-REMOTE-ID-MISMATCH got=%s want=%s", h.ID, plan.ExpectedID)
+		} else if fixed, repaired, ok := sessionfile.Sanitize(remote); ok {
+			remoteData, remoteOK = fixed, true
+			remoteLines = sessionfile.LineCount(fixed)
+			if repaired {
+				logf.Printf("SESSION-REMOTE-REPAIR bytes=%d->%d path=%s", len(remote), len(fixed), remotePath)
 			}
 		}
 	}
 
-	// 2) 本地更完整或执行端缺失：推上去。
-	if len(localData) > 0 && remoteLines < localLines {
+	// 1) 执行端更完整：先拉回本地，避免用旧副本覆盖。
+	if remoteOK && remoteLines > localLines {
+		target := plan.LocalTarget(cwd, remotePath)
+		data := remoteData
+		if rewritten, ok := sessionfile.RewriteHeaderCwd(remoteData, cwd); ok {
+			data = rewritten
+		}
+		if werr := sessionfile.WriteLocal(target, data); werr != nil {
+			logf.Printf("SESSION-PULL-PRE-ERR %v", werr)
+		} else {
+			logf.Printf("SESSION-PULL-PRE ok lines=%d -> %s", remoteLines, target)
+			localData, localOK, localLines = data, true, remoteLines
+		}
+	}
+
+	// 2) 本地可用且不落后（或执行端根本没有/不可用）：推上去。
+	if localOK && (!remoteOK || localLines > remoteLines) {
 		payload := localData
 		if rewritten, ok := sessionfile.RewriteHeaderCwd(localData, remoteCwd); ok {
 			payload = rewritten
@@ -253,15 +297,117 @@ func prepareSession(ctx context.Context, c *client.Client, plan sessionfile.Plan
 		} else {
 			logf.Printf("SESSION-PUSH ok bytes=%d lines=%d -> %s", len(payload), localLines, remotePath)
 		}
-	} else if len(localData) > 0 {
-		logf.Printf("SESSION-PUSH-SKIP remote_not_older remote_lines=%d local_lines=%d", remoteLines, localLines)
+		return sessionSync{remotePath: remotePath}
 	}
-	return remotePath, true
+	if localOK && remoteOK {
+		logf.Printf("SESSION-PUSH-SKIP in_sync lines=%d", localLines)
+		return sessionSync{remotePath: remotePath}
+	}
+	if remoteOK {
+		// 本地没有内容但执行端有：直接用执行端的，结束时会拉回。
+		return sessionSync{remotePath: remotePath}
+	}
+
+	// 3) 两侧都没有内容：把路径交给 pi，它会就地新建（保持原行为）。
+	if !localHadBytes && !remoteHadBytes {
+		return sessionSync{remotePath: remotePath}
+	}
+
+	// 4) 有内容但都不可用：交给 pi 只会 code=1 退出，改为新建会话并隔离残骸。
+	logf.Printf("SESSION-ABANDON no_usable_file remote=%s local=%q", remotePath, plan.LocalPath)
+	quarantineSessionFile(plan.LocalPath, logf)
+	return sessionSync{abandon: true}
+}
+
+// 磁盘阈值：低于 warn 先尝试回收，低于 hard 直接拒绝在该后端开会话。
+const (
+	diskWarnMB = 128
+	diskHardMB = 32
+)
+
+// ensureRemoteDisk 在开会话前确认执行端「会话 HOME 分区」还有空间。
+//
+// 容器里 HOME=/tmp 是 tmpfs，pi 的会话文件就写在那里。写满时 pi 会以
+// ENOSPC 退出（code=1），codeg 侧只表现为「空回复」——2026-11-19 那次
+// 连点 8 次合并全部失败就是这个原因，排查成本极高。
+// 这里先回收可再生内容，仍然不足就跳过该后端：宁可降级到本地/下一个后端，
+// 也不要产出空回复。
+func ensureRemoteDisk(ctx context.Context, c *client.Client, backend string, logf *logger) bool {
+	si := c.SysInfo(ctx)
+	if !si.OK || si.HomeTotal == 0 {
+		return true // 拿不到画像就不拦，保持原行为
+	}
+	if si.HomeFree >= diskWarnMB {
+		return true
+	}
+	logf.Printf("DISK-LOW backend=%s path=%s free=%dMB used=%.1f%%", backend, si.HomePath, si.HomeFree, si.HomeUsedP)
+	cleanupRemoteDisk(ctx, c, logf)
+	si = c.SysInfo(ctx)
+	if !si.OK || si.HomeTotal == 0 {
+		return true
+	}
+	if si.HomeFree < diskHardMB {
+		logf.Printf("SESSION-REFUSE-DISK backend=%s path=%s free=%dMB (<%dMB)", backend, si.HomePath, si.HomeFree, diskHardMB)
+		return false
+	}
+	logf.Printf("DISK-RECLAIMED backend=%s free=%dMB", backend, si.HomeFree)
+	return true
+}
+
+// cleanupRemoteDisk 回收执行端 HOME 里可再生的内容（缓存/旧日志/0 字节会话残骸）。
+func cleanupRemoteDisk(ctx context.Context, c *client.Client, logf *logger) {
+	const script = `rm -rf /tmp/.cache/pip /tmp/.cache/node-gyp /tmp/.npm/_cacache 2>/dev/null
+find /tmp -maxdepth 1 -name 'pi-bash-*.log' -mmin +30 -delete 2>/dev/null
+find /tmp/.pi/agent/sessions -name '*.jsonl' -size 0 -delete 2>/dev/null
+true`
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	// Cwd 必须落在后端允许的根目录内，否则服务端直接 403。
+	code, err := c.Exec(cctx, client.ExecReq{Argv: []string{"sh", "-c", script}, Cwd: "/tmp", TimeoutS: 25}, nil)
+	if err != nil {
+		logf.Printf("DISK-CLEANUP-FAIL err=%v", err)
+		return
+	}
+	logf.Printf("DISK-CLEANUP ok code=%d", code)
+}
+
+// quarantineSessionFile 把不可用的本地会话文件挪出 sessions 目录。
+//
+// 留在原地会被 --continue / 按 id 查找再次选中，形成「坏文件 → 崩溃 →
+// 又生成坏文件」的循环，所以必须移走，而不是只记日志。
+func quarantineSessionFile(path string, logf *logger) {
+	if path == "" {
+		return
+	}
+	if st, err := os.Stat(path); err != nil || st.IsDir() {
+		return
+	}
+	home := os.Getenv("HOME")
+	if home == "" {
+		if u, err := user.Current(); err == nil {
+			home = u.HomeDir
+		}
+	}
+	if home == "" {
+		return
+	}
+	dir := filepath.Join(home, ".local", "state", "bridge", "quarantine")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		logf.Printf("SESSION-QUARANTINE-ERR %v", err)
+		return
+	}
+	dst := filepath.Join(dir, fmt.Sprintf("%s.%d", filepath.Base(path), time.Now().Unix()))
+	if err := os.Rename(path, dst); err != nil {
+		logf.Printf("SESSION-QUARANTINE-ERR %v", err)
+		return
+	}
+	logf.Printf("SESSION-QUARANTINE -> %s", dst)
 }
 
 // finishSession 在会话结束后把执行端的最新文件拉回本地。
 //
-// header 里的 session id 与预期不符时放弃，防止把别的会话内容覆盖到已有历史上。
+// header 里的 session id 与预期不符时放弃，防止把别的会话内容覆盖到已有历史上；
+// 内容非法时同样放弃，避免把坏文件带回控制面。
 func finishSession(ctx context.Context, c *client.Client, plan sessionfile.Plan, cwd, remoteCwd, remotePath string, logf *logger) {
 	if remotePath == "" {
 		return
@@ -278,9 +424,17 @@ func finishSession(ctx context.Context, c *client.Client, plan sessionfile.Plan,
 		logf.Printf("SESSION-PULL-SKIP id_mismatch got=%s want=%s", h.ID, plan.ExpectedID)
 		return
 	}
+	fixed, repaired, ok := sessionfile.Sanitize(data)
+	if !ok {
+		logf.Printf("SESSION-PULL-SKIP invalid bytes=%d", len(data))
+		return
+	}
+	if repaired {
+		logf.Printf("SESSION-PULL-REPAIR bytes=%d->%d", len(data), len(fixed))
+	}
 	target := plan.LocalTarget(cwd, remotePath)
-	payload := data
-	if rewritten, ok := sessionfile.RewriteHeaderCwd(data, cwd); ok {
+	payload := fixed
+	if rewritten, ok := sessionfile.RewriteHeaderCwd(fixed, cwd); ok {
 		payload = rewritten
 	}
 	if werr := sessionfile.WriteLocal(target, payload); werr != nil {
@@ -494,6 +648,11 @@ func hasRemote(cands []client.Backend) bool {
 //
 // 容器内 HOME=/tmp（tmpfs），重启即清空，所以每次会话前做一次存在性检查，
 // 缺了才传——两个文件合计约 1.3KB，代价可以忽略。
+// ensurePiAuth 把控制面的 pi 配置（auth.json / models.json）同步到执行端。
+//
+// 判据必须是「内容是否一致」而不是「目录里条目够不够」：后者只在首次部署时
+// 成立，之后控制面改了模型配置（例如补 compat 字段）执行端永远拿不到旧副本，
+// 表现为配置改完不生效、只能手工 docker cp。
 func ensurePiAuth(ctx context.Context, c *client.Client, logf *logger) {
 	home := os.Getenv("HOME")
 	if home == "" {
@@ -504,24 +663,23 @@ func ensurePiAuth(ctx context.Context, c *client.Client, logf *logger) {
 	if home == "" {
 		return
 	}
-	const remoteDir = "/tmp/.pi/agent"
+	remoteDir := envOr("BRIDGE_REMOTE_AGENT_DIR", "/tmp/.pi/agent")
 	files := []string{"auth.json", "models.json"}
 
-	st, err := c.Stat(ctx, remoteDir)
-	if err == nil && st.Exists && st.Entries >= len(files) {
-		return
-	}
 	for _, name := range files {
 		data, err := os.ReadFile(filepath.Join(home, ".pi", "agent", name))
 		if err != nil {
+			continue
+		}
+		if cur, gerr := c.GetFile(ctx, remoteDir+"/"+name); gerr == nil && bytes.Equal(cur, data) {
 			continue
 		}
 		if err := c.PutFile(ctx, remoteDir, name, data, 0o600); err != nil {
 			logf.Printf("AUTH-PUSH-ERR %s: %v", name, err)
 			return
 		}
+		logf.Printf("AUTH-PUSH %s bytes=%d", name, len(data))
 	}
-	logf.Printf("AUTH-PUSH ok -> %s", remoteDir)
 }
 
 // dirSizeExceeds 估算目录体积，超过 limit 立即返回，避免遍历巨大目录。

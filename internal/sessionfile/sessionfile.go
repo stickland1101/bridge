@@ -89,12 +89,12 @@ func Resolve(args []string, cwd string) (Plan, bool) {
 			p.LocalPath = candidate
 			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
 				p.HasLocal = true
-				p.ExpectedID = HeaderID(mustRead(candidate))
+				p.ExpectedID = ReadHeaderFile(candidate)
 			} else if found := FindByBasename(filepath.Base(candidate), sessionDir); found != "" {
 				// 执行端路径在控制面不存在，但之前拉取过同名文件。
 				p.LocalPath = found
 				p.HasLocal = true
-				p.ExpectedID = HeaderID(mustRead(found))
+				p.ExpectedID = ReadHeaderFile(found)
 			} else if sessionDir == "" && isRemoteSessionPath(candidate) {
 				// pi-acp 把执行端路径原样存进 session-map.json。控制面
 				// 不应把拉回的副本丢在 /tmp，否则 listSessions 看不到。
@@ -106,7 +106,7 @@ func Resolve(args []string, cwd string) (Plan, bool) {
 			if found := FindByID(v, cwd, sessionDir, true); found != "" {
 				p.LocalPath = found
 				p.HasLocal = true
-				p.ExpectedID = HeaderID(mustRead(found))
+				p.ExpectedID = ReadHeaderFile(found)
 			}
 		}
 		return p, true
@@ -121,7 +121,7 @@ func Resolve(args []string, cwd string) (Plan, bool) {
 		if found := FindByID(v, cwd, sessionDir, false); found != "" {
 			p.LocalPath = found
 			p.HasLocal = true
-			p.ExpectedID = HeaderID(mustRead(found))
+			p.ExpectedID = ReadHeaderFile(found)
 		}
 		return p, true
 	}
@@ -133,7 +133,7 @@ func Resolve(args []string, cwd string) (Plan, bool) {
 			if found := LatestSession(cwd, sessionDir); found != "" {
 				p.LocalPath = found
 				p.HasLocal = true
-				p.ExpectedID = HeaderID(mustRead(found))
+				p.ExpectedID = ReadHeaderFile(found)
 			}
 			return p, true
 		case "--resume":
@@ -146,7 +146,7 @@ func Resolve(args []string, cwd string) (Plan, bool) {
 				if found := FindByID(v, cwd, sessionDir, true); found != "" {
 					p.LocalPath = found
 					p.HasLocal = true
-					p.ExpectedID = HeaderID(mustRead(found))
+					p.ExpectedID = ReadHeaderFile(found)
 				}
 			}
 			return p, true
@@ -312,6 +312,124 @@ func HeaderID(data []byte) string {
 	return h.ID
 }
 
+// headerProbeBytes 是读文件头时最多读取的字节数。
+//
+// 会话文件会一路涨到几百 KB 甚至更大，而 header 只在第一行；
+// 按需读前 8KB 避免在查找/列举时把每个文件整读一遍（IO 放大）。
+const headerProbeBytes = 8 << 10
+
+// ReadHeaderFile 只读文件首部解析 session id，不合法或不存在时返回空。
+func ReadHeaderFile(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	buf := make([]byte, headerProbeBytes)
+	n, err := f.Read(buf)
+	if n <= 0 && err != nil {
+		return ""
+	}
+	h, ok := ReadHeader(buf[:n])
+	if !ok {
+		return ""
+	}
+	return h.ID
+}
+
+// maxSanitizeBytes 限制参与校验的会话文件体积，避免异常文件吃满内存。
+const maxSanitizeBytes = 64 << 20
+
+// Sanitize 校验并修复会话 JSONL，返回可以安全交给 pi 的内容。
+//
+// 背景：pi 在 --session 指向非法会话文件时不会返回 RPC 错误，而是直接
+// 以 code=1 退出（stderr 打印 "Session file is not a valid pi session"）。
+// 这会让 codeg 侧的 ACP 流中断，随后静默降级成 session/new，用户看到的是
+// 「agent 只回了状态更新、没有正文」。所以凡是交给 pi 的文件必须先过这里。
+//
+// 修复策略是「截断到最后一个完整行」，而不是丢弃中间坏行：JSONL 是追加写，
+// 损坏几乎都发生在尾部（进程被杀/写了一半），保留前缀能保证
+// tool_call 与 tool_result 的配对关系不被破坏。
+//
+// 返回 ok=false 表示连合法 header 都没有，这个文件不应再被任何会话使用。
+func Sanitize(data []byte) (out []byte, repaired bool, ok bool) {
+	if len(data) == 0 || len(data) > maxSanitizeBytes {
+		return nil, false, false
+	}
+	if _, ok := ReadHeader(data); !ok {
+		return nil, false, false
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	cut := len(lines)
+	for i, ln := range lines {
+		trimmed := bytes.TrimSpace(ln)
+		if len(trimmed) == 0 {
+			continue
+		}
+		if !json.Valid(trimmed) {
+			cut = i
+			break
+		}
+	}
+	kept := make([][]byte, 0, cut)
+	for _, ln := range lines[:cut] {
+		kept = append(kept, ln)
+	}
+	// 去掉尾部空行（Split 对以 \n 结尾的内容会留一个空元素）。
+	for len(kept) > 0 && len(bytes.TrimSpace(kept[len(kept)-1])) == 0 {
+		kept = kept[:len(kept)-1]
+	}
+	if len(kept) == 0 {
+		return nil, false, false
+	}
+	buf := bytes.Join(kept, []byte("\n"))
+	buf = append(buf, '\n')
+	repaired = cut != len(lines) || !bytes.HasSuffix(data, []byte("\n"))
+	return buf, repaired, true
+}
+
+// Usable 表示该内容是否能安全交给 pi（不关心是否需要修复）。
+func Usable(data []byte) bool {
+	_, _, ok := Sanitize(data)
+	return ok
+}
+
+// LineCount 返回非空行数，用于比较两份会话文件的完整程度。
+func LineCount(data []byte) int {
+	n := 0
+	for _, ln := range bytes.Split(data, []byte("\n")) {
+		if len(bytes.TrimSpace(ln)) > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// StripSessionArgs 移除所有会话恢复参数，让 pi 直接新建会话。
+//
+// 会话文件两边都不可用时用它兜底：继续把坏文件传给 pi 只会让它退出。
+func StripSessionArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--session" || a == "--session-id" || a == "--fork":
+			if i+1 < len(args) {
+				i++
+			}
+			continue
+		case a == "--continue" || a == "--resume":
+			continue
+		case strings.HasPrefix(a, "--session="),
+			strings.HasPrefix(a, "--session-id="),
+			strings.HasPrefix(a, "--fork="):
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // RewriteHeaderCwd 把 session header 的 cwd 改成本地 cwd。
 // 会话内容行原样保留（pi 的 JSONL 是追加写）。
 func RewriteHeaderCwd(data []byte, cwd string) ([]byte, bool) {
@@ -402,7 +520,7 @@ func findInTree(root, id string, prefix bool) string {
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
-		hid := HeaderID(mustRead(p))
+		hid := ReadHeaderFile(p)
 		if hid == id {
 			exact = p
 			return filepath.SkipAll
@@ -430,7 +548,7 @@ func findInDir(dir, id string, prefix bool) string {
 			continue
 		}
 		p := filepath.Join(dir, e.Name())
-		hid := HeaderID(mustRead(p))
+		hid := ReadHeaderFile(p)
 		if hid == id {
 			return p
 		}
@@ -497,7 +615,16 @@ func LatestSession(cwd, sessionDir string) string {
 		if err != nil {
 			continue
 		}
-		items = append(items, item{filepath.Join(dir, e.Name()), info.ModTime().UnixNano()})
+		// 0 字节或 header 非法的文件是崩溃/半写留下的残骸，选中它只会让
+		// 下一次 --continue 直接撞上「不是合法 pi 会话」。
+		if info.Size() == 0 {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if ReadHeaderFile(p) == "" {
+			continue
+		}
+		items = append(items, item{p, info.ModTime().UnixNano()})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].mod > items[j].mod })
 	if len(items) == 0 {
@@ -558,11 +685,6 @@ func splitFirstLine(data []byte) (line, rest []byte) {
 		return line, data[i+1:]
 	}
 	return bytes.TrimSuffix(data, []byte{'\r'}), nil
-}
-
-func mustRead(path string) []byte {
-	b, _ := os.ReadFile(path)
-	return b
 }
 
 // Tracker 从 pi RPC 的 stdout 中提取 sessionFile。

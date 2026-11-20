@@ -148,7 +148,7 @@ cmd/bridge/          单二进制入口
   exec.go / sync.go / status.go / dash.go
 internal/
   proto/             1 字节类型 + 负载的帧协议
-  auth/              HMAC-SHA256 签名、恒定时间比较、重放窗口
+  auth/              HMAC-SHA256 签名、恒定时间比较、nonce 防重放
   server/            HTTP + WS + tar，进程组回收、输出截断
   client/            签名客户端（relay 后端为本地明文，无需 TLS 钉扎）
   router/            优先级 + 容量 + 能力三段过滤；失败即失效缓存
@@ -295,7 +295,7 @@ sudo loginctl enable-linger $USER
 | 层面 | 措施 |
 |---|---|
 | 传输 | 注册端点用 WSS；relay→执行端为同一隧道内的逻辑流，出站单连接 |
-| 认证 | HMAC-SHA256 覆盖 `ts｜method｜path｜bodyhash`，token 不进请求头，300s 重放窗口 |
+| 认证 | HMAC-SHA256 覆盖 `v｜ts｜nonce｜method｜path｜query｜bodyhash`，token 不进请求头；nonce 只能用一次，300s 窗口后的签名自动失效 |
 | 密钥存放 | `token_file`（600 权限），不写 DB、不写环境变量、不进 git |
 | 进程隔离 | 非 root（uid 10001）、systemd 能力裁剪（`CapabilityBoundingSet=`）、`NoNewPrivileges`、`ProtectSystem=strict` 只读根 |
 | 资源 | systemd `MemoryMax`/`CPUQuota`/`TasksMax` 限额，进程组整体回收，输出硬截断 |
