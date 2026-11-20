@@ -1,0 +1,9 @@
+[Unit]
+Description=config drift guard - restore relay/nginx config from canonical if drifted
+Documentation=https://github.com/stickland1101/bridge
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/config-guard
+TimeoutStartSec=30
