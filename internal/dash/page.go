@@ -800,6 +800,40 @@ body.modal-open .content{overflow:hidden}
   *,*::before,*::after{animation:none!important;transition:none!important}
   .content{scroll-behavior:auto}
 }
+/* —— 日志与管理页 —— */
+.log-tools{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:12px}
+.log-tools label{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+.input{
+  min-height:32px;padding:4px 8px;border:1px solid var(--control-border);
+  border-radius:var(--radius-sm);background:var(--surface);color:var(--text);
+  font-size:12px;font-family:inherit;
+}
+.input:focus{outline:none;box-shadow:var(--shadow-focus);border-color:var(--accent)}
+.log-tools .chk{gap:4px}
+.log-view{
+  margin:0;padding:12px 14px;min-height:320px;max-height:60vh;overflow:auto;
+  background:var(--subtle);border:1px solid var(--line);border-radius:var(--radius-sm);
+  font-family:var(--font-mono);font-size:12px;line-height:1.55;color:var(--text);
+  white-space:pre;word-break:break-all;tab-size:2;
+}
+.log-view .lv-err{color:var(--danger)}
+.log-view .lv-warn{color:var(--warning)}
+.log-sources-admin{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.src-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0;font-size:12px}
+.src-row .src-name{font-weight:600;min-width:90px}
+.src-row .src-path{color:var(--muted);font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:360px}
+.src-add{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.src-add .input{flex:1;min-width:160px}
+.user-row,.audit-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}
+.user-row:last-child,.audit-row:last-child{border-bottom:none}
+.user-row .u-name{font-weight:600;min-width:110px;font-family:var(--font-mono)}
+.audit-row .a-ts{color:var(--muted);font-family:var(--font-mono);min-width:150px}
+.audit-row .a-act{font-family:var(--font-mono);font-weight:600}
+.audit-row .a-ok{min-width:42px}
+.role-pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600}
+.role-admin{background:var(--accent-soft);color:var(--accent)}
+.role-viewer{background:var(--info-soft);color:var(--info)}
+.mini-btn{min-height:26px;padding:2px 9px;font-size:11px}
 </style>
 </head>
 <body>
@@ -824,6 +858,14 @@ body.modal-open .content{overflow:hidden}
       <a class="nav-link" data-sec="queue" href="#queue">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
         <span>串行闸门</span>
+      </a>
+      <a class="nav-link" data-sec="logs" href="#logs" id="navLogs" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16M4 10h16M4 15h11M4 20h8"/></svg>
+        <span>日志</span>
+      </a>
+      <a class="nav-link" data-sec="admin" href="#admin" id="navAdmin" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8.3 8 9 4.6-.7 8-4 8-9V6l-8-3z"/><path d="m9 12 2 2 4-4"/></svg>
+        <span>管理</span>
       </a>
     </nav>
     <div class="side-foot">
@@ -929,6 +971,37 @@ body.modal-open .content{overflow:hidden}
         </div>
       </section>
       <section class="view" id="queue"><div id="qbox"></div></section>
+      <section class="view" id="logs" hidden>
+        <div class="section-bar"><h2>日志</h2><span id="logsub"></span></div>
+        <div class="panel" style="margin-top:12px">
+          <div class="panel-body">
+            <div class="log-tools">
+              <label>来源 <select id="logSource" class="input"></select></label>
+              <label>行数 <select id="logLines" class="input">
+                <option value="100">100</option><option value="200" selected>200</option>
+                <option value="500">500</option><option value="1000">1000</option>
+              </select></label>
+              <label class="chk"><input type="checkbox" id="logAuto"> 自动刷新</label>
+              <button class="btn" id="logReload" type="button">刷新</button>
+            </div>
+            <pre class="log-view" id="logView">选择日志源以查看内容…</pre>
+            <div id="logSourcesAdmin" hidden class="log-sources-admin"></div>
+          </div>
+        </div>
+      </section>
+      <section class="view" id="admin" hidden>
+        <div class="section-bar"><h2>管理</h2><span id="adminsub"></span></div>
+        <div class="panel" style="margin-top:12px">
+          <div class="panel-head"><div><h2>管理员账号</h2><p>admin 可写 · viewer 只读</p></div></div>
+          <div class="panel-body" id="adminUsers"></div>
+        </div>
+        <div class="panel" style="margin-top:12px">
+          <div class="panel-head"><div><h2>审计日志</h2><p>写操作留痕</p></div>
+            <button class="btn" id="auditReload" type="button">刷新</button>
+          </div>
+          <div class="panel-body" id="adminAudit"></div>
+        </div>
+      </section>
       <footer class="foot" id="foot">
         <span>bridge dash</span>
         <span>正在建立连接…</span>
@@ -1006,7 +1079,9 @@ body.modal-open .content{overflow:hidden}
   var modal=$('#modal'), mBody=$('#mBody'), mOk=$('#mOk'), mCancel=$('#mCancel'), mClose=$('#mClose');
   var burger=$('#burger'), scrim=$('#scrim'), sidebar=$('#sidebar');
   var sections=Array.prototype.slice.call(document.querySelectorAll('section.view'));
-  var names={overview:'概览',backends:'后端',queue:'串行闸门'};
+  var names={overview:'概览',backends:'后端',queue:'串行闸门',logs:'日志',admin:'管理'};
+  var ME={user:'',role:'',is_admin:false,admin_on:false,logs_on:false};
+  var sectionsReady=false;
 
   function setFact(id,val,text,t){
     var dd=$('#f'+id), ss=$('#f'+id+'Sub'), f=$('#fact'+id);
@@ -1276,7 +1351,32 @@ body.modal-open .content{overflow:hidden}
     if(st&&st.history_err) footParts.push('<span class="bad">趋势落盘失败：'+esc(st.history_err)+'</span>');
     foot.innerHTML=footParts.join('');
     document.title=bad.length?('⚠ '+badNames.join('、')+' 离线 · bridge'):'bridge · 后端面板';
+    applyMe(st&&st.me);
+    if(!sectionsReady){sectionsReady=true;refreshSections()}
     spy();
+  }
+
+  // applyMe 根据后端下发的身份控制写操作与管理入口的可见性。
+  function applyMe(me){
+    ME=me||ME;
+    var showLogs=!!ME.logs_on;
+    var showAdmin=!!(ME.admin_on&&ME.is_admin);
+    var nl=$('#navLogs'), na=$('#navAdmin');
+    if(nl) nl.hidden=!showLogs;
+    if(na) na.hidden=!showAdmin;
+    var secLogs=$('#logs'), secAdmin=$('#admin');
+    if(secLogs) secLogs.hidden=!showLogs;
+    if(secAdmin) secAdmin.hidden=!showAdmin;
+    // viewer 隐藏所有 kill 按钮。
+    document.querySelectorAll('.kill').forEach(function(b){b.hidden=!ME.is_admin});
+    // 账号管理表单仅 admin 可见。
+    var sa=$('#logSourcesAdmin');
+    if(sa) sa.hidden=!ME.is_admin;
+    refreshSections();
+  }
+
+  function refreshSections(){
+    sections=Array.prototype.slice.call(document.querySelectorAll('section.view'));
   }
 
   var timer=null,fails=0,inflight=false,spyTick=false;
@@ -1298,6 +1398,11 @@ body.modal-open .content{overflow:hidden}
       fails=0;
       notice.hidden=true;
       render(st);
+      // 日志/管理页按需加载（首轮拉一次来源清单）。
+      if(ME.logs_on&&!logSources.length) loadLogSources();
+      var activeSec=(document.querySelector('section.view:not([hidden])')||{}).id;
+      if(activeSec==='logs') loadLog();
+      else if(activeSec==='admin'){loadAdmin();loadAudit()}
       schedule(5000);
     }catch(e){
       fails++;
@@ -1509,6 +1614,174 @@ body.modal-open .content{overflow:hidden}
     var btn=e.target.closest('.kill');
     if(!btn) return;
     askKill(btn.dataset.b,Number(btn.dataset.p),btn.dataset.cmd,btn);
+  });
+
+  /* ---------- 日志 ---------- */
+  var logSources=[], logTimer=null;
+  function colorLog(html){
+    return esc(html).split('\n').map(function(ln){
+      var c='';
+      if(/\b(error|fatal|panic|ERR|FAIL)\b/i.test(ln)) c='lv-err';
+      else if(/\b(warn|warning|WARN)\b/i.test(ln)) c='lv-warn';
+      return c?'<span class="'+c+'">'+ln+'</span>':ln;
+    }).join('\n');
+  }
+  async function loadLogSources(){
+    var sel=$('#logSource');
+    if(!sel) return;
+    try{
+      var r=await fetch('api/logs/sources',{cache:'no-store'});
+      var j=await r.json();
+      logSources=(j&&j.sources)||[];
+      var prev=sel.value;
+      sel.innerHTML=logSources.map(function(s){
+        return '<option value="'+esc(s.name)+'">'+esc(s.name)+(s.status==='missing'?' (缺失)':'')+'</option>';
+      }).join('')||'<option value="">（无日志源）</option>';
+      if(prev) sel.value=prev;
+      $('#logsub').textContent=logSources.length+' 个来源';
+      renderLogSourcesAdmin();
+    }catch(e){}
+  }
+  function renderLogSourcesAdmin(){
+    var box=$('#logSourcesAdmin');
+    if(!box||!ME.is_admin) return;
+    box.innerHTML='<div class="section-bar"><span>管理日志源</span></div>'+
+      logSources.map(function(s){
+        return '<div class="src-row"><span class="src-name">'+esc(s.name)+'</span>'+
+          '<span class="src-path" title="'+esc(s.path)+'">'+esc(s.path)+'</span>'+
+          '<span class="badge badge-xs '+(s.status==='ok'?'badge-success':'badge-danger')+'">'+
+          (s.status==='ok'?'正常':'缺失')+'</span>'+
+          '<button class="btn danger mini-btn" data-delsrc="'+esc(s.name)+'" type="button">删除</button></div>';
+      }).join('')+
+      '<div class="src-add">'+
+        '<input class="input" id="srcName" placeholder="名称" />'+
+        '<input class="input" id="srcPath" placeholder="/绝对路径/文件.log" />'+
+        '<button class="btn primary mini-btn" id="srcAdd" type="button">添加</button>'+
+      '</div>';
+  }
+  async function loadLog(){
+    var sel=$('#logSource'), view=$('#logView');
+    if(!sel||!view) return;
+    var src=sel.value;
+    if(!src){view.textContent='（无可用日志源）';return}
+    var lines=$('#logLines')?$('#logLines').value:'200';
+    try{
+      var r=await fetch('api/logs?source='+encodeURIComponent(src)+'&lines='+lines,{cache:'no-store'});
+      var j=await r.json();
+      if(j&&j.ok){view.innerHTML=colorLog((j.lines||[]).join('\n'))||'（空文件）'}
+      else{view.textContent='加载失败：'+((j&&j.error)||'HTTP '+r.status)}
+    }catch(e){view.textContent='请求失败：'+(e&&e.message?e.message:'网络错误')}
+  }
+  function logAuto(on){
+    clearTimeout(logTimer);
+    if(on) logTimer=setTimeout(function(){loadLog();logAuto(true)},5000);
+  }
+  if($('#logReload')){
+    $('#logReload').addEventListener('click',loadLog);
+    $('#logSource').addEventListener('change',loadLog);
+    $('#logAuto').addEventListener('change',function(e){logAuto(e.target.checked)});
+  }
+  document.addEventListener('click',async function(e){
+    var del=e.target.closest('[data-delsrc]');
+    if(del){
+      var name=del.getAttribute('data-delsrc');
+      if(!confirm('删除日志源 '+name+'？')) return;
+      try{
+        var r=await postDash('api/logs/sources',{op:'remove',name:name});
+        var j=await r.json();
+        if(j.ok){toast('已删除','success');loadLogSources()}
+        else toast(j.error||'删除失败','danger');
+      }catch(err){toast('请求失败','danger')}
+      return;
+    }
+    if(e.target.closest('#srcAdd')){
+      var n=$('#srcName'), pth=$('#srcPath');
+      if(!n||!pth||!n.value||!pth.value){toast('请填名称与路径','danger');return}
+      try{
+        var r=await postDash('api/logs/sources',{op:'add',name:n.value,path:pth.value});
+        var j=await r.json();
+        if(j.ok){toast('已添加','success');loadLogSources()}
+        else toast(j.error||'添加失败','danger');
+      }catch(err){toast('请求失败','danger')}
+    }
+  });
+
+  /* ---------- 管理 ---------- */
+  async function loadAdmin(){
+    if(!ME.is_admin) return;
+    try{
+      var r=await fetch('api/admin/users',{cache:'no-store'});
+      var j=await r.json();
+      var box=$('#adminUsers');
+      if(!j.ok){box.innerHTML='<div class="notice danger">'+esc(j.error||'加载失败')+'</div>';return}
+      if(!j.enabled){box.innerHTML='<div class="notice warning">未启用账号文件（服务未配置 -admin-file），当前使用 -auth 单账号。</div>';$('#adminsub').textContent='单账号模式';return}
+      $('#adminsub').textContent=j.users.length+' 个账号';
+      box.innerHTML=j.users.map(function(u){
+        var role=u.role==='admin'?'role-admin':'role-viewer';
+        return '<div class="user-row"><span class="u-name">'+esc(u.user)+'</span>'+
+          '<span class="role-pill '+role+'">'+esc(u.role)+'</span>'+
+          '<button class="btn mini-btn" data-role="'+esc(u.user)+'" data-val="'+(u.role==='admin'?'viewer':'admin')+'" type="button">'+
+          (u.role==='admin'?'降为 viewer':'升为 admin')+'</button>'+
+          '<button class="btn mini-btn" data-passwd="'+esc(u.user)+'" type="button">改密</button>'+
+          '<button class="btn danger mini-btn" data-deluser="'+esc(u.user)+'" type="button">删除</button></div>';
+      }).join('')+
+      '<div class="src-add">'+
+        '<input class="input" id="newUser" placeholder="新用户名" />'+
+        '<input class="input" id="newPass" type="password" placeholder="密码" />'+
+        '<select class="input" id="newRole"><option value="viewer">viewer</option><option value="admin">admin</option></select>'+
+        '<button class="btn primary mini-btn" id="userAdd" type="button">添加</button>'+
+      '</div>';
+    }catch(e){}
+  }
+  async function loadAudit(){
+    if(!ME.is_admin) return;
+    try{
+      var r=await fetch('api/admin/audit?n=50',{cache:'no-store'});
+      var j=await r.json();
+      var box=$('#adminAudit');
+      var es=(j&&j.entries)||[];
+      box.innerHTML=es.length?es.map(function(e){
+        return '<div class="audit-row"><span class="a-ts">'+fmtTime(e.ts)+'</span>'+
+          '<span>'+esc(e.user)+'</span>'+
+          '<span class="a-act">'+esc(e.action)+'</span>'+
+          '<span>'+esc(e.target||'')+'</span>'+
+          '<span class="a-ok '+(e.ok?'':'bad')+'">'+(e.ok?'OK':'FAIL')+'</span>'+
+          (e.reason?'<span class="bad">'+esc(e.reason)+'</span>':'')+'</div>';
+      }).join(''):'（暂无审计记录）';
+    }catch(e){}
+  }
+  function postDash(url,body){
+    return fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Bridge-Dash':'1'},body:JSON.stringify(body)});
+  }
+  if($('#auditReload')) $('#auditReload').addEventListener('click',loadAudit);
+  document.addEventListener('click',async function(e){
+    if(!ME.is_admin) return;
+    var role=e.target.closest('[data-role]');
+    if(role){
+      var r=await postDash('api/admin/users',{op:'role',user:role.getAttribute('data-role'),role:role.getAttribute('data-val')});
+      var j=await r.json(); if(j.ok){toast('已更新角色','success');loadAdmin()}else toast(j.error||'失败','danger'); return;
+    }
+    var pd=e.target.closest('[data-passwd]');
+    if(pd){
+      var u=pd.getAttribute('data-passwd');
+      var np=prompt('为 '+u+' 设置新密码：');
+      if(np===null) return;
+      var r2=await postDash('api/admin/users',{op:'passwd',user:u,pass:np});
+      var j2=await r2.json(); if(j2.ok){toast('已改密','success')}else toast(j2.error||'失败','danger'); return;
+    }
+    var du=e.target.closest('[data-deluser]');
+    if(du){
+      var u2=du.getAttribute('data-deluser');
+      if(!confirm('删除账号 '+u2+'？')) return;
+      var r3=await postDash('api/admin/users',{op:'del',user:u2});
+      var j3=await r3.json(); if(j3.ok){toast('已删除','success');loadAdmin()}else toast(j3.error||'失败','danger'); return;
+    }
+    if(e.target.closest('#userAdd')){
+      var un=$('#newUser'), up=$('#newPass'), ur=$('#newRole');
+      if(!un.value||!up.value){toast('请填用户名与密码','danger');return}
+      var r4=await postDash('api/admin/users',{op:'add',user:un.value,pass:up.value,role:ur.value});
+      var j4=await r4.json(); if(j4.ok){toast('已添加','success');loadAdmin()}else toast(j4.error||'失败','danger');
+    }
   });
 
   /* ---------- 刷新 / 设备识别 ---------- */

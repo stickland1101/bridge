@@ -53,6 +53,15 @@ func (c *Collector) handleKill(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusForbidden, "缺少 X-Bridge-Dash 头")
 		return
 	}
+	// 多账号模式下，kill 只允许 admin（viewer 只读）；单账号兼容模式不拦截。
+	if c.cfg.AdminStore != nil && c.cfg.AdminStore.Enabled() {
+		p := principalFrom(r)
+		if !p.IsAdmin() {
+			c.audit(r, "kill", "", false, "forbidden")
+			reply(http.StatusForbidden, "需要管理员权限")
+			return
+		}
+	}
 	var req killReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 		reply(http.StatusBadRequest, "请求体不是合法 JSON")
@@ -91,6 +100,7 @@ func (c *Collector) handleKill(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
+	auditTarget := target.Name + "#" + strconv.Itoa(req.PID) + "/" + req.Signal
 	log.Printf("dash kill backend=%s pid=%d signal=%s from=%s", target.Name, req.PID, req.Signal, r.RemoteAddr)
 
 	if target.Local {
@@ -101,17 +111,21 @@ func (c *Collector) handleKill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := syscall.Kill(req.PID, sig); err != nil {
+			c.audit(r, "kill", auditTarget, false, err.Error())
 			reply(http.StatusBadRequest, "kill 失败: "+err.Error())
 			return
 		}
+		c.audit(r, "kill", auditTarget, true, "")
 		reply(http.StatusOK, "已发送 "+req.Signal)
 		return
 	}
 
 	if err := client.New(*target).Kill(ctx, req.PID, req.Signal); err != nil {
+		c.audit(r, "kill", auditTarget, false, err.Error())
 		reply(http.StatusBadGateway, "远端 kill 失败: "+err.Error())
 		return
 	}
+	c.audit(r, "kill", auditTarget, true, "")
 	reply(http.StatusOK, "已在 "+target.Name+" 发送 "+req.Signal)
 }
 

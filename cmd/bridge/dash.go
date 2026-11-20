@@ -32,6 +32,9 @@ func cmdDash(args []string) {
 	state := fs.String("state", defaultStatePath(), "趋势落盘文件（空表示只留内存）")
 	queuePath := fs.String("queue-state", defaultQueuePath(), "heavy-queue 状态文件（空表示不展示）")
 	cfg := fs.String("config", "", "后端配置文件")
+	adminFile := fs.String("admin-file", defaultDashAdminFile(), "管理员账号文件（空=仅用 -auth 单账号）")
+	auditFile := fs.String("audit-file", defaultDashAuditFile(), "审计日志文件")
+	logsFile := fs.String("logs-file", defaultDashLogsFile(), "日志源配置文件")
 	fs.Parse(args)
 
 	opts := dash.Options{Listen: *listen, Interval: time.Duration(*interval) * time.Second, Auth: *auth}
@@ -42,12 +45,30 @@ func cmdDash(args []string) {
 
 	rt := mustRouter(*cfg)
 	localProbe := sysprobe.New()
+
+	// 管理员/审计：账号文件不存在时自动回退到 -auth 单账号（admin），现有部署零改动。
+	fbUser, fbPass, _ := strings.Cut(*auth, ":")
+	adminStore, err := dash.NewAdminStore(*adminFile, *auditFile, fbUser, fbPass)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "加载管理员配置失败: %v\n", err)
+		os.Exit(2)
+	}
+	// 日志源：配置不存在时自动生成默认源。
+	home, _ := os.UserHomeDir()
+	logStore, err := dash.NewLogStore(*logsFile, home)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "加载日志源配置失败: %v\n", err)
+		os.Exit(2)
+	}
+
 	col := dash.New(rt, dash.Config{
 		History:    *hist,
 		ProcsLimit: *procs,
 		StatePath:  *state,
 		QueuePath:  *queuePath,
 		Version:    "v" + Version,
+		AdminStore: adminStore,
+		LogStore:   logStore,
 		LocalSys: func() proto.SysInfo {
 			return server.CollectSysInfo("local", "/")
 		},
@@ -93,6 +114,33 @@ func cmdDash(args []string) {
 		fmt.Fprintf(os.Stderr, "服务退出: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// defaultDashAdminFile 返回管理员账号文件默认路径。
+func defaultDashAdminFile() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "admins.json"
+	}
+	return dir + "/bridge/admins.json"
+}
+
+// defaultDashAuditFile 返回审计日志默认路径。
+func defaultDashAuditFile() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "audit.jsonl"
+	}
+	return dir + "/bridge/audit.jsonl"
+}
+
+// defaultDashLogsFile 返回日志源配置默认路径。
+func defaultDashLogsFile() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "logsources.json"
+	}
+	return dir + "/bridge/logsources.json"
 }
 
 // defaultStatePath 把趋势写到用户状态目录：重启面板后曲线能接上。

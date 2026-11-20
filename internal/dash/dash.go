@@ -59,6 +59,15 @@ type Backend struct {
 	ProcsErr   string       `json:"procs_err"`
 }
 
+// Viewer 是当前访问者的身份信息，下发到前端做权限控制。
+type Viewer struct {
+	User    string `json:"user"`
+	Role    string `json:"role"`
+	IsAdmin bool   `json:"is_admin"`
+	AdminOn bool   `json:"admin_on"` // 是否启用了账号文件
+	LogsOn  bool   `json:"logs_on"`  // 是否启用了日志源配置
+}
+
 // Snapshot 是一次完整采集的结果。
 type Snapshot struct {
 	TS         int64      `json:"ts"`
@@ -66,6 +75,7 @@ type Snapshot struct {
 	Backends   []Backend  `json:"backends"`
 	Queue      QueueState `json:"queue"`
 	HistoryErr string     `json:"history_err"`
+	Me         Viewer     `json:"me,omitempty"` // 当前访问者身份（Handler 注入，不落采集缓存）
 }
 
 // Config 是采集器参数。
@@ -77,6 +87,9 @@ type Config struct {
 	LocalSys   func() proto.SysInfo  // local 后端画像（cmd 注入，避免依赖 server 包）
 	LocalProcs func(int) proto.Procs // local 后端进程表
 	Version    string                // 版本号，显示在页脚
+
+	AdminStore *AdminStore // 管理员/审计（可选，nil 表示不启用写接口鉴权增强）
+	LogStore   *LogStore   // 日志源（可选，nil 表示不启用日志页）
 }
 
 // Collector 定时采集并保留环形历史。
@@ -89,6 +102,12 @@ type Collector struct {
 	mu   sync.RWMutex
 	snap Snapshot
 	ring map[string][]Sample
+}
+
+// principalFrom 从请求上下文取认证主体。
+func principalFrom(r interface{ Context() context.Context }) *Principal {
+	p, _ := r.Context().Value(principalKey{}).(*Principal)
+	return p
 }
 
 // New 构造采集器。
@@ -309,10 +328,13 @@ func CheckOptions(o Options) error {
 	return nil
 }
 
-// Handler 返回面板的 HTTP 处理链：页面 + /api/state + /api/kill。
+// Handler 返回面板的 HTTP 处理链：页面 + /api/state + /api/kill +
+// /api/logs* + /api/admin/*。
 //
 // 路径按"后缀"匹配，是为了能挂在任意前缀后面（nginx 的 /dash/ 之类）：
 // 反代时前缀会被剥掉或保留，后缀匹配两种都能用，前端则用相对路径取数。
+//
+// authSpec 为旧的 "user:pass"（兼容）；若配置了 AdminStore 则优先走多账号校验。
 func (c *Collector) Handler(authSpec string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -320,11 +342,19 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 		p := strings.TrimSuffix(raw, "/")
 		switch {
 		case strings.HasSuffix(p, "/api/state"):
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-store")
-			_ = json.NewEncoder(w).Encode(c.Snapshot())
+			snap := c.Snapshot()
+			snap.Me = c.viewerOf(r)
+			writeJSON(w, snap)
 		case strings.HasSuffix(p, "/api/kill"):
 			c.handleKill(w, r)
+		case strings.HasSuffix(p, "/api/logs/sources"):
+			c.handleLogSources(w, r)
+		case strings.HasSuffix(p, "/api/logs"):
+			c.handleLogs(w, r)
+		case strings.HasSuffix(p, "/api/admin/users"):
+			c.handleAdminUsers(w, r)
+		case strings.HasSuffix(p, "/api/admin/audit"):
+			c.handleAdminAudit(w, r)
 		case raw == "/" || strings.HasSuffix(raw, "/") || strings.HasSuffix(p, "/index.html"):
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
@@ -333,15 +363,66 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			http.NotFound(w, r)
 		}
 	})
-	if authSpec == "" {
-		return mux
+
+	// 认证：优先用 AdminStore 多账号；否则回退到旧的 single user:pass。
+	var auth http.Handler = mux
+	var user, pass string
+	if authSpec != "" {
+		user, pass, _ = strings.Cut(authSpec, ":")
 	}
-	user, pass, _ := strings.Cut(authSpec, ":")
-	return basicAuth(mux, user, pass)
+	if c.cfg.AdminStore != nil && (c.cfg.AdminStore.Enabled() || user != "") {
+		st := c.cfg.AdminStore
+		auth = c.authMiddleware(mux, st, user, pass)
+	} else if authSpec != "" {
+		auth = singleAuth(mux, user, pass)
+	}
+	return auth
 }
 
-// basicAuth 用常数时间比较，避免按响应时间猜密码。
-func basicAuth(next http.Handler, user, pass string) http.Handler {
+// viewerOf 构造当前访问者身份。
+func (c *Collector) viewerOf(r *http.Request) Viewer {
+	p := principalFrom(r)
+	v := Viewer{}
+	if p != nil {
+		v.User = p.User
+		v.Role = p.Role
+		v.IsAdmin = p.IsAdmin()
+	}
+	if c.cfg.AdminStore != nil {
+		v.AdminOn = c.cfg.AdminStore.Enabled()
+	}
+	if c.cfg.LogStore != nil {
+		v.LogsOn = true
+	}
+	return v
+}
+
+// authMiddleware 从 Basic 提取账号，交给 AdminStore 校验，注入主体到上下文。
+func (c *Collector) authMiddleware(next http.Handler, st *AdminStore, fbUser, fbPass string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		var principal *Principal
+		if ok {
+			// 兼容回退：若账号文件未启用，用 -auth 的单账号校验参数。
+			if !st.Enabled() {
+				fb := NewFallbackStore(fbUser, fbPass)
+				principal = fb.Authenticate(u, p)
+			} else {
+				principal = st.Authenticate(u, p)
+			}
+		}
+		if principal == nil {
+			w.Header().Set("WWW-Authenticate", `Basic realm="bridge dash"`)
+			http.Error(w, "401 unauthorized", http.StatusUnauthorized)
+			return
+		}
+		ctx := context.WithValue(r.Context(), principalKey{}, principal)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// singleAuth 保留旧的单账号认证（无 AdminStore 时用），注入 admin 主体。
+func singleAuth(next http.Handler, user, pass string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
 		if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(user)) != 1 ||
@@ -350,6 +431,54 @@ func basicAuth(next http.Handler, user, pass string) http.Handler {
 			http.Error(w, "401 unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r)
+		ctx := context.WithValue(r.Context(), principalKey{}, &Principal{User: u, Role: RoleAdmin})
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// NewFallbackStore 构造一个仅含单账号的临时 AdminStore（用于回退认证）。
+func NewFallbackStore(user, pass string) *AdminStore {
+	return &AdminStore{fallbackUser: user, fallbackPass: pass}
+}
+
+// writeJSON 输出 JSON。
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeJSONStatus 以指定状态码输出 JSON（先写状态码再写 body）。
+func writeJSONStatus(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// requireAdmin 校验管理员门禁（含 CSRF 头），失败返回 false 并记审计。
+func (c *Collector) requireAdmin(w http.ResponseWriter, r *http.Request, action, target string) bool {
+	if r.Method == http.MethodGet {
+		// GET 由调用方单独处理（只读接口也要角色门禁）。
+	}
+	if r.Header.Get("X-Bridge-Dash") != "1" {
+		c.audit(r, action, target, false, "missing csrf header")
+		http.Error(w, "缺少 X-Bridge-Dash 头", http.StatusForbidden)
+		return false
+	}
+	p := principalFrom(r)
+	if !p.IsAdmin() {
+		c.audit(r, action, target, false, "forbidden")
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"ok": false, "error": "需要管理员权限"})
+		return false
+	}
+	return true
+}
+
+// audit 记一条审计。
+func (c *Collector) audit(r *http.Request, action, target string, ok bool, reason string) {
+	if c.cfg.AdminStore == nil {
+		return
+	}
+	c.cfg.AdminStore.Audit(principalFrom(r), action, target, ok, reason, r.RemoteAddr)
 }

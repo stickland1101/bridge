@@ -1,0 +1,168 @@
+package dash
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func newTestCollector(t *testing.T) (*Collector, *AdminStore, string) {
+	t.Helper()
+	dir := t.TempDir()
+	af := filepath.Join(dir, "admins.json")
+	ap := filepath.Join(dir, "audit.jsonl")
+	lf := filepath.Join(dir, "logsources.json")
+	logFile := filepath.Join(dir, "test.log")
+	_ = os.WriteFile(logFile, []byte("line1\nERROR boom\nline3\n"), 0o600)
+
+	st, err := NewAdminStore(af, ap, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertUser("admin", "apw", RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertUser("view", "vpw", RoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := NewLogStore(lf, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.Add("test", logFile); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := loadRouter(t, "")
+	col := New(rt, Config{AdminStore: st, LogStore: ls})
+	return col, st, dir
+}
+
+func doReq(h http.Handler, method, path, user, pass, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if user != "" {
+		req.SetBasicAuth(user, pass)
+	}
+	if method == http.MethodPost {
+		req.Header.Set("X-Bridge-Dash", "1")
+		req.Header.Set("Content-Type", "application/json")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func TestIntegrationAuthAndMe(t *testing.T) {
+	col, _, _ := newTestCollector(t)
+	h := col.Handler("")
+
+	// 无认证 → 401
+	if w := doReq(h, "GET", "/api/state", "", "", ""); w.Code != 401 {
+		t.Fatalf("无认证应 401, got %d", w.Code)
+	}
+	// 错误密码 → 401
+	if w := doReq(h, "GET", "/api/state", "admin", "wrong", ""); w.Code != 401 {
+		t.Fatalf("错误密码应 401, got %d", w.Code)
+	}
+	// admin 登录 → me.is_admin=true
+	w := doReq(h, "GET", "/api/state", "admin", "apw", "")
+	if w.Code != 200 {
+		t.Fatalf("admin 应 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var snap Snapshot
+	if json.Unmarshal(w.Body.Bytes(), &snap) != nil {
+		t.Fatal("state 非 JSON")
+	}
+	if !snap.Me.IsAdmin || snap.Me.User != "admin" || snap.Me.Role != RoleAdmin || !snap.Me.AdminOn || !snap.Me.LogsOn {
+		t.Fatalf("me 异常: %+v", snap.Me)
+	}
+	// viewer 登录 → is_admin=false
+	w = doReq(h, "GET", "/api/state", "view", "vpw", "")
+	snap = Snapshot{}
+	json.Unmarshal(w.Body.Bytes(), &snap)
+	if snap.Me.IsAdmin || snap.Me.Role != RoleViewer || snap.Me.User != "view" {
+		t.Fatalf("viewer me 异常: %+v", snap.Me)
+	}
+}
+
+func TestIntegrationLogsPermissions(t *testing.T) {
+	col, _, _ := newTestCollector(t)
+	h := col.Handler("")
+
+	// viewer 可读日志
+	w := doReq(h, "GET", "/api/logs?source=test&lines=10", "view", "vpw", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "ERROR boom") {
+		t.Fatalf("viewer 应能读日志: %d %s", w.Code, w.Body.String())
+	}
+	// viewer 不可改日志源
+	w = doReq(h, "POST", "/api/logs/sources", "view", "vpw", `{"op":"add","name":"x","path":"/tmp/x"}`)
+	if w.Code != 403 {
+		t.Fatalf("viewer 改日志源应 403, got %d: %s", w.Code, w.Body.String())
+	}
+	// admin 可改
+	w = doReq(h, "POST", "/api/logs/sources", "admin", "apw", `{"op":"add","name":"x","path":"/tmp/x.log"}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) {
+		t.Fatalf("admin 改日志源应成功: %d %s", w.Code, w.Body.String())
+	}
+	// 缺 CSRF 头 → 403（用无 POST 头的请求）
+	req := httptest.NewRequest("POST", "/api/logs/sources", strings.NewReader(`{"op":"add","name":"y","path":"/tmp/y"}`))
+	req.SetBasicAuth("admin", "apw")
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, req)
+	if w2.Code != 403 {
+		t.Fatalf("缺 CSRF 应 403, got %d", w2.Code)
+	}
+}
+
+func TestIntegrationAdminPermissions(t *testing.T) {
+	col, st, _ := newTestCollector(t)
+	h := col.Handler("")
+
+	// viewer 不可列账号
+	if w := doReq(h, "GET", "/api/admin/users", "view", "vpw", ""); w.Code != 403 {
+		t.Fatalf("viewer 列账号应 403, got %d", w.Code)
+	}
+	// admin 可列
+	w := doReq(h, "GET", "/api/admin/users", "admin", "apw", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "alice") && !strings.Contains(w.Body.String(), "admin") {
+		t.Fatalf("admin 列账号失败: %d %s", w.Code, w.Body.String())
+	}
+	// admin 加账号
+	w = doReq(h, "POST", "/api/admin/users", "admin", "apw", `{"op":"add","user":"carol","pass":"cpw","role":"viewer"}`)
+	if w.Code != 200 {
+		t.Fatalf("admin 加账号失败: %d %s", w.Code, w.Body.String())
+	}
+	if p := st.Authenticate("carol", "cpw"); p == nil || p.Role != RoleViewer {
+		t.Fatal("新账号未生效")
+	}
+	// viewer 不可查审计
+	if w := doReq(h, "GET", "/api/admin/audit", "view", "vpw", ""); w.Code != 403 {
+		t.Fatalf("viewer 查审计应 403, got %d", w.Code)
+	}
+	// admin 可查审计，且刚才的写操作已留痕
+	w = doReq(h, "GET", "/api/admin/audit?n=20", "admin", "apw", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "admin.users") {
+		t.Fatalf("admin 查审计应含 admin.users: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestIntegrationFallbackMode(t *testing.T) {
+	// 无账号文件 + 旧 -auth：单账号仍可登录并视为 admin（向后兼容）
+	rt := loadRouter(t, "")
+	st, _ := NewAdminStore("", "", "olduser", "oldpass")
+	col := New(rt, Config{AdminStore: st})
+	h := col.Handler("olduser:oldpass")
+	if w := doReq(h, "GET", "/api/state", "olduser", "oldpass", ""); w.Code != 200 {
+		t.Fatalf("回退单账号应可登录: %d", w.Code)
+	}
+	w := doReq(h, "GET", "/api/state", "olduser", "oldpass", "")
+	var snap Snapshot
+	json.Unmarshal(w.Body.Bytes(), &snap)
+	if !snap.Me.IsAdmin || snap.Me.AdminOn {
+		t.Fatalf("回退模式 me 异常: %+v", snap.Me)
+	}
+}
