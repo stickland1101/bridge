@@ -45,7 +45,12 @@ type GitRelay struct {
 	client  *http.Client
 	locks   keyedMutex
 	gitBin  string
+	secrets secretResolverSlot
 }
+
+// SetSecretResolver attaches the encrypted keyring. It is safe to call before
+// the relay starts serving; the relay never caches a resolved token itself.
+func (g *GitRelay) SetSecretResolver(r SecretResolver) { g.secrets.Set(r) }
 
 // NewGitRelay builds the relay over a capability store and a set of entries.
 func NewGitRelay(store *Store, audit *AuditLog, entries map[string]Entry) *GitRelay {
@@ -112,7 +117,7 @@ func (g *GitRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.deny(w, cap, d, r)
 			return
 		}
-		g.forwardAdvertise(w, r, rt)
+		g.forwardAdvertise(w, r, rt, cap)
 	case rt.op == OpPush:
 		g.handleReceivePack(w, r, rt, cap)
 	default:
@@ -128,7 +133,7 @@ func (g *GitRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.deny(w, cap, d, r)
 			return
 		}
-		g.forward(w, r, rt, body)
+		g.forward(w, r, rt, cap, body)
 	}
 }
 
@@ -172,7 +177,7 @@ func (g *GitRelay) handleReceivePack(w http.ResponseWriter, r *http.Request, rt 
 		g.deny(w, cap, d, r)
 		return
 	}
-	g.forward(w, r, rt, body)
+	g.forward(w, r, rt, cap, body)
 }
 
 // route splits /v1/git/<entry>/<owner>/<repo>.git/<tail>. The entry may be
@@ -247,12 +252,18 @@ func (g *GitRelay) route(r *http.Request) (*gitRoute, *Denial) {
 
 // forward performs the outbound request with the upstream credential injected.
 // The lane's Authorization (its capability token) is never forwarded.
-func (g *GitRelay) forward(w http.ResponseWriter, r *http.Request, rt *gitRoute, body []byte) {
+func (g *GitRelay) forward(w http.ResponseWriter, r *http.Request, rt *gitRoute, cap *Capability, body []byte) {
 	req, secret, err := g.upstreamRequest(r, rt, body)
 	if err != nil {
-		_ = g.audit.Write(Event{Actor: "lane", Event: "use.git", Entry: rt.entryName,
-			Op: rt.op, Decision: "allow", Result: "error", Code: "upstream-error",
-			Detail: "upstream credential unavailable"})
+		ev := eventFor(cap)
+		ev.Event = "use.git"
+		ev.Entry = rt.entryName
+		ev.Op = rt.op
+		ev.Decision = "allow"
+		ev.Result = "error"
+		ev.Code = "upstream-error"
+		ev.Detail = "upstream credential unavailable"
+		_ = g.audit.Write(ev)
 		writeDenial(w, http.StatusBadGateway, &Denial{Code: "upstream-error", Entry: rt.entryName,
 			Op: rt.op, Hint: "upstream credential unavailable"})
 		return
@@ -261,9 +272,15 @@ func (g *GitRelay) forward(w http.ResponseWriter, r *http.Request, rt *gitRoute,
 
 	resp, err := g.client.Do(req)
 	if err != nil {
-		_ = g.audit.Write(Event{Actor: "lane", Event: "use.git", Entry: rt.entryName,
-			Op: rt.op, Decision: "allow", Result: "error", Code: "upstream-error",
-			Detail: "upstream request failed"})
+		ev := eventFor(cap)
+		ev.Event = "use.git"
+		ev.Entry = rt.entryName
+		ev.Op = rt.op
+		ev.Decision = "allow"
+		ev.Result = "error"
+		ev.Code = "upstream-error"
+		ev.Detail = "upstream request failed"
+		_ = g.audit.Write(ev)
 		writeDenial(w, http.StatusBadGateway, &Denial{Code: "upstream-error", Entry: rt.entryName,
 			Op: rt.op, Hint: "upstream request failed"})
 		return
@@ -278,15 +295,25 @@ func (g *GitRelay) forward(w http.ResponseWriter, r *http.Request, rt *gitRoute,
 // capability and forwards it. Without thin-pack the client sends a
 // self-contained pack, which is what lets the broker index the received pack
 // to check fast-forwardness (see checkAncestry).
-func (g *GitRelay) forwardAdvertise(w http.ResponseWriter, r *http.Request, rt *gitRoute) {
+func (g *GitRelay) forwardAdvertise(w http.ResponseWriter, r *http.Request, rt *gitRoute, cap *Capability) {
 	req, _, err := g.upstreamRequest(r, rt, nil)
 	if err != nil {
-		writeDenial(w, http.StatusBadGateway, &Denial{Code: "upstream-error", Entry: rt.entryName, Op: rt.op})
+		ev := eventFor(cap)
+		ev.Event, ev.Entry, ev.Op = "use.git", rt.entryName, rt.op
+		ev.Decision, ev.Result, ev.Code = "allow", "error", "upstream-error"
+		ev.Detail = "upstream credential unavailable"
+		_ = g.audit.Write(ev)
+		writeDenial(w, http.StatusBadGateway, &Denial{Code: "upstream-error", Entry: rt.entryName, Op: rt.op, Hint: "upstream credential unavailable"})
 		return
 	}
 	resp, err := g.client.Do(req)
 	if err != nil {
-		writeDenial(w, http.StatusBadGateway, &Denial{Code: "upstream-error", Entry: rt.entryName, Op: rt.op})
+		ev := eventFor(cap)
+		ev.Event, ev.Entry, ev.Op = "use.git", rt.entryName, rt.op
+		ev.Decision, ev.Result, ev.Code = "allow", "error", "upstream-error"
+		ev.Detail = "upstream request failed"
+		_ = g.audit.Write(ev)
+		writeDenial(w, http.StatusBadGateway, &Denial{Code: "upstream-error", Entry: rt.entryName, Op: rt.op, Hint: "upstream request failed"})
 		return
 	}
 	defer resp.Body.Close()
@@ -307,7 +334,7 @@ func (g *GitRelay) forwardAdvertise(w http.ResponseWriter, r *http.Request, rt *
 // upstreamRequest builds the outbound request: upstream URL + injected Basic
 // credential, with only the protocol headers git needs forwarded.
 func (g *GitRelay) upstreamRequest(r *http.Request, rt *gitRoute, body []byte) (*http.Request, string, error) {
-	secret, err := rt.entry.Secret()
+	secret, err := rt.entry.credential(r.Context(), g.secrets.Get())
 	if err != nil {
 		return nil, "", err
 	}
@@ -392,7 +419,7 @@ func (g *GitRelay) checkAncestry(ctx context.Context, rt *gitRoute, cmds []pushC
 	if _, err := g.runGit(ctx, tmp, nil, nil, "init", "--bare", "-q"); err != nil {
 		return &Denial{Code: "upstream-error", Entry: rt.entryName, Op: OpPush, Hint: "cannot init mirror"}
 	}
-	secret, err := rt.entry.Secret()
+	secret, err := rt.entry.credential(ctx, g.secrets.Get())
 	if err != nil {
 		return &Denial{Code: "upstream-error", Entry: rt.entryName, Op: OpPush, Hint: "upstream credential unavailable"}
 	}

@@ -65,7 +65,11 @@ type BundlePush struct {
 	gitBin   string
 	maxBytes int64
 	locks    keyedMutex
+	secrets  secretResolverSlot
 }
+
+// SetSecretResolver attaches the encrypted keyring.
+func (b *BundlePush) SetSecretResolver(r SecretResolver) { b.secrets.Set(r) }
 
 // NewBundlePush builds the plane. maxBytes <= 0 selects the default; anything
 // above the hard ceiling is clamped, so a bad config cannot lift the limit.
@@ -353,7 +357,7 @@ func (b *BundlePush) pushBundle(ctx context.Context, entry Entry, repo, ref, hea
 	if b.gitBin == "" {
 		return "", &Denial{Code: CodeUpstreamError, Hint: "git binary unavailable"}
 	}
-	secret, err := entry.Secret()
+	secret, err := entry.credential(ctx, b.secrets.Get())
 	if err != nil {
 		return "", &Denial{Code: CodeUpstreamError, Hint: "upstream credential unavailable"}
 	}

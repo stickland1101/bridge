@@ -70,6 +70,28 @@ func main() {
 
 	entries := cfg.EntryMap()
 	srv := credbroker.NewServer(store, audit, entries)
+	if cfg.SecretStore != "" {
+		// The keyring is fail-closed: a missing/wrong master key stops the
+		// broker before it can serve a request. No key material is logged.
+		key, err := credbroker.LoadMasterKey(cfg.MasterKeyFile)
+		if err != nil {
+			log.Printf("cred-broker: %v", err)
+			os.Exit(1)
+		}
+		ssecrets, err := credbroker.OpenSecretStore(cfg.SecretStore, key, audit)
+		if err != nil {
+			log.Printf("cred-broker: %v", err)
+			os.Exit(1)
+		}
+		if cfg.GitHubAPIBase != "" {
+			if err := ssecrets.SetGitHubAPIBase(cfg.GitHubAPIBase); err != nil {
+				log.Printf("cred-broker: %v", err)
+				os.Exit(1)
+			}
+		}
+		srv.EnableSecretStore(ssecrets)
+		log.Printf("cred-broker: encrypted secret store enabled (entries=%d)", len(ssecrets.List()))
+	}
 	if cfg.BundlePush {
 		// Stage5 banner: the bundle-push plane is opt-in and logged so an
 		// operator can see exactly which broker has it open.

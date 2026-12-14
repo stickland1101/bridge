@@ -28,6 +28,9 @@ type Server struct {
 	// CapabilityOnly is the Stage8 fail-closed mode: when true the legacy
 	// issue route only accepts requests bound to a lease. Off by default.
 	CapabilityOnly bool
+	// Secrets is the encrypted keyring. Nil (the default) keeps the legacy
+	// env/file path and exposes no import/list/delete admin route.
+	Secrets *SecretStore
 
 	entries map[string]Entry
 }
@@ -48,6 +51,9 @@ func NewServer(store *Store, audit *AuditLog, entries map[string]Entry) *Server 
 // decision (config.bundle_push), and while it is off no route is registered.
 func (s *Server) EnableBundlePush(maxBytes int64) {
 	s.Bundle = NewBundlePush(s.Store, s.Audit, s.entries, maxBytes)
+	if s.Secrets != nil {
+		s.Bundle.SetSecretResolver(s.Secrets)
+	}
 }
 
 // EnableLeaseBootstrap mounts the Stage6 lease-bootstrap admin routes. Like the
@@ -55,6 +61,22 @@ func (s *Server) EnableBundlePush(maxBytes int64) {
 // answers /v1/lease/* with the mux's 404 and no token can be minted for a lease.
 func (s *Server) EnableLeaseBootstrap() {
 	s.Lease = NewLeaseIssuer(s.Store, s.Audit, s.entries)
+}
+
+// EnableSecretStore attaches the encrypted keyring and wires it into every
+// relay. While it is not called, config entries may not use secret_ref and no
+// /v1/secret/* admin route exists.
+func (s *Server) EnableSecretStore(ss *SecretStore) {
+	s.Secrets = ss
+	if ss == nil {
+		return
+	}
+	s.Git.SetSecretResolver(ss)
+	s.AI.SetSecretResolver(ss)
+	s.API.SetSecretResolver(ss)
+	if s.Bundle != nil {
+		s.Bundle.SetSecretResolver(ss)
+	}
 }
 
 // DataHandler is what binds to 127.0.0.1:18996 (and via the tunnel to
@@ -99,6 +121,12 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.HandleFunc("/v1/capability/list", s.handleList)
 	mux.HandleFunc("/v1/ai/key", s.handleAIKey)
 	mux.HandleFunc("/v1/ai/usage", s.handleAIUsage)
+	if s.Secrets != nil {
+		mux.HandleFunc("/v1/secret/list", s.handleSecretList)
+		mux.HandleFunc("/v1/secret/import", s.handleSecretPut)
+		mux.HandleFunc("/v1/secret/update", s.handleSecretPut)
+		mux.HandleFunc("/v1/secret/delete", s.handleSecretDelete)
+	}
 	if s.Lease != nil {
 		// Stage6, explicit opt-in only. The admin plane stays a unix socket;
 		// disabling it removes the routes, not just the handlers.

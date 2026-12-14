@@ -72,6 +72,7 @@ func cmdDash(args []string) {
 	agentOps := fs.String("agent-ops", agents.DefaultOpsPath(), "agent 意向队列文件（面板只写不消费）")
 	agentStatus := fs.String("agent-status", agents.DefaultStatusPath(), "agent 状态文件（reconcile 写、面板读）")
 	executorConfig := fs.String("executor-config", dash.ExecutorConfigDirFromEnv(), "执行端安装配置目录（executor.yaml + manifests/ overlay；env BRIDGE_EXECUTOR_CONFIG_DIR）")
+	credBrokerSocket := fs.String("cred-broker-socket", "", "cred-broker admin unix socket（配置后管理员可见凭据库导入页；空=关闭）")
 	fs.Parse(args)
 
 	// 凭据解析：-auth-file 优先；两者同给时只提示覆盖，绝不回显口令值。
@@ -172,6 +173,7 @@ func cmdDash(args []string) {
 		AgentOpsPath:          *agentOps,
 		AgentStatusPath:       *agentStatus,
 		ExecutorConfigDir:     *executorConfig,
+		CredBrokerSocket:      *credBrokerSocket,
 		LocalSys: func() proto.SysInfo {
 			return server.CollectSysInfo("local", "/")
 		},

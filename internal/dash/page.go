@@ -1091,6 +1091,10 @@ body.modal-open .content{overflow:hidden}
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8.3 8 9 4.6-.7 8-4 8-9V6l-8-3z"/><path d="m9 12 2 2 4-4"/></svg>
         <span>管理</span>
       </a>
+      <a class="nav-link" href="cred-secrets" id="navCredSecrets" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 4l4 4M14 6l2 2"/></svg>
+        <span>凭据库</span>
+      </a>
       <a class="nav-link" data-sec="settings" href="#settings" id="navSettings" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>设置</span>
@@ -1599,7 +1603,7 @@ body.modal-open .content{overflow:hidden}
   var burger=$('#burger'), scrim=$('#scrim'), sidebar=$('#sidebar');
   var sections=Array.prototype.slice.call(document.querySelectorAll('section.view'));
   var names={overview:'概览',backends:'后端',relay:'Relay 域',queue:'串行闸门',sessions:'会话',failures:'失败事件',tasks:'任务',logs:'日志',admin:'管理',settings:'设置',agents:'Agents',executor:'执行端安装'};
-  var ME={user:'',role:'',is_admin:false,admin_on:false,logs_on:false,sessions_on:false,placement_on:false,relay_on:false,settings_on:false,executor_on:false};
+  var ME={user:'',role:'',is_admin:false,admin_on:false,logs_on:false,sessions_on:false,placement_on:false,relay_on:false,settings_on:false,executor_on:false,cred_secrets_on:false};
   var PINS={};
   var sectionsReady=false;
 
@@ -2262,8 +2266,9 @@ body.modal-open .content{overflow:hidden}
     var showSettings=!!(ME.settings_on&&ME.is_admin);
     var showAgents=!!ME.agents_on;
     var showExecutor=!!(ME.executor_on&&ME.is_admin);
+    var showCredSecrets=!!(ME.cred_secrets_on&&ME.is_admin);
     var pb=$('#placeBar'); if(pb) pb.hidden=!(showSess&&ME.placement_on);
-    var nl=$('#navLogs'), na=$('#navAdmin'), ns=$('#navSessions'), nf=$('#navFailures'), nr=$('#navRelay'), nst=$('#navSettings'), nag=$('#navAgents'), nex=$('#navExecutor');
+    var nl=$('#navLogs'), na=$('#navAdmin'), ns=$('#navSessions'), nf=$('#navFailures'), nr=$('#navRelay'), nst=$('#navSettings'), nag=$('#navAgents'), nex=$('#navExecutor'), ncs=$('#navCredSecrets');
     if(nl) nl.hidden=!showLogs;
     if(na) na.hidden=!showAdmin;
     if(ns) ns.hidden=!showSess;
@@ -2272,6 +2277,7 @@ body.modal-open .content{overflow:hidden}
     if(nst) nst.hidden=!showSettings;
     if(nag) nag.hidden=!showAgents;
     if(nex) nex.hidden=!showExecutor;
+    if(ncs) ncs.hidden=!showCredSecrets;
     var secLogs=$('#logs'), secAdmin=$('#admin'), secSess=$('#sessions'), secFail=$('#failures'), secRelay=$('#relay'), secSettings=$('#settings'), secAgents=$('#agents'), secExec=$('#executor');
     if(secLogs) secLogs.hidden=!showLogs;
     if(secAdmin) secAdmin.hidden=!showAdmin;

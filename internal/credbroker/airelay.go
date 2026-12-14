@@ -33,7 +33,11 @@ type AIRelay struct {
 	audit   *AuditLog
 	entries map[string]Entry
 	client  *http.Client
+	secrets secretResolverSlot
 }
+
+// SetSecretResolver attaches the encrypted keyring.
+func (a *AIRelay) SetSecretResolver(r SecretResolver) { a.secrets.Set(r) }
 
 // NewAIRelay builds the AI relay. The transport deliberately does not inherit
 // HTTP_PROXY (the broker is the egress point) and does not follow redirects
@@ -334,7 +338,7 @@ func (a *AIRelay) handleModels(w http.ResponseWriter, r *http.Request, rt *aiRou
 // X-Bridge-* header stay local; only protocol headers are forwarded, and the
 // upstream credential is injected here and nowhere else.
 func (a *AIRelay) upstreamRequest(r *http.Request, rt *aiRoute, body []byte) (*http.Request, string, error) {
-	secret, err := rt.entry.Secret()
+	secret, err := rt.entry.credential(r.Context(), a.secrets.Get())
 	if err != nil {
 		return nil, "", err
 	}

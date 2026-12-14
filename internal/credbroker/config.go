@@ -1,6 +1,7 @@
 package credbroker
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -20,6 +21,7 @@ type Entry struct {
 	Username  string `json:"username"`       // e.g. x-access-token (git only)
 	TokenEnv  string `json:"token_env"`      // env var holding the upstream secret
 	TokenFile string `json:"token_file"`     // or a 0600 file holding it
+	SecretRef string `json:"secret_ref"`     // or a name in the encrypted keyring
 
 	// Headers is the generic-plane (Stage3) injection spec: which upstream
 	// headers the broker sets, and where each value comes from. It is only
@@ -37,6 +39,7 @@ type HeaderSpec struct {
 	Format    string `json:"format,omitempty"`
 	TokenEnv  string `json:"token_env,omitempty"`
 	TokenFile string `json:"token_file,omitempty"`
+	SecretRef string `json:"secret_ref,omitempty"`
 }
 
 // SecretPlaceholder is the only template variable an injected header value may
@@ -80,19 +83,25 @@ func (h HeaderSpec) Validate(entryName string) error {
 	if strings.TrimSpace(h.TokenEnv) != "" && strings.TrimSpace(h.TokenFile) != "" {
 		return fmt.Errorf("cred-broker: entry %q: header %q has both token_env and token_file", entryName, name)
 	}
+	if strings.TrimSpace(h.SecretRef) != "" && (strings.TrimSpace(h.TokenEnv) != "" || strings.TrimSpace(h.TokenFile) != "") {
+		return fmt.Errorf("cred-broker: entry %q: header %q mixes secret_ref with token_env/token_file", entryName, name)
+	}
 	return nil
 }
 
 // resolveHeaderSecret resolves the secret for one injected header, falling
-// back to the entry-level reference.
-func (e Entry) resolveHeaderSecret(h HeaderSpec) (string, error) {
+// back to the entry-level reference. When a secret store is supplied, a
+// header/entry secret_ref is resolved through it and never read from env/file.
+func (e Entry) resolveHeaderSecret(ctx context.Context, resolver SecretResolver, h HeaderSpec) (string, error) {
 	src := e
-	if strings.TrimSpace(h.TokenEnv) != "" {
-		src.TokenEnv, src.TokenFile = h.TokenEnv, ""
+	if strings.TrimSpace(h.SecretRef) != "" {
+		src.SecretRef, src.TokenEnv, src.TokenFile = h.SecretRef, "", ""
+	} else if strings.TrimSpace(h.TokenEnv) != "" {
+		src.SecretRef, src.TokenEnv, src.TokenFile = "", h.TokenEnv, ""
 	} else if strings.TrimSpace(h.TokenFile) != "" {
-		src.TokenEnv, src.TokenFile = "", h.TokenFile
+		src.SecretRef, src.TokenEnv, src.TokenFile = "", "", h.TokenFile
 	}
-	return src.Secret()
+	return src.credential(ctx, resolver)
 }
 
 // HeaderValue is one resolved injected header. Value carries a secret and must
@@ -104,12 +113,17 @@ type HeaderValue struct {
 
 // ResolveHeaders expands the injection spec for this request. It returns the
 // header values plus the raw secrets, which the relay registers for audit
-// scrubbing.
+// scrubbing. Entries that use only token_env/token_file keep the old path.
 func (e Entry) ResolveHeaders() ([]HeaderValue, []string, error) {
+	return e.ResolveHeadersWith(context.Background(), nil)
+}
+
+// ResolveHeadersWith is ResolveHeaders with an optional keyring resolver.
+func (e Entry) ResolveHeadersWith(ctx context.Context, resolver SecretResolver) ([]HeaderValue, []string, error) {
 	out := make([]HeaderValue, 0, len(e.Headers))
 	secrets := make([]string, 0, len(e.Headers))
 	for _, h := range e.Headers {
-		secret, err := e.resolveHeaderSecret(h)
+		secret, err := e.resolveHeaderSecret(ctx, resolver, h)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -137,6 +151,27 @@ func (e Entry) KindOrDefault() string {
 // Secret resolves the upstream credential at request time. The returned value
 // is never logged, never audited and never sent to the lane.
 func (e Entry) Secret() (string, error) {
+	return e.credential(context.Background(), nil)
+}
+
+// credential is the single chokepoint for an entry's upstream secret. A
+// secret_ref is only resolvable through the encrypted store; falling back to an
+// env/file would silently bypass the keyring, so it is a hard error.
+func (e Entry) credential(ctx context.Context, resolver SecretResolver) (string, error) {
+	if strings.TrimSpace(e.SecretRef) != "" {
+		if resolver == nil {
+			return "", fmt.Errorf("cred-broker: entry %q uses secret_ref but no secret store is enabled", e.Name)
+		}
+		v, err := resolver.Resolve(ctx, e.SecretRef)
+		if err != nil {
+			return "", fmt.Errorf("cred-broker: entry %q secret_ref is unavailable", e.Name)
+		}
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return "", fmt.Errorf("cred-broker: entry %q secret_ref resolved to empty", e.Name)
+		}
+		return v, nil
+	}
 	var raw string
 	switch {
 	case e.TokenEnv != "":
@@ -188,6 +223,15 @@ type Config struct {
 	// a lease lifecycle. Off by default: absent/false keeps the Stage1-7
 	// behaviour byte-identical. It never stages or reads a static PAT.
 	CapabilityOnly bool `json:"capability_only,omitempty"`
+
+	// SecretStore is the encrypted keyring path. Empty keeps the legacy
+	// env/file-only behaviour and exposes no import route. MasterKeyFile is
+	// the 0600 AES-256 key file; if empty, BRIDGE_CRED_MASTER_KEY is used.
+	SecretStore   string `json:"secret_store,omitempty"`
+	MasterKeyFile string `json:"master_key_file,omitempty"`
+	// GitHubAPIBase overrides the installation-token endpoint (tests use a
+	// loopback mock). Empty means https://api.github.com.
+	GitHubAPIBase string `json:"github_api_base,omitempty"`
 }
 
 // LoadConfig reads and validates the config file. File mode is not inspected
@@ -231,6 +275,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("cred-broker: state_dir is required")
 	}
 	seen := map[string]bool{}
+	usesSecretRef := false
 	if c.BundleMaxBytes < 0 {
 		return fmt.Errorf("cred-broker: bundle_max_bytes must not be negative")
 	}
@@ -245,6 +290,28 @@ func (c *Config) Validate() error {
 		// lease plane, otherwise no capability can be issued at all.
 		return fmt.Errorf("cred-broker: capability_only requires lease_bootstrap")
 	}
+	if c.SecretStore != "" {
+		if !filepath.IsAbs(c.SecretStore) {
+			return fmt.Errorf("cred-broker: secret_store must be absolute")
+		}
+	} else if c.MasterKeyFile != "" {
+		return fmt.Errorf("cred-broker: master_key_file requires secret_store")
+	}
+	if c.MasterKeyFile != "" && !filepath.IsAbs(c.MasterKeyFile) {
+		return fmt.Errorf("cred-broker: master_key_file must be absolute")
+	}
+	if c.GitHubAPIBase != "" {
+		if c.SecretStore == "" {
+			return fmt.Errorf("cred-broker: github_api_base requires secret_store")
+		}
+		u, err := url.Parse(c.GitHubAPIBase)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return fmt.Errorf("cred-broker: github_api_base must be http(s)")
+		}
+		if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+			return fmt.Errorf("cred-broker: github_api_base over http must be loopback")
+		}
+	}
 	for i, e := range c.Entries {
 		if strings.TrimSpace(e.Name) == "" {
 			return fmt.Errorf("cred-broker: entries[%d] has no name", i)
@@ -253,16 +320,20 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("cred-broker: duplicate entry %q", e.Name)
 		}
 		seen[e.Name] = true
+		if strings.TrimSpace(e.SecretRef) != "" {
+			usesSecretRef = true
+		}
 		if !strings.HasPrefix(e.Upstream, "https://") && !strings.HasPrefix(e.Upstream, "http://") {
 			return fmt.Errorf("cred-broker: entry %q upstream must be http(s)", e.Name)
 		}
 		switch e.KindOrDefault() {
 		case KindGit, KindAI:
-			if e.TokenEnv == "" && e.TokenFile == "" {
-				return fmt.Errorf("cred-broker: entry %q needs token_env or token_file", e.Name)
+			n := countRefs(e.TokenEnv, e.TokenFile, e.SecretRef)
+			if n == 0 {
+				return fmt.Errorf("cred-broker: entry %q needs token_env, token_file or secret_ref", e.Name)
 			}
-			if e.TokenEnv != "" && e.TokenFile != "" {
-				return fmt.Errorf("cred-broker: entry %q has both token_env and token_file", e.Name)
+			if n > 1 {
+				return fmt.Errorf("cred-broker: entry %q has more than one credential reference", e.Name)
 			}
 			if len(e.Headers) > 0 {
 				return fmt.Errorf("cred-broker: entry %q kind %q does not inject custom headers", e.Name, e.KindOrDefault())
@@ -273,15 +344,18 @@ func (c *Config) Validate() error {
 			if len(e.Headers) == 0 {
 				return fmt.Errorf("cred-broker: api entry %q needs at least one injected header", e.Name)
 			}
-			if e.TokenEnv != "" && e.TokenFile != "" {
-				return fmt.Errorf("cred-broker: entry %q has both token_env and token_file", e.Name)
+			if countRefs(e.TokenEnv, e.TokenFile, e.SecretRef) > 1 {
+				return fmt.Errorf("cred-broker: entry %q has more than one credential reference", e.Name)
 			}
 			for _, h := range e.Headers {
+				if strings.TrimSpace(h.SecretRef) != "" {
+					usesSecretRef = true
+				}
 				if err := h.Validate(e.Name); err != nil {
 					return err
 				}
-				if strings.TrimSpace(h.TokenEnv) == "" && strings.TrimSpace(h.TokenFile) == "" &&
-					e.TokenEnv == "" && e.TokenFile == "" {
+				if countRefs(h.TokenEnv, h.TokenFile, h.SecretRef) == 0 &&
+					countRefs(e.TokenEnv, e.TokenFile, e.SecretRef) == 0 {
 					return fmt.Errorf("cred-broker: api entry %q header %q has no credential reference", e.Name, h.Name)
 				}
 			}
@@ -291,6 +365,9 @@ func (c *Config) Validate() error {
 		if err := checkUpstreamHost(e); err != nil {
 			return err
 		}
+	}
+	if usesSecretRef && c.SecretStore == "" {
+		return fmt.Errorf("cred-broker: entries use secret_ref but secret_store is not configured")
 	}
 	return nil
 }
@@ -323,4 +400,18 @@ func (c *Config) EntryMap() map[string]Entry {
 		m[e.Name] = e
 	}
 	return m
+}
+
+func countRefs(env, file, ref string) int {
+	n := 0
+	if strings.TrimSpace(env) != "" {
+		n++
+	}
+	if strings.TrimSpace(file) != "" {
+		n++
+	}
+	if strings.TrimSpace(ref) != "" {
+		n++
+	}
+	return n
 }

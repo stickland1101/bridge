@@ -39,7 +39,12 @@ var tokenPattern = regexp.MustCompile(`(?:cbt|cbk|cba)_[A-Za-z0-9_-]{8,}`)
 
 // secretishPattern catches classic credential shapes that must never reach the
 // audit file even if a caller passes them in Detail.
-var secretishPattern = regexp.MustCompile(`(?i)(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,}|x-access-token:[^ @]+|://[^/@\s]+:[^/@\s]+@)`)
+var secretishPattern = regexp.MustCompile(`(?i)(ghp_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,}|x-access-token:[^ @]+|://[^/@\s]+:[^/@\s]+@)`)
+
+// pemPrivateKeyPattern catches a PEM block even if a caller accidentally puts
+// one in Detail. The block is multi-line, so this runs before the line-wise
+// generic patterns.
+var pemPrivateKeyPattern = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----`)
 
 // Sanitize removes anything that could carry a credential out of an audit
 // field: plaintext capability tokens, credential-looking literals and
@@ -49,6 +54,7 @@ func Sanitize(s string) string {
 	if s == "" {
 		return s
 	}
+	s = pemPrivateKeyPattern.ReplaceAllString(s, "[redacted-private-key]")
 	s = tokenPattern.ReplaceAllString(s, "cbt_[redacted]")
 	s = secretishPattern.ReplaceAllString(s, "[redacted]")
 	return s

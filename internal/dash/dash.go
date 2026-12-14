@@ -175,6 +175,9 @@ type Viewer struct {
 	AgentsOn bool `json:"agents_on"`
 	// ExecutorOn 表示启用了执行端安装控制层（读写 colab-lab 契约目录）。
 	ExecutorOn bool `json:"executor_on"`
+	// CredSecretsOn 表示配置了 cred-broker admin socket：管理员可见凭据库
+	// 导入页（私钥只经 0600 unix socket，不落浏览器存储）。
+	CredSecretsOn bool `json:"cred_secrets_on"`
 }
 
 // Snapshot 是一次完整采集的结果。
@@ -327,6 +330,10 @@ type Config struct {
 
 	// AgentsOn 表示启用 Agents 视图（remote agent 驱动管理）。
 	AgentsOn bool
+
+	// CredBrokerSocket is the cred-broker admin unix socket. Empty disables the
+	// credential keyring UI and its API (the broker keeps its old behaviour).
+	CredBrokerSocket string
 	// AgentsManifestPath 是 remote-agents.yaml（期望态）。
 	AgentsManifestPath string
 	// AgentOpsPath 是意向队列 agent-ops.jsonl（面板只写不消费）。
@@ -953,6 +960,8 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			c.handleExecutorConfig(w, r)
 		case strings.HasSuffix(p, "/api/executor/import"):
 			c.handleExecutorImport(w, r)
+		case strings.HasSuffix(p, "/api/cred/secrets"):
+			c.handleCredSecrets(w, r)
 		case strings.HasSuffix(p, "/api/agents"):
 			c.handleAgents(w, r)
 		case strings.HasSuffix(p, "/api/failures"):
@@ -969,6 +978,8 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			c.handleAdminUsers(w, r)
 		case strings.HasSuffix(p, "/api/admin/audit"):
 			c.handleAdminAudit(w, r)
+		case strings.HasSuffix(p, "/cred-secrets"):
+			c.handleCredSecretsPage(w, r)
 		case raw == "/" || strings.HasSuffix(raw, "/") || strings.HasSuffix(p, "/index.html"):
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
@@ -1054,6 +1065,7 @@ func (c *Collector) viewerOf(r *http.Request) Viewer {
 	v.SettingsOn = c.cfg.SchedPolicyPath != "" || c.cfg.BackendsPath != ""
 	v.AgentsOn = c.agentsEnabled()
 	v.ExecutorOn = c.executorConfigDir() != ""
+	v.CredSecretsOn = strings.TrimSpace(c.cfg.CredBrokerSocket) != ""
 	return v
 }
 

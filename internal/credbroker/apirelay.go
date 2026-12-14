@@ -50,7 +50,11 @@ type APIRelay struct {
 	audit   *AuditLog
 	entries map[string]Entry
 	client  *http.Client
+	secrets secretResolverSlot
 }
+
+// SetSecretResolver attaches the encrypted keyring.
+func (a *APIRelay) SetSecretResolver(r SecretResolver) { a.secrets.Set(r) }
 
 // NewAPIRelay builds the generic relay. The transport does not inherit
 // HTTP_PROXY (the broker is the egress point) and refuses link-local /
@@ -247,7 +251,7 @@ func (a *APIRelay) route(r *http.Request) (*apiRoute, *Denial) {
 // injected from the entry's header spec. The lane's Authorization/Cookie never
 // appear here.
 func (a *APIRelay) upstreamRequest(r *http.Request, rt *apiRoute, body []byte, cap *Capability) (*http.Request, []string, error) {
-	headers, secrets, err := rt.entry.ResolveHeaders()
+	headers, secrets, err := rt.entry.ResolveHeadersWith(r.Context(), a.secrets.Get())
 	if err != nil {
 		return nil, nil, err
 	}
