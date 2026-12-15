@@ -8,9 +8,12 @@ A fake proc tree is built in a temp dir and CODEG_PROC_ROOT points at it;
 the rewrite function reads that env var at call time.
 """
 import importlib.util
+import json
 import os
+import socket
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -90,13 +93,135 @@ class SocketRewriteTest(unittest.TestCase):
 
     def test_no_codeg_pid_keeps_original(self):
         self.assertFalse(os.path.exists(self.direct))
-        # Proc tree exists but no strict codeg-server pid.
-        self._fake_pid(999, "python3", self.direct, create_socket=True)
+        # Proc tree exists but no codeg-server pid and NO candidate
+        # socket under any pid root (decoy names do not count).
+        self._fake_pid(999, "python3")
         self._fake_pid(1234, "/usr/local/bin/codeg-server2")
         argv = ["--socket-path", self.direct]
         self.assertEqual(mod._rewrite_socket_path(argv), argv)
         argv_eq = ["--socket-path=" + self.direct]
         self.assertEqual(mod._rewrite_socket_path(argv_eq), argv_eq)
+
+    def test_nonstandard_codeg_server_path_rewritten(self):
+        # Containerised codeg-server launched from another path:
+        # basename widening must still find it (production pids=[] bug).
+        self.assertFalse(os.path.exists(self.direct))
+        cand = self._fake_pid(4242, "/opt/codeg/codeg-server",
+                              self.direct, create_socket=True)
+        argv = ["--socket-path", self.direct]
+        self.assertEqual(mod._rewrite_socket_path(argv),
+                         ["--socket-path", cand])
+
+    def test_any_pid_root_fallback_when_cmdline_not_codeg(self):
+        # No pid looks like codeg-server, but exactly one pid root
+        # actually contains the delegation socket (the codeg
+        # container's rootfs): phase-2 fallback must use it.
+        self.assertFalse(os.path.exists(self.direct))
+        cand = self._fake_pid(999, "python3", self.direct,
+                              create_socket=True)
+        self._fake_pid(1234, "/usr/local/bin/codeg-server-evil")
+        argv = ["--socket-path", self.direct]
+        self.assertEqual(mod._rewrite_socket_path(argv),
+                         ["--socket-path", cand])
+
+    def test_socket_name_drift_single_candidate_recovered(self):
+        # codeg restarted in-container: socket renamed
+        # delegation-8.sock -> delegation-587.sock, argv still -8.
+        self.assertFalse(os.path.exists(self.direct))
+        pid_dir = self.proc / "30599"
+        self._fake_pid(30599, "/usr/local/bin/codeg-server")
+        cand_dir = Path(str(pid_dir / "root") + os.path.dirname(self.direct))
+        cand_dir.mkdir(parents=True, exist_ok=True)
+        cand = cand_dir / "codeg-delegation-587.sock"
+        cand.touch()
+        argv = ["--socket-path", self.direct]
+        self.assertEqual(mod._rewrite_socket_path(argv),
+                         ["--socket-path", str(cand)])
+
+    def test_socket_name_drift_ambiguous_keeps_original(self):
+        self.assertFalse(os.path.exists(self.direct))
+        pid_dir = self.proc / "30599"
+        self._fake_pid(30599, "/usr/local/bin/codeg-server")
+        cand_dir = Path(str(pid_dir / "root") + os.path.dirname(self.direct))
+        cand_dir.mkdir(parents=True, exist_ok=True)
+        (cand_dir / "codeg-delegation-587.sock").touch()
+        (cand_dir / "codeg-delegation-900.sock").touch()
+        argv = ["--socket-path", self.direct]
+        self.assertEqual(mod._rewrite_socket_path(argv), argv)
+
+    def test_broker_gate_missing_socket_clear_error(self):
+        missing = self.direct
+        self.assertFalse(os.path.exists(missing))
+        res = mod.broker_unavailable("check_user_feedback", missing,
+                                     "orig=%s no candidate" % missing)
+        self.assertIsNotNone(res)
+        self.assertTrue(res.get("isError"), res)
+        text = res["content"][0]["text"]
+        self.assertIn("check_user_feedback", text)
+        self.assertIn("broker socket unavailable", text)
+        self.assertIn(missing, text)
+        self.assertIn("os error 2", text)
+        # Non-broker tools are never gated, and an existing socket
+        # (broker back / recovered) lets the call through.
+        self.assertIsNone(mod.broker_unavailable("workspace_read", missing))
+        self.assertIsNone(mod.broker_unavailable("check_user_feedback", ""))
+        Path(missing).touch()
+        self.assertIsNone(mod.broker_unavailable("check_user_feedback", missing))
+
+    def test_mock_broker_roundtrip_over_rewritten_path(self):
+        # Normal path: real UDS mock broker at the rewritten candidate;
+        # rewrite must point there and a round-trip must succeed.
+        if os.path.exists("/tmp/codeg-delegation-9.sock"):
+            self.skipTest("host already has /tmp/codeg-delegation-9.sock")
+        orig = "/tmp/codeg-delegation-9.sock"
+        cand = self._fake_pid(30599, "/usr/local/bin/codeg-server",
+                              orig, create_socket=True)
+        Path(cand).unlink()  # replace placeholder file with a real socket
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(cand)
+        srv.listen(1)
+        srv.settimeout(10)
+        received = {}
+
+        def serve():
+            try:
+                conn, _ = srv.accept()
+                with conn:
+                    data = conn.recv(4096)
+                    received["req"] = data
+                    conn.sendall(b'{"ok":true,"feedback":[]}\n')
+            except OSError as e:  # surfaced via assert below
+                received["err"] = e
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        try:
+            argv = mod._rewrite_socket_path(["--socket-path", orig])
+            self.assertEqual(argv, ["--socket-path", cand])
+            self.assertEqual(mod._extract_socket_path(argv), cand)
+            self.assertIsNone(mod.broker_unavailable(
+                "check_user_feedback", cand))
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.settimeout(10)
+            client.connect(cand)
+            with client:
+                client.sendall(b'{"method":"check_user_feedback"}\n')
+                reply = client.recv(4096)
+            t.join(timeout=10)
+            self.assertNotIn("err", received)
+            self.assertIn(b"check_user_feedback", received.get("req", b""))
+            self.assertEqual(json.loads(reply), {"ok": True, "feedback": []})
+        finally:
+            srv.close()
+
+    def test_extract_socket_path_forms(self):
+        self.assertEqual(mod._extract_socket_path([]), "")
+        self.assertEqual(
+            mod._extract_socket_path(["--socket-path", "/tmp/a.sock"]),
+            "/tmp/a.sock")
+        self.assertEqual(
+            mod._extract_socket_path(["--socket-path=/tmp/b.sock", "--x"]),
+            "/tmp/b.sock")
 
     def test_codeg_pid_without_candidate_keeps_original(self):
         self.assertFalse(os.path.exists(self.direct))

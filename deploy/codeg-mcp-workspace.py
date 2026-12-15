@@ -765,34 +765,107 @@ def _proc_root():
     return os.environ.get("CODEG_PROC_ROOT") or "/proc"
 
 
-def _find_codeg_server_pids(proc_root=None):
-    """Pids under proc_root whose cmdline's first token is codeg-server.
+def _all_pids(proc_root):
+    """All numeric pids under proc_root, ascending; [] if unreadable."""
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        return []
+    return sorted(int(n) for n in names if n.isdigit())
 
-    cmdline is NUL-separated; the first token must be exactly
-    /usr/local/bin/codeg-server (strict equality, so e.g.
-    .../codeg-server-evil does not count). Returned sorted ascending.
+
+def _is_codeg_server_pid(pid_dir):
+    """True iff this proc entry looks like codeg-server.
+
+    Matches (a) cmdline first token exactly CODEG_SERVER_BIN, (b) its
+    basename == "codeg-server" (container may launch it from another
+    path, e.g. /opt/codeg/codeg-server or a relative argv[0]), or
+    (c) the /proc/<pid>/exe basename == "codeg-server" (argv[0] may be
+    a launcher/shell). "codeg-server-evil"/"codeg-server2" never match
+    (basename equality, not prefix).
+    """
+    try:
+        with open(os.path.join(pid_dir, "cmdline"), "rb") as f:
+            data = f.read()
+    except OSError:
+        data = b""
+    if data:
+        first = data.split(b"\x00", 1)[0].decode("utf-8", "replace")
+        if first == CODEG_SERVER_BIN or os.path.basename(first) == "codeg-server":
+            return True
+    try:
+        exe = os.readlink(os.path.join(pid_dir, "exe"))
+    except OSError:
+        return False
+    return os.path.basename(exe.split(" ")[0]) == "codeg-server"
+
+
+def _find_codeg_server_pids(proc_root=None):
+    """Pids under proc_root that look like codeg-server (see above).
+
+    Production evidence (2026-12-15): the strict first-token==
+    /usr/local/bin/codeg-server scan returned pids=[] on every spawn
+    ("socket-path not found via /proc (codeg-server pids=[]); keeping
+    /tmp/codeg-delegation-8.sock" in workspace-mcp.log), so the real
+    codeg-mcp was handed a socket path that only exists inside the
+    codeg container and every broker round-trip (check_user_feedback)
+    failed with ENOENT / os error 2. A containerised codeg-server may
+    be launched under a different argv[0]/path, hence the basename+exe
+    widening here; callers still try these pids first.
     """
     root = proc_root or _proc_root()
-    pids = []
-    try:
-        names = os.listdir(root)
-    except OSError:
-        return pids
-    for name in names:
-        if not name.isdigit():
-            continue
+    return [pid for pid in _all_pids(root)
+            if _is_codeg_server_pid(os.path.join(root, str(pid)))]
+
+
+def _find_socket_via_proc(orig, proc_root):
+    """Locate the delegation socket for orig under proc_root.
+
+    Returns (path_or_None, diagnostic). Three phases, in order:
+      1. exact orig path under <proc>/<codeg-server pid>/root;
+      2. exact orig path under any pid's root (only the codeg
+         container's rootfs actually contains that socket file, so
+         this rescues the case where the codeg-server pid is visible
+         but does not look like codeg-server by cmdline/exe);
+      3. name drift: codeg restarted inside its container gets a new
+         in-container pid and socket name (e.g. delegation-587.sock)
+         while an older session still carries delegation-8.sock.
+         If a codeg-server root's directory for orig contains exactly
+         one codeg-delegation-*.sock, use it (never guess among many).
+    """
+    server_pids = _find_codeg_server_pids(proc_root)
+    rel = orig if orig.startswith("/") else "/" + orig
+
+    def under(pid):
+        return os.path.join(proc_root, str(pid), "root") + rel
+
+    for pid in server_pids:
+        cand = under(pid)
+        if os.path.exists(cand):
+            return cand, "codeg-server pid=%d" % pid
+    all_pids = _all_pids(proc_root)
+    for pid in all_pids:
+        cand = under(pid)
+        if os.path.exists(cand):
+            return cand, "any pid=%d (cmdline not codeg-server)" % pid
+    sock_dir = os.path.dirname(rel)
+    base_pat = re.compile(r"^codeg-delegation-[^.]+\.sock$")
+    for pid in server_pids:
+        cand_dir = os.path.join(proc_root, str(pid), "root") + sock_dir
         try:
-            with open(os.path.join(root, name, "cmdline"), "rb") as f:
-                data = f.read()
+            names = [n for n in os.listdir(cand_dir) if base_pat.match(n)]
         except OSError:
             continue
-        if not data:
-            continue
-        first = data.split(b"\x00", 1)[0].decode("utf-8", "replace")
-        if first == CODEG_SERVER_BIN:
-            pids.append(int(name))
-    pids.sort()
-    return pids
+        if len(names) == 1:
+            cand = os.path.join(cand_dir, names[0])
+            if os.path.exists(cand):
+                return cand, ("socket name drift: %s -> %s (sole "
+                              "delegation socket in pid=%d root)"
+                              % (orig, cand, pid))
+    diag = ("orig=%s proc_root=%s codeg-server_pids=%s searched_pids=%d "
+            "no candidate socket found" % (orig, proc_root, server_pids,
+                                           len(all_pids)))
+    return None, diag
 
 
 def _rewrite_socket_path(argv):
@@ -816,7 +889,20 @@ def _rewrite_socket_path(argv):
     Long term, giving codeg's /tmp a shared volume at rebuild time
     makes this rewrite a no-op (the direct path then exists).
     """
+    new_argv, _diag = _rewrite_socket_path_with_diagnostic(argv)
+    return new_argv
+
+
+def _rewrite_socket_path_with_diagnostic(argv):
+    """As _rewrite_socket_path, also returning diagnostic strings.
+
+    Diagnostics explain, per --socket-path value, where a candidate
+    was found or (on failure) what was searched, so Proxy can answer
+    broker tools with a clear error instead of forwarding them to
+    codeg-mcp to die with an opaque "os error 2".
+    """
     argv = list(argv)
+    diagnostics = []
     # Fast path: no usable --socket-path value -> unchanged, no proc scan.
     has_value = False
     for i, a in enumerate(argv):
@@ -827,26 +913,24 @@ def _rewrite_socket_path(argv):
             has_value = True
             break
     if not has_value:
-        return argv
+        return argv, diagnostics
     proc_root = _proc_root()
-    pids = None  # scanned lazily, once
 
     def rewritten(orig):
-        nonlocal pids
         if not orig or os.path.exists(orig):
+            diagnostics.append("orig=%s exists directly" % orig)
             return orig
-        if pids is None:
-            pids = _find_codeg_server_pids(proc_root)
-        for pid in pids:
-            cand_root = os.path.join(proc_root, str(pid), "root")
-            cand = cand_root + (orig if orig.startswith("/") else "/" + orig)
-            if os.path.exists(cand):
-                log("socket-path rewrite: %s -> %s (via %s; "
-                    "codeg containerized, UDS in container /tmp)"
-                    % (orig, cand, cand_root))
-                return cand
-        log("socket-path not found via %s (codeg-server pids=%s); "
-            "keeping %s" % (proc_root, pids, orig))
+        cand, diag = _find_socket_via_proc(orig, proc_root)
+        if cand is not None:
+            log("socket-path rewrite: %s -> %s (%s; codeg "
+                "containerized, UDS in container /tmp)" % (orig, cand, diag))
+            diagnostics.append(diag)
+            return cand
+        log("socket-path not found via %s (%s); keeping %s: broker "
+            "tools (e.g. check_user_feedback) will fail with os error 2 "
+            "until the delegation socket is reachable from here"
+            % (proc_root, diag, orig))
+        diagnostics.append(diag)
         return orig
 
     out = []
@@ -865,7 +949,55 @@ def _rewrite_socket_path(argv):
             continue
         out.append(a)
         i += 1
-    return out
+    return out, diagnostics
+
+
+def _extract_socket_path(argv):
+    """Last --socket-path value in argv ("" if none/unusable)."""
+    value = ""
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--socket-path" and i + 1 < len(argv):
+            value = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--socket-path="):
+            value = a[len("--socket-path="):]
+        i += 1
+    return value
+
+
+# Tools served by the real codeg-mcp that round-trip to the codeg
+# delegation broker over --socket-path. When that socket is missing
+# they would otherwise surface only "broker round-trip failed: ...
+# (os error 2)" (check_user_feedback, 2026-12-15) with no hint which
+# path was searched. Proxy answers these locally with a clear error
+# (see broker_unavailable) instead of forwarding them.
+BROKER_TOOLS = frozenset({"check_user_feedback"})
+
+
+def broker_unavailable(name, socket_path, diagnostic=""):
+    """Clear local error for a broker tool whose socket is missing.
+
+    Returns None when the call may proceed (tool is not a broker tool,
+    no socket was configured, or the socket path exists at call time
+    -- so a broker that comes back later recovers automatically).
+    """
+    if name not in BROKER_TOOLS or not socket_path:
+        return None
+    if os.path.exists(socket_path):
+        return None
+    detail = (": %s" % diagnostic) if diagnostic else ""
+    return text_result(
+        "%s unavailable: broker socket unavailable: %s does not exist "
+        "(broker round-trip would fail with os error 2). Searched via "
+        "proc roots for the codeg-server delegation socket%s. Fix: "
+        "make the codeg delegation broker socket reachable from "
+        "mcp-relay (pid: host so /proc/<codeg-server pid>/root is "
+        "visible, or a shared /tmp volume between the codeg and "
+        "mcp-relay containers), then retry; workspace/lane tools are "
+        "unaffected." % (name, socket_path, detail), True)
 
 
 # Alias: the argv-level operation, parallel to _strip_parent_pid.
@@ -890,7 +1022,11 @@ class Proxy:
         if len(child_argv) != len(sys.argv[1:]):
             log("stripped --parent-pid from codeg-mcp argv (host PID namespace)")
         # Logs itself when it rewrites (or fails to find) a socket path.
-        child_argv = _rewrite_socket_path(child_argv)
+        child_argv, _sock_diags = _rewrite_socket_path_with_diagnostic(child_argv)
+        # Broker gate for check_user_feedback: remember the (possibly
+        # rewritten) socket path + why, checked again at call time.
+        self.broker_socket = _extract_socket_path(child_argv)
+        self.broker_diag = "; ".join(_sock_diags)
         self.child = subprocess.Popen(
             [MCP_BIN] + child_argv,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
@@ -1019,6 +1155,16 @@ class Proxy:
                     # 放到线程池：慢命令不阻塞 MCP 心跳/其他 read。
                     self.pool.submit(self.handle_tool, mid, name,
                                      params.get("arguments") or {})
+                    continue
+                gate = broker_unavailable(
+                    name, getattr(self, "broker_socket", ""),
+                    getattr(self, "broker_diag", ""))
+                if gate is not None:
+                    # Broker socket missing: clear local error instead
+                    # of forwarding to codeg-mcp for an os error 2.
+                    log("broker gate: %s not forwarded (%s)" %
+                        (name, getattr(self, "broker_socket", "")))
+                    self.emit({"jsonrpc": "2.0", "id": mid, "result": gate})
                     continue
             self.to_child(msg)
         try:
