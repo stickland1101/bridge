@@ -25,14 +25,18 @@ Marker: `CRED-BETA-PUSH-RETEST-0718-DONE`
 | 仓库 | 分支基线 tip | 首轮推送 commit | HTTP / 结果 | denial code | beta 基线→复核 | main 基线→复核 |
 |---|---|---|---|---|---|---|
 | bridge | d44771e | 229c1b0 | 200 / unpack ok | 无（allow） | ad49480→ad49480 | ad49480→ad49480 |
-| colab-lab | 376b054 | cdfa47f | 200 / unpack ok | 无（allow） | 6b1c968→6b1c968 | 6b1c968→6b1c968 |
+| colab-lab | 376b054 | cdfa47f | 200 / unpack ok | 无（allow） | 6b1c968→b2dfc28* | 6b1c968→6b1c968 |
 | one-agent | c9a999d | c620ab1 | 200 / unpack ok | 无（allow） | 22a7974→22a7974 | 666b198→666b198 |
 | newapi | 6ef3f88 | ee1d377 | 200 / unpack ok | 无（allow） | 755a94e→755a94e | c0b357a→c0b357a |
 
 证据（`GIT_TRACE_CURL=1` 原始输出，无凭据值）：
 `/tmp/lane-lane-credbetaretest0718/push1/{bridge,colab-lab,one-agent,newapi}.out`。
 四仓均出现 `HTTP/2 200`、`unpack ok`、`ok refs/heads/fix/cred-beta-push-retest-20261216`；
-`git ls-remote` 复核分支头与本地 commit 一致，`beta`/`main` 未变化。
+`git ls-remote` 复核分支头与本地 commit 一致；除下项并发外部合并外，`beta`/`main` 未变化。
+`*` colab-lab `beta` 在回测窗口内由其他 lane（commit `b2dfc28` /
+`a65717e`，信息 `MERGE-COLAB-BETA-0718-DONE`，提交时间 23:20:59Z）外部推进，
+不是本 lane 推送；本 lane 的推流仅写 `refs/heads/fix/cred-beta-push-retest-20261216`
+（见 `push1`/`push2` 原始 trace 的 `ok refs/heads/fix/...`）。
 
 ## 403 分类与现状
 
