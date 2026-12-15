@@ -219,6 +219,64 @@ func rewriteMCPServers(raw []byte, rules map[string]string, swapFrom, swapTo str
 	return out, total
 }
 
+// sessionNewLineWithMCPServers 把裸的 mcpServers JSON（延迟绑定时捕获的
+// params.mcpServers）包成一条最小 session/new 行，供 mcpReadyGate 复用
+// 同一套解析与探活逻辑。非数组/对象或空输入返回 nil。
+func sessionNewLineWithMCPServers(raw json.RawMessage) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || (trimmed[0] != '[' && trimmed[0] != '{') {
+		return nil
+	}
+	if !json.Valid(trimmed) {
+		return nil
+	}
+	line, err := json.Marshal(struct {
+		JSONRPC string `json:"jsonrpc"`
+		ID      int    `json:"id"`
+		Method  string `json:"method"`
+		Params  struct {
+			MCPServers json.RawMessage `json:"mcpServers"`
+		} `json:"params"`
+	}{
+		JSONRPC: "2.0",
+		ID:      0,
+		Method:  "session/new",
+		Params: struct {
+			MCPServers json.RawMessage `json:"mcpServers"`
+		}{MCPServers: trimmed},
+	})
+	if err != nil {
+		return nil
+	}
+	return line
+}
+
+// rewriteMCPServersValue 对裸的 mcpServers JSON 应用与 session/new 相同的
+// 路径/wrapper 改写（延迟绑定路径绕过 OnRawLine 的 Transform，必须在这里
+// 补做，否则隧道 wrapper 路径不会生效）。没有改动时返回原始字节。
+func rewriteMCPServersValue(raw json.RawMessage, rules map[string]string, swapFrom, swapTo string, logf func(string, ...any)) (json.RawMessage, int) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return raw, 0
+	}
+	line := sessionNewLineWithMCPServers(raw)
+	if len(line) == 0 {
+		return raw, 0
+	}
+	out, changes := rewriteMCPServers(line, rules, swapFrom, swapTo, logf)
+	if changes == 0 {
+		return raw, 0
+	}
+	var msg struct {
+		Params struct {
+			MCPServers json.RawMessage `json:"mcpServers"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(out, &msg); err != nil || len(msg.Params.MCPServers) == 0 {
+		return raw, 0
+	}
+	return append(json.RawMessage(nil), msg.Params.MCPServers...), changes
+}
+
 // rewriteMCPEntry 改写单个 server；返回改动字段数。
 func rewriteMCPEntry(name string, entry map[string]any, rules map[string]string, swapFrom, swapTo string, logf func(string, ...any)) int {
 	changes := 0

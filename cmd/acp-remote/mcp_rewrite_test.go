@@ -193,3 +193,32 @@ func TestParseMCPServersBothShapes(t *testing.T) {
 		t.Fatal("非 session/new 应返回 nil")
 	}
 }
+
+// rewriteMCPServersValue 供延迟绑定路径复用：裸 mcpServers 数组也应按
+// path_map 与 wrapper 替换改写；无改动时返回原始字节。
+func TestRewriteMCPServersValue(t *testing.T) {
+	rules := map[string]string{"/home/collin": "/work"}
+	raw := []byte(`[{"name":"codeg-mcp","command":"/usr/local/bin/codeg-mcp","args":["/home/collin/proj"]},{"name":"linuxdo","command":"/home/collin/bin/linuxdo"}]`)
+	out, n := rewriteMCPServersValue(raw, rules, "/usr/local/bin/codeg-mcp", "/work/.bridge/bin/codeg-mcp", nil)
+	if n == 0 {
+		t.Fatal("应改写")
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(out, &entries); err != nil {
+		t.Fatalf("输出不是合法数组：%v\n%s", err, out)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("条目数不对：%v", entries)
+	}
+	if entries[0]["command"] != "/work/.bridge/bin/codeg-mcp" {
+		t.Fatalf("wrapper command 应替换：%v", entries[0])
+	}
+	if entries[1]["command"] != "/work/bin/linuxdo" {
+		t.Fatalf("原生 server 应走 path_map：%v", entries[1])
+	}
+	unchanged := []byte(`[{"name":"linuxdo","command":"/work/bin/linuxdo"}]`)
+	got, n := rewriteMCPServersValue(unchanged, rules, "", "", nil)
+	if n != 0 || string(got) != string(unchanged) {
+		t.Fatalf("无改动应原样返回：n=%d got=%s", n, got)
+	}
+}

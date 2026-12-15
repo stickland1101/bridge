@@ -489,6 +489,18 @@ func TestHandleStepError(t *testing.T) {
 	if r3.rec.Backend != "local" {
 		t.Fatalf("本地回退后 backend = %q", r3.rec.Backend)
 	}
+	// MCP 隧道失败是 fail-closed：即使有本地 adapter 也不回退（本地沙箱
+	// 没有宿主 MCP 工具，回退只会静默降级），最后一个远端直接致命。
+	script4 := fakeLocalAdapter(t, 9)
+	f4 := &acpFlags{adapter: "/work/x", syncMode: "none", localAdapter: script4}
+	r4, _ := testRunner(t, f4)
+	s = r4.handleStepError("agent", errors.New("wrapper install failed"), "mcp_tunnel_failed", 0, 1, mcpTunnelStep)
+	if s.action != stepFatal || !strings.Contains(s.fatal, "MCP tunnel (codeg-mcp wrapper) prepare failed") || !strings.Contains(s.fatal, "refusing to start session without lane_notify tools") {
+		t.Fatalf("action/fatal = %v/%q", s.action, s.fatal)
+	}
+	if r4.rec.Backend == "local" {
+		t.Fatalf("MCP 隧道失败不应本地回退：%+v", r4.rec)
+	}
 }
 
 func twoTargets() []preflight.Target {

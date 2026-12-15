@@ -63,18 +63,32 @@ func (r *acpRunner) surfaceFatalRecoverable(code, backend, detail string, recove
 	if sid != "" {
 		r.writeUpstream(sessionclient.AgentMessageChunk(sid, text))
 	}
-	if len(id) > 0 {
-		data := map[string]any{
-			"error_code":  code,
-			"recoverable": recoverable,
-		}
-		if recoverable {
-			data["stop_reason"] = code + "_recoverable"
-		}
+	data := map[string]any{
+		"error_code":  code,
+		"recoverable": recoverable,
+	}
+	if recoverable {
+		data["stop_reason"] = code + "_recoverable"
+	}
+	errorFrame := func(reqID json.RawMessage) {
 		frame, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0", "id": id,
+			"jsonrpc": "2.0", "id": reqID,
 			"error": map[string]any{"code": -32000, "message": text, "data": data},
 		})
 		r.writeUpstream(frame)
+	}
+	if len(id) > 0 {
+		errorFrame(id)
+		return
+	}
+	// 握手完成前终局（spawn 阶段失败，还没有 prompt、没有 sid）：把冷启动
+	// 窗口里未被应答的 initialize/session/new 等请求逐条回显式错误。
+	// 不回的话进程退出只剩 EOF，codeg 的 /acp_connect 记成无原因的
+	// cancelled 空壳（2026-12-15 lane spawn 事故）。已本地应答或已被
+	// adapter 应答的 id 由 drainPendingForFatal 排除，不会双应答。
+	if r.cold != nil {
+		for _, pid := range r.cold.drainPendingForFatal() {
+			errorFrame(json.RawMessage(pid))
+		}
 	}
 }

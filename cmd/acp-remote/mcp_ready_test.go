@@ -394,13 +394,17 @@ func TestWaitMCPReadyNoSessionEnv(t *testing.T) {
 	}
 }
 
-// wrapper 有意排除的钉死用例：mcpReadyGate 必须跳过 codeg-mcp 且打
-// MCP-READY-SKIP 日志，绝不探活它；原生 server 照常进探活名单
-// （本用例无活动执行端，故在 no-client 一步放行，只验跳过与日志）。
+// wrapper 不再静默跳过：门开启且没拿到有效 wrapper 路径时记
+// MCP-WRAPPER-SKIP（no-effective-wrapper），无活动执行端时仍记
+// MCP-READY-SKIP；绝不会把 wrapper 当作原生 server 用一次性 stdin 探活。
 func TestMCPReadyGateSkipsWrapperLogsSkip(t *testing.T) {
 	line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":[{"name":"codeg-mcp","command":"codeg-mcp"},{"name":"linuxdo","command":"/work/.local/bin/linuxdo-mcp"}]}}`)
 	logf, logs := collectLogf()
-	r := &acpRunner{cfg: &acpConfig{remoteCwd: "/work"}, logf: logf}
+	r := &acpRunner{
+		cfg:  &acpConfig{remoteCwd: "/work", trace: "trace-skip"},
+		f:    &acpFlags{mcpTunnel: true},
+		logf: logf,
+	}
 	t.Setenv(mcpReadyGateEnv, "")
 	if err := r.mcpReadyGate(line); err != nil {
 		t.Fatalf("无活动执行端应放行：%v", err)
@@ -409,10 +413,136 @@ func TestMCPReadyGateSkipsWrapperLogsSkip(t *testing.T) {
 	if !strings.Contains(joined, `MCP-READY-SKIP server="codeg-mcp" reason=bridge-wrapper`) {
 		t.Fatalf("应记 wrapper 跳过日志：%v", *logs)
 	}
+	if !strings.Contains(joined, `MCP-WRAPPER-SKIP server="codeg-mcp" reason=no-effective-wrapper`) {
+		t.Fatalf("应记 wrapper 无有效路径日志：%v", *logs)
+	}
 	if strings.Contains(joined, `MCP-READY-OK server="codeg-mcp"`) || strings.Contains(joined, `MCP-READY-FAIL server="codeg-mcp"`) {
-		t.Fatalf("wrapper 不应被探活：%v", *logs)
+		t.Fatalf("wrapper 不应走原生探活：%v", *logs)
 	}
 	if !strings.Contains(joined, "MCP-READY-SKIP servers=1 reason=no active client") {
 		t.Fatalf("原生 server 无执行端时应记跳过（只剩 1 个待探）：%v", *logs)
+	}
+}
+
+// 验收：请求了隧道 wrapper、但 ensureMCPTunnel 没给出有效路径时，门必须
+// fail-closed（返回错误 + MCP-WRAPPER-FAIL），不能静默退回原生工具。
+func TestMCPReadyGateFailsClosedWhenWrapperNotEffective(t *testing.T) {
+	line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":[{"name":"codeg-mcp","command":"codeg-mcp"}]}}`)
+	logf, logs := collectLogf()
+	c := client.New(client.Backend{Name: "fake", URL: "http://127.0.0.1:1"})
+	r := &acpRunner{
+		cfg:  &acpConfig{remoteCwd: "/work", trace: "trace-fail"},
+		f:    &acpFlags{mcpTunnel: true},
+		logf: logf,
+	}
+	r.activeClient.Store(c)
+	t.Setenv(mcpReadyGateEnv, "")
+	err := r.mcpReadyGate(line)
+	if err == nil || !strings.Contains(err.Error(), "not effective") {
+		t.Fatalf("wrapper 未生效应 fail-closed：%v", err)
+	}
+	joined := strings.Join(*logs, "\n")
+	if !strings.Contains(joined, "MCP-WRAPPER-FAIL") || !strings.Contains(joined, "trace-fail") {
+		t.Fatalf("应记显式失败日志：%v", *logs)
+	}
+}
+
+// -mcp-tunnel=false 是显式选择不通隧道：记录 MCP-WRAPPER-SKIP 后放行，
+// 不伪装成隧道可用，也不触发 fail-closed。
+func TestMCPReadyGateWrapperDisabledIsExplicit(t *testing.T) {
+	line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":[{"name":"codeg-mcp","command":"codeg-mcp"}]}}`)
+	logf, logs := collectLogf()
+	r := &acpRunner{
+		cfg:  &acpConfig{remoteCwd: "/work", trace: "trace-off"},
+		f:    &acpFlags{mcpTunnel: false},
+		logf: logf,
+	}
+	t.Setenv(mcpReadyGateEnv, "")
+	if err := r.mcpReadyGate(line); err != nil {
+		t.Fatalf("显式关闭隧道应放行：%v", err)
+	}
+	joined := strings.Join(*logs, "\n")
+	if !strings.Contains(joined, `MCP-WRAPPER-SKIP server="codeg-mcp" reason=tunnel-disabled`) {
+		t.Fatalf("应记显式跳过日志：%v", *logs)
+	}
+}
+
+// wrapper 探活必须保持 stdin 打开（管道喂 initialize 后 sleep 压住写端），
+// 不能把 initialize 塞进一次性 ExecReq.Stdin（EOF 0.2s 即关 WS）。
+func TestProbeMCPWrapperInitializeKeepsStdinOpen(t *testing.T) {
+	fe := &fakeMCPExec{out: fakeInitOK, waitOnCancel: true}
+	srv := mcpServerConfig{
+		Name:    "codeg-mcp",
+		Command: "/work/.bridge/bin/codeg-mcp",
+		Args:    []string{"--url", "wss://example.invalid/v1/mcp"},
+		Env:     map[string]string{"A": "b"},
+		Cwd:     "/work/proj",
+	}
+	if err := probeMCPWrapperInitialize(context.Background(), fe.run, srv, "/work", time.Second); err != nil {
+		t.Fatalf("wrapper 握手应成功：%v", err)
+	}
+	req := fe.requests[0]
+	if len(req.Argv) != 3 || req.Argv[0] != "/bin/sh" || req.Argv[1] != "-c" {
+		t.Fatalf("wrapper 探活应走 /bin/sh -c：%v", req.Argv)
+	}
+	if req.Stdin != "" {
+		t.Fatalf("不能走一次性 stdin（会立刻 EOF）：%q", req.Stdin)
+	}
+	if req.Cwd != "/work/proj" || req.Env["A"] != "b" {
+		t.Fatalf("cwd/env 未透传：%+v", req)
+	}
+	script := req.Argv[2]
+	for _, want := range []string{"base64 -d", "sleep ", shQuote(srv.Command), shQuote(srv.Args[1]), shQuote(base64.StdEncoding.EncodeToString([]byte(mcpInitializeRequest)))} {
+		if !strings.Contains(script, want) {
+			t.Errorf("脚本缺 %q：%s", want, script)
+		}
+	}
+	if !fe.canceled {
+		t.Fatal("握手成功后应取消 exec（不留进程）")
+	}
+}
+
+// wrapper 重试走 2s/4s 节拍，并打 MCP-WRAPPER-RETRY/OK 日志。
+func TestWaitMCPWrapperReadyRetriesAndLogs(t *testing.T) {
+	fe := &fakeMCPExec{failCount: 2, failCode: 1, out: fakeInitOK, waitOnCancel: true}
+	var sleeps []time.Duration
+	cfg := testProbeCfg(fe.run)
+	cfg.sleep = func(d time.Duration) { sleeps = append(sleeps, d) }
+	logf, logs := collectLogf()
+	cfg.logf = logf
+	servers := []mcpServerConfig{{Name: "codeg-mcp", Command: "/work/.bridge/bin/codeg-mcp"}}
+	if err := waitMCPWrapperReady(context.Background(), servers, cfg); err != nil {
+		t.Fatalf("第三次应就绪：%v", err)
+	}
+	if fe.calls != 3 {
+		t.Fatalf("应探活 3 次，实际 %d", fe.calls)
+	}
+	if len(sleeps) != 2 || sleeps[0] != 2*time.Second || sleeps[1] != 4*time.Second {
+		t.Fatalf("重试节拍应为 2s、4s：%v", sleeps)
+	}
+	joined := strings.Join(*logs, "\n")
+	if !strings.Contains(joined, `MCP-WRAPPER-OK server="codeg-mcp"`) {
+		t.Fatalf("应记 wrapper 就绪日志：%v", *logs)
+	}
+	if !strings.Contains(joined, "MCP-WRAPPER-RETRY attempt=2") {
+		t.Fatalf("应记重试日志：%v", *logs)
+	}
+}
+
+// wrapper 失败必须显式（含 server 名、步骤、退出码），不能静默。
+func TestWaitMCPWrapperReadyErrorIsExplicit(t *testing.T) {
+	fe := &fakeMCPExec{failCount: 100, failCode: 127}
+	cfg := testProbeCfg(fe.run)
+	cfg.delays = []time.Duration{}
+	servers := []mcpServerConfig{{Name: "codeg-mcp", Command: "/work/.bridge/bin/codeg-mcp"}}
+	err := waitMCPWrapperReady(context.Background(), servers, cfg)
+	if err == nil {
+		t.Fatal("应报错")
+	}
+	msg := err.Error()
+	for _, want := range []string{"codeg-mcp", "step=initialize", "code=127"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("错误缺 %q：%v", want, err)
+		}
 	}
 }

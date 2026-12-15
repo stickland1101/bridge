@@ -418,6 +418,34 @@ func (c *coldStart) stop() {
 	c.stopOnce.Do(func() { close(c.done) })
 }
 
+// drainPendingForFatal 取走尚未应答的请求 id（插入序），并逐条标记已收场。
+//
+// 给「握手完成前就终局」的失败路径用（fatal.go surfaceFatal）：codeg 只
+// 发了 initialize/session/new、还没到 prompt 时，pendingPrompt 与 sid
+// 都不存在，旧逻辑什么都回不了、进程 EOF 后 codeg 只剩一条静默
+// cancelled。把这些 id 显式回错误，codeg 的连接失败才带得上原因。
+// 与 teardown 共用 closedIDs 标记：同一 id 绝不二次应答（本函数与
+// teardown 谁先拿到锁谁负责回，另一方看到 closedIDs 后跳过）。
+func (c *coldStart) drainPendingForFatal() []string {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, 0, len(c.order))
+	for _, key := range c.order {
+		// pending 里已无此 id = adapter 已应答过，绝不能再回一条错误。
+		if _, ok := c.pending[key]; !ok || c.localInitIDs[key] || c.closedIDs[key] {
+			continue
+		}
+		c.closedIDs[key] = true
+		out = append(out, key)
+	}
+	c.order = nil
+	c.pending = map[string]string{}
+	return out
+}
+
 // timedOut 表示阶段 B 已触发（runTargets 据此做终局记账）。
 func (c *coldStart) timedOut() bool {
 	if c == nil {
