@@ -2341,6 +2341,7 @@ body.modal-open .content{overflow:hidden}
     var jobPct=maxJobs?act/maxJobs*100:0;
     var sessPct=maxSess?sess/maxSess*100:0;
     var dataWarn=(ov&&ov.incomplete)?' · 数据不完整':'';
+    var dataMissing=!!(ov&&ov.data_source_missing);
     var memSum=0,memWorst=0,memWorstName='',loadSum=0,cores=0;
     live.forEach(function(b){
       var s=b.sys||{};
@@ -2365,14 +2366,19 @@ body.modal-open .content{overflow:hidden}
     // provider 名单）；这里只建 key→label 查找表用于“数据不完整”提示。
     var poolLabels={};
     ((ov&&ov.pools)||[]).forEach(function(p){poolLabels[p.pool]=p.label||p.pool});
-    var incNames=[];
+    var incNames=[], missNames=[];
     if(ov&&ov.incomplete){
       incNames=(ov.incomplete_pools||[]).map(function(k){return poolLabels[k]||k});
+    }
+    if(ov&&ov.data_source_missing){
+      missNames=(ov.data_source_missing_pools||[]).map(function(k){return poolLabels[k]||k});
     }
     var caption='采集于 '+fmtTime(st&&st.ts)+' · 5s 自动刷新';
     if(!total) caption=(ov&&ov.hidden?('没有可见后端（隐藏 '+ov.hidden+'）'):'还没有配置后端')+' · 5s 自动刷新';
     else if(!okN) caption='暂无在线执行端 · 5s 自动刷新';
-    if(ov&&ov.incomplete){
+    if(ov&&ov.data_source_missing){
+      caption+=' · <span class="bad">数据源缺失'+(missNames.length?('（'+esc(missNames.join('、'))+'）'):'')+'</span>';
+    } else if(ov&&ov.incomplete){
       caption+=' · <span class="bad">数据不完整'+(incNames.length?('（'+esc(incNames.join('、'))+'）'):'')+'</span>';
     }
     sub.innerHTML=caption;
@@ -2383,11 +2389,15 @@ body.modal-open .content{overflow:hidden}
       if(pools.length){
         var ph=pools.map(function(p){
           var label=p.label||p.pool;
-          var warn=p.incomplete?' <span class="bad" title="'+esc(p.incomplete_note||'探活失败')+'">数据不完整</span>':'';
+          var missing=!!p.data_source_missing;
+          var warn=missing?(' <span class="bad" title="'+esc(p.incomplete_note||'数据源缺失')+'">数据源缺失</span>'):
+            (p.incomplete?' <span class="bad" title="'+esc(p.incomplete_note||'探活失败')+'">数据不完整</span>':'');
+          var sessCell=missing?('<span class="bad" title="'+esc(p.incomplete_note||'数据源缺失')+'">数据源缺失</span>'):
+            esc((Number(p.sessions)||0)+' / '+(Number(p.max_sessions)?String(p.max_sessions):'—'));
           return '<span class="pool-chip'+(p.incomplete?' is-incomplete':'')+'">'+
             '<strong>'+esc(label)+'</strong>'+
             '<span>槽 '+esc((Number(p.active)||0)+' / '+(Number(p.max_jobs)||0))+'</span>'+
-            '<span>会话 '+esc((Number(p.sessions)||0)+' / '+(Number(p.max_sessions)?String(p.max_sessions):'—'))+'</span>'+
+            '<span>会话 '+sessCell+'</span>'+
             '<span>在线 '+esc((Number(p.online)||0)+' / '+(Number(p.total)||0))+'</span>'+
             warn+'</span>';
         }).join('');
@@ -2400,10 +2410,11 @@ body.modal-open .content{overflow:hidden}
     var jobSub=maxJobs?('占用 '+Math.round(jobPct)+'%'+(queuedN?' · 排队 '+queuedN:'')):
       (queuedN?('排队 '+queuedN+(runningQ?' · 运行 '+runningQ:'')):'未设置上限');
     var sessSub=maxSess?('占用 '+Math.round(sessPct)+'%'):(maxSessUnknown?'上限未知（未按 0 计）':'未设置上限');
-    sessSub+=' · 活跃会话槽，与任务分开'+dataWarn;
+    sessSub+=' · 活跃会话槽，与任务分开'+dataWarn+(dataMissing?' · 数据源缺失':'');
     jobSub+=dataWarn;
     setFact('Jobs',maxJobs?(act+' / '+maxJobs):'—',jobSub,(maxJobs||queuedN)?tone(queuedN?Math.min(100,jobPct+queuedN*20):jobPct):'');
-    setFact('Sess',maxSess?(sess+' / '+maxSess):(maxSessUnknown?(sess+' / —'):'—'),sessSub,maxSess?tone(sessPct):'');
+    var sessFactVal=(dataMissing&&!sess&&!maxSess)?'数据源缺失':(maxSess?(sess+' / '+maxSess):(maxSessUnknown?(sess+' / —'):'—'));
+    setFact('Sess',sessFactVal,sessSub,maxSess?tone(sessPct):(dataMissing?'is-bad':''));
     setFact('Mem',live.length?(Math.round(memAvg)+'%'):'—',
       live.length?(memWorstName?'峰值 '+memWorstName+' '+Math.round(memWorst)+'%':'峰值 —'):'等待画像',
       live.length?tone(memWorst):'');
@@ -3185,7 +3196,7 @@ body.modal-open .content{overflow:hidden}
 
   /* ---------- 会话生命周期 ---------- */
   var sessFilter='all', failFilter='all';
-  var stateLabel={success:'成功',failed:'失败',fallback:'回落本地',running:'运行中',lost:'失联'};
+  var stateLabel={success:'成功',failed:'失败',fallback:'回落本地',running:'运行中',stale:'连接已断开',lost:'失联'};
   var kindTone={START:'info',ROUTE:'info',CONNECT:'info',RESUME:'ok',RETRY:'warn',DISCONNECT:'err',FALLBACK:'err',HEARTBEAT:'info',PLACE:'ok',END:'ok'};
   var sessCache=[], failCache=[];
 

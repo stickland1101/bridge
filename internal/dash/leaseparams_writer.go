@@ -51,7 +51,7 @@ func (c *Collector) runningSessionsByBackend(now time.Time) (map[string]int64, b
 		return nil, false
 	}
 	events := sessionlog.ReadTail(path, 2000)
-	sessions := sessionlog.BuildSessionsAt(events, now, nil)
+	sessions := sessionlog.LiveSessionsAt(events, now, nil)
 	counts := map[string]int64{}
 	for _, s := range sessions {
 		if s.State != "running" || s.Backend == "" {

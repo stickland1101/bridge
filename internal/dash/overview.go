@@ -13,17 +13,17 @@ import (
 //     不能只看到 backends.json 里的设备卡；
 //   - 任一池有探活失败的卡片时显式标 Incomplete，不能把未知容量静默当 0。
 //
-// 会话权威口径：session registry 的占用槽数，即执行端 /v1/health 的
-// sessions（上限 max_sessions 为执行端按 BRIDGE_SESSION_MEM_MB 现算的
-// 有效上限）。exec 任务槽 health.active 是另一条口径（只数 exec 子进程，
-// 不计 ACP pi-remote 会话槽），二者分开累计、绝不混算。卡片 sessions 为 0
-// 但带有 registry 派生的 free_sessions（free = max - 已占槽）时，按
-// max-free 兜底反推占用（见 registryCardSessions）。
-// local 卡片的 sessions 来自本地活租约，max_sessions 来自调度策略
-// max_local_cli，这是本地合成健康检查的唯一等价口径。
+// 会话权威口径：优先从 session registry/连接态（sessions.jsonl 按 SID/trace
+// 归并）取 live 会话，被 DISCONNECT/RETRY/MIGRATE 淘汰且无后续重连的旧 SID
+// 不计入；事件源不可读时才回退卡片上报的 registry 占用槽数（执行端
+// /v1/health sessions，上限 max_sessions，卡片 sessions 为 0 但带有
+// free_sessions 时按 max-free 兜底，见 registryCardSessions）。exec 任务槽
+// health.active 是另一条口径（只数 exec 子进程，不计 ACP pi-remote 会话槽），
+// 二者分开累计、绝不混算。local 卡片/本地无 backend 的 live 会话归入 local；
+// max_sessions 来自调度策略 max_local_cli 或租约/providers 上报。
 // /v1/health.resumable_sessions 含冻结/排队但仍保留的会话，不占当前槽位，
 // 不用作概览的“会话占用”分母/分子。
-const overviewSessionScope = "session registry 占用（health sessions，动态上限取 max_sessions，缺失时 max-free_sessions 兜底）；exec active/max_jobs 单列，不与会话混算"
+const overviewSessionScope = "live session registry（sessions.jsonl 按 SID/连接态归并，排除 DISCONNECT/RETRY/MIGRATE 淘汰的旧 SID；不可读时回退 health sessions/max-free_sessions）；exec active/max_jobs 单列，不与会话混算"
 
 const (
 	OverviewPoolColab  = "colab"
@@ -59,6 +59,7 @@ type OverviewPool struct {
 	Sessions           int64  `json:"sessions"`
 	MaxSessions        int    `json:"max_sessions"`
 	MaxSessionsUnknown bool   `json:"max_sessions_unknown,omitempty"`
+	DataSourceMissing  bool   `json:"data_source_missing,omitempty"`
 	Incomplete         bool   `json:"incomplete"`
 	IncompleteNote     string `json:"incomplete_note,omitempty"`
 	Failed             int    `json:"failed,omitempty"`
@@ -68,20 +69,22 @@ type OverviewPool struct {
 // OverviewSummary 是概览所有瓦片与按池拆分的数据源；Total/各计数恒等于
 // Pools 对应字段之和（别名去重和隐藏排除都发生在分配池之前）。
 type OverviewSummary struct {
-	Online             int            `json:"online"`
-	Offline            int            `json:"offline"`
-	Hidden             int            `json:"hidden"`
-	Total              int            `json:"total"`
-	Deduplicated       int            `json:"deduplicated,omitempty"`
-	Active             int64          `json:"active"`
-	MaxJobs            int            `json:"max_jobs"`
-	Sessions           int64          `json:"sessions"`
-	MaxSessions        int            `json:"max_sessions"`
-	MaxSessionsUnknown bool           `json:"max_sessions_unknown,omitempty"`
-	Pools              []OverviewPool `json:"pools"`
-	Incomplete         bool           `json:"incomplete"`
-	IncompletePools    []string       `json:"incomplete_pools,omitempty"`
-	SessionScope       string         `json:"session_scope"`
+	Online                 int            `json:"online"`
+	Offline                int            `json:"offline"`
+	Hidden                 int            `json:"hidden"`
+	Total                  int            `json:"total"`
+	Deduplicated           int            `json:"deduplicated,omitempty"`
+	Active                 int64          `json:"active"`
+	MaxJobs                int            `json:"max_jobs"`
+	Sessions               int64          `json:"sessions"`
+	MaxSessions            int            `json:"max_sessions"`
+	MaxSessionsUnknown     bool           `json:"max_sessions_unknown,omitempty"`
+	DataSourceMissing      bool           `json:"data_source_missing,omitempty"`
+	Pools                  []OverviewPool `json:"pools"`
+	Incomplete             bool           `json:"incomplete"`
+	IncompletePools        []string       `json:"incomplete_pools,omitempty"`
+	DataSourceMissingPools []string       `json:"data_source_missing_pools,omitempty"`
+	SessionScope           string         `json:"session_scope"`
 }
 
 // aggregateOverview 从 Snapshot 的最终卡片列表计算概览。
@@ -97,6 +100,19 @@ type OverviewSummary struct {
 // 容量与会话，但会让所属池 Incomplete=true，并在总览上标出，避免把
 // “没探到”显示成一个可信的 0。
 func aggregateOverview(backends []Backend) *OverviewSummary {
+	return aggregateOverviewWith(backends, overviewSources{})
+}
+
+// overviewSources 是概览聚合的实时数据源补充：live session registry 与
+// provider-status 事实源。aggregateOverview 保持纯卡片聚合（单测兼容），
+// Snapshot 传入这两项以得到 live 会话数与“数据源缺失”显式标记。
+type overviewSources struct {
+	Registry                 *SessionRegistry
+	Providers                []ProviderStatus
+	CheckColabProviderSource bool
+}
+
+func aggregateOverviewWith(backends []Backend, src overviewSources) *OverviewSummary {
 	ov := &OverviewSummary{
 		Pools:        make([]OverviewPool, 0, len(overviewPoolOrder)),
 		SessionScope: overviewSessionScope,
@@ -200,6 +216,25 @@ func aggregateOverview(backends []Backend) *OverviewSummary {
 		}
 	}
 
+	// live session registry 优先：事件文件可读时，每池会话数按 SID/trace
+	// 归并后的 running 会话计，stale（DISCONNECT/RETRY/MIGRATE 淘汰）不计。
+	if src.Registry != nil && src.Registry.Known {
+		for i := range ov.Pools {
+			p := &ov.Pools[i]
+			p.Sessions = src.Registry.LiveByPool[p.Pool]
+		}
+	}
+
+	// provider-status 的 colab.json 是本面板 Colab 会话/容量的数据源。
+	// 文件缺失时不能静默显示 0，必须在池上显式标“数据源缺失”。
+	if src.CheckColabProviderSource && !hasColabProviderStatus(src.Providers) {
+		p := &ov.Pools[poolIdx[OverviewPoolColab]]
+		if p.Sessions == 0 {
+			p.DataSourceMissing = true
+			p.Incomplete = true
+		}
+	}
+
 	// 总计从拆分回加，结构上保证 Total = sum(Pools)。
 	for i := range ov.Pools {
 		p := &ov.Pools[i]
@@ -214,15 +249,22 @@ func aggregateOverview(backends []Backend) *OverviewSummary {
 			ov.MaxSessionsUnknown = true
 			p.Incomplete = true
 		}
+		if p.DataSourceMissing {
+			ov.DataSourceMissing = true
+			ov.DataSourceMissingPools = append(ov.DataSourceMissingPools, p.Pool)
+		}
 		if p.Incomplete {
 			ov.Incomplete = true
 			ov.IncompletePools = append(ov.IncompletePools, p.Pool)
-			notes := make([]string, 0, 2)
+			notes := make([]string, 0, 3)
 			if p.Failed > 0 {
 				notes = append(notes, "探活失败 "+strconv.Itoa(p.Failed)+" 张卡（数值未计入，数据不完整）")
 			}
 			if p.MaxSessionsUnknown {
 				notes = append(notes, "会话上限未知（provider sessions.max 为空，未按 0 计）")
+			}
+			if p.DataSourceMissing {
+				notes = append(notes, "数据源缺失（data source missing）：provider-status/colab.json 不存在，Colab 会话数未知，不按 0 显示")
 			}
 			if len(notes) > 0 {
 				p.IncompleteNote = strings.Join(notes, "；")
@@ -232,6 +274,30 @@ func aggregateOverview(backends []Backend) *OverviewSummary {
 		}
 	}
 	return ov
+}
+
+// hasColabProviderStatus 判断 discovery 到的 provider-status 事实源里是否
+// 真有 Colab 文件/条目（不能只看目录存在：目录在但 colab.json 缺失仍是缺源）。
+func hasColabProviderStatus(statuses []ProviderStatus) bool {
+	for i := range statuses {
+		st := &statuses[i]
+		if isKindOrProvider(st.Provider, "colab") {
+			return true
+		}
+		base := strings.ToLower(strings.TrimSpace(st.Path))
+		if idx := strings.LastIndexAny(base, "/\\"); idx >= 0 {
+			base = base[idx+1:]
+		}
+		if base == "colab.json" {
+			return true
+		}
+		for j := range st.Backends {
+			if overviewPoolOf(&Backend{Name: st.Backends[j].Name, Provider: st.Provider}) == OverviewPoolColab {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // overviewCardScore 给去重代表卡打分：分高者留作计数口径。在线与否是

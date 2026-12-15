@@ -325,7 +325,7 @@ type Session struct {
 	Code       int     `json:"code"`
 	Retries    int     `json:"retries"`
 	FellBack   bool    `json:"fell_back"`
-	State      string  `json:"state"` // running | success | failed | fallback | lost
+	State      string  `json:"state"` // running | stale | success | failed | fallback | lost
 	SID        string  `json:"sid,omitempty"`
 	Fail       bool    `json:"fail"`
 	Reason     string  `json:"reason"`
@@ -379,6 +379,11 @@ func BuildSessionsAt(events []Event, now time.Time, alive func(id string) (bool,
 		}
 		s.Events = append(s.Events, e)
 		switch e.Kind {
+		case KindStart:
+			// 同一 ID 在 stale 后重新 START（重连/重启）时恢复 running。
+			if s.End == 0 && s.State == "stale" {
+				s.State = "running"
+			}
 		case KindHeartbeat:
 			// 心跳本身不改变状态，只刷新 LastActive（上面已做）。
 		case KindPlace:
@@ -388,6 +393,17 @@ func BuildSessionsAt(events []Event, now time.Time, alive func(id string) (bool,
 			}
 		case KindRetry:
 			s.Retries++
+			if s.End == 0 && s.State == "running" {
+				s.State = "stale"
+			}
+		case KindConnect, KindResume:
+			if s.End == 0 && s.State == "stale" {
+				s.State = "running"
+			}
+		case KindMigrate:
+			if s.End == 0 && s.State == "running" {
+				s.State = "stale"
+			}
 		case KindFallback:
 			s.FellBack = true
 			s.State = "fallback"
@@ -396,6 +412,9 @@ func BuildSessionsAt(events []Event, now time.Time, alive func(id string) (bool,
 		case KindDisconnect:
 			if s.State != "fallback" {
 				s.Reason = e.Reason
+			}
+			if s.End == 0 && s.State == "running" {
+				s.State = "stale"
 			}
 		case KindEnd:
 			s.End = e.TS

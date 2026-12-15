@@ -258,7 +258,7 @@ func stateSignature(s Snapshot) uint64 {
 	cp.TS, cp.Rev = 0, 0
 	cp.Me = Viewer{}
 	cp.Sessions, cp.Failures, cp.EventsErr = nil, nil, ""
-	cp.Overview = nil
+	cp.Overview, cp.SessionRegistry = nil, nil
 	cp.Queue = QueueState{}
 	cp.Providers = nil
 	cp.Backends = append([]Backend(nil), s.Backends...)

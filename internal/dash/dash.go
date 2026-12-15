@@ -261,6 +261,8 @@ type Snapshot struct {
 	// Overview 是概览瓦片的聚合口径：覆盖全部池、隐藏排除、同 URL 别名去重、
 	// 探活失败标不完整；按池拆分之和恒等于总计（overview.go）。
 	Overview *OverviewSummary `json:"overview,omitempty"`
+	// SessionRegistry 是 sessions.jsonl 连接态归并出的 live session 对账结果。
+	SessionRegistry *SessionRegistry `json:"session_registry,omitempty"`
 }
 
 // SchedState 是面板用的调度快照。
@@ -559,21 +561,22 @@ func (c *Collector) Snapshot() Snapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	out := Snapshot{
-		TS:           c.snap.TS,
-		Rev:          c.snap.Rev,
-		Version:      c.snap.Version,
-		HistoryErr:   c.snap.HistoryErr,
-		Queue:        c.snap.Queue,
-		EventsErr:    c.snap.EventsErr,
-		TasksErr:     c.snap.TasksErr,
-		TasksOn:      c.snap.TasksOn,
-		ExecQueue:    append([]taskqueue.Ticket{}, c.snap.ExecQueue...),
-		ExecQueueOn:  c.snap.ExecQueueOn,
-		ExecQueueErr: c.snap.ExecQueueErr,
-		Sessions:     append([]sessionlog.Session{}, c.snap.Sessions...),
-		Tasks:        append([]tasklog.Record{}, c.snap.Tasks...),
-		Failures:     append([]sessionlog.Event{}, c.snap.Failures...),
-		Backends:     make([]Backend, len(c.snap.Backends)),
+		TS:              c.snap.TS,
+		Rev:             c.snap.Rev,
+		Version:         c.snap.Version,
+		HistoryErr:      c.snap.HistoryErr,
+		Queue:           c.snap.Queue,
+		EventsErr:       c.snap.EventsErr,
+		TasksErr:        c.snap.TasksErr,
+		TasksOn:         c.snap.TasksOn,
+		ExecQueue:       append([]taskqueue.Ticket{}, c.snap.ExecQueue...),
+		ExecQueueOn:     c.snap.ExecQueueOn,
+		ExecQueueErr:    c.snap.ExecQueueErr,
+		Sessions:        append([]sessionlog.Session{}, c.snap.Sessions...),
+		SessionRegistry: cloneSessionRegistry(c.snap.SessionRegistry),
+		Tasks:           append([]tasklog.Record{}, c.snap.Tasks...),
+		Failures:        append([]sessionlog.Event{}, c.snap.Failures...),
+		Backends:        make([]Backend, len(c.snap.Backends)),
 	}
 	if c.snap.ThreePool != nil {
 		out.ThreePool = cloneThreePoolState(c.snap.ThreePool)
@@ -657,8 +660,13 @@ func (c *Collector) Snapshot() Snapshot {
 			}
 		}
 	}
-	// 概览在隐藏/删除叠加之后计算，与卡片列表口径同源。
-	out.Overview = aggregateOverview(out.Backends)
+	// 概览在隐藏/删除叠加之后计算，与卡片列表口径同源；live session
+	// registry 与 provider-status 事实源一起传入，缺 colab.json 显式标缺源。
+	out.Overview = aggregateOverviewWith(out.Backends, overviewSources{
+		Registry:                 c.snap.SessionRegistry,
+		Providers:                c.snap.Providers,
+		CheckColabProviderSource: true,
+	})
 	return out
 }
 
@@ -884,19 +892,26 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 	out.Registry = registry
 	out.ThreePool = c.cachedThreePool()
 
-	// 会话生命周期事件：从 shim 写的 JSONL 读尾部，聚合成会话与失败列表。
+	// 会话生命周期事件：从 shim 写的 JSONL 读尾部，聚合成会话与失败列表，
+	// 并从同一批事件归并 live session registry（供概览 live 会话数口径）。
 	out.Sessions = []sessionlog.Session{}
 	out.Failures = []sessionlog.Event{}
+	out.SessionRegistry = nil
 	if c.cfg.SessionEventsPath != "" {
 		n := c.cfg.SessionEventsN
 		if n <= 0 {
 			n = 500
 		}
-		events := sessionlog.ReadTail(c.cfg.SessionEventsPath, n)
-		out.Sessions = sessionlog.BuildSessions(events)
-		out.Failures = sessionlog.FailureEvents(events)
 		if _, err := os.Stat(c.cfg.SessionEventsPath); err != nil {
 			out.EventsErr = "事件文件不可读: " + err.Error()
+		} else {
+			events := sessionlog.ReadTail(c.cfg.SessionEventsPath, n)
+			now := time.Now()
+			out.Sessions = sessionlog.BuildSessionsAt(events, now, sessionlog.ShimAlive)
+			out.Failures = sessionlog.FailureEvents(events)
+			reg := buildSessionRegistry(events, now, sessionlog.ShimAlive)
+			reg.Source = c.cfg.SessionEventsPath
+			out.SessionRegistry = reg
 		}
 	}
 
