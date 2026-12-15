@@ -2,7 +2,8 @@
 
 分支：`investigate/bridge-deploy-ready-49b66bb-20261215`（从 `beta` `49b66bb` 切出，只推本分支，**不合入 beta/main**）
 lane：`bridge-deploy-ready-1046b`｜核查时间：2026-12-15T03:02–03:18Z（UTC）
-结论：**READY**（`beta` `49b66bb` 可提升到 `main`；提升后由 CNB 构建镜像，待 `sha-49b66bb` 三镜像可拉取后再由 supervisor 部署）
+结论：**READY**（核查时点 `beta` `49b66bb` 可提升到 `main`；提升后由 CNB 构建镜像，待 `sha-49b66bb` 三镜像可拉取后再由 supervisor 部署）
+时点说明：本 lane 开始时 `main=2f7a154`；03:19Z 复查发现 `main` 已被**外部**推进到 `49b66bb`（非本 lane 操作，本 lane 未合入任何分支）。详见 §8 附记。
 性质：只读核查。未合入、未部署、未重启容器、未读取/修改/删除任何凭据值；**不是 cutover 记录**。
 
 ## 0. Gate0（正面通过）
@@ -11,7 +12,7 @@ lane：`bridge-deploy-ready-1046b`｜核查时间：2026-12-15T03:02–03:18Z（
 | --- | --- | --- |
 | hostname 为租约主机（非 `hcss-ecs-47d5`） | `55a79afdfda1` | PASS |
 | `/work` 存在 | `/work`（含 staged creds `/work/gitcred-stage/.git-credentials`，0600） | PASS |
-| staged 凭据可读远端 | `git ls-remote https://github.com/stickland1101/bridge`：`main=2f7a15475d8279a64f2ae88a2cd78a570f1939cd`，`beta=49b66bb8e39fb04bb943d1bd0ac8d4e7837dc640` | PASS |
+| staged 凭据可读远端 | 核查开始时 `git ls-remote https://github.com/stickland1101/bridge`：`main=2f7a15475d8279a64f2ae88a2cd78a570f1939cd`，`beta=49b66bb8e39fb04bb943d1bd0ac8d4e7837dc640`（03:19Z main 已变为 49b66bb，见 §8） | PASS |
 | 隔离目录可建 | `/work/bridge-deploy-ready-1046b`（新建；内含 `src` clean 克隆） | PASS |
 | 临时文件只写 `/tmp/lane-bridge-deploy-ready-1046b/` | Go 工具链、GOCACHE/GOMODCACHE、日志均在此 | PASS |
 | df 余量 ≥ 20G | 102G 可用（overlay `/`） | PASS |
@@ -21,7 +22,7 @@ lane：`bridge-deploy-ready-1046b`｜核查时间：2026-12-15T03:02–03:18Z（
 符号链接作为短 `TMPDIR`；所有测试文件物理路径仍在 `/tmp/lane-bridge-deploy-ready-1046b/` 下，链接已删除。
 未触碰 staged 凭据文件内容，未删除 staged 凭据。
 
-## 1. ① beta 相对 main 的提交
+## 1. ① beta 相对 main（核查开始时的 main=`2f7a154`）的提交
 
 祖先关系：`origin/main`（`2f7a154`）是 `origin/beta`（`49b66bb`）的祖先；
 `git rev-list --left-right --count origin/main...origin/beta` = `0 6`（main 无独有提交，beta 领先 6 个提交）。
@@ -193,3 +194,18 @@ go test -count=1 ./internal/agents ./internal/config ./internal/credgate \
 
 **判定：READY（可提升）** —— 祖先关系、6 个提交、脚本/测试/编译证据一致；
 部署前置是提升后等待 CNB 生成并核实 `sha-49b66bb` 三镜像，随后按 §5 单租约 canary A–E 与 §6 回测执行。
+
+## 8. 附记：核查窗口内 main 被外部推进（03:19Z 复查）
+
+03:19:22Z 复查 `git ls-remote origin refs/heads/main refs/heads/beta refs/heads/investigate/bridge-deploy-ready-49b66bb-20261215`：
+
+```
+49b66bb8e39fb04bb943d1bd0ac8d4e7837dc640	refs/heads/beta
+49b66bb8e39fb04bb943d1bd0ac8d4e7837dc640	refs/heads/main
+88f8d2d18c137b09f6605251e7f7f8cfaadd19c3	refs/heads/investigate/bridge-deploy-ready-49b66bb-20261215
+```
+
+- `main` 已从核查开始时的 `2f7a154` 变为 `49b66bb`；本 lane 没有执行 merge/push main（只推了本报告分支），属于外部推进。
+- 因而**当前** `main..beta` 为 0 个提交（`main` 与 `beta` 同指 `49b66bb`）；§1 的 6 个提交是相对核查开始时 `main=2f7a154` 的差异清单。
+- 同时点 GHCR 复查：`sha-49b66bb` 在 `bridge-relay`/`bridge-executor`/`bridge-control` 仍全部 **HTTP 404**；三仓 `latest` 仍指向 `sha-2f7a154` 的 digest。
+- 因此当前状态：**main 已提升，但镜像尚未由 CNB 构建完成，暂不可按 `49b66bb` 部署**（不能拉旧 `latest` 冒充新版本）；需等 CNB main 流水线产出 `sha-49b66bb` 三镜像并核对 `latest` digest 后，再由 supervisor 按 §5/§6 执行部署与回测。
