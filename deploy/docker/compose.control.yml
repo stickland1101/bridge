@@ -261,7 +261,11 @@ services:
       - /etc/ld.so.cache:/etc/ld.so.cache:ro
       - /home/collin/.config/bridge:/home/collin/.config/bridge:ro
       - /home/collin/.local/bin/codeg-mcp-workspace:/home/collin/.local/bin/codeg-mcp-workspace:ro
-      - /home/collin/bridge/deploy/codeg-mcp-workspace.py:/home/collin/bridge/deploy/codeg-mcp-workspace.py:ro
+      # 不要单文件挂 deploy/codeg-mcp-workspace.py：下面的 /home/collin/bridge
+      # 目录挂载已经按路径暴露仓库脚本，单文件 bind 会固定挂载时的旧 inode，
+      # git checkout/install 换文件后容器仍跑旧聚合器（缺 5262 的 lane feature
+      # 剥离与 check_user_feedback 的 socket 修复），迁移后 lane_notify/工具表
+      # 随之失效。入口 launcher 用 runpy 从该目录读取脚本，因此目录挂载即可。
       # 控制面工作区（workspace_write 等已退役执行端推送、只写控制面本地；
       # 2026-12-06：未挂这些目录时 /home/collin/okx 不存在、bridge 只读
       # 骨架 EROFS，workspace_write 10/10 失败）。go 工具链只读挂入：

@@ -21,7 +21,7 @@ executor-link 承担，不再复活旧转发。relay 和 dash 已经在 Docker �
 | relay | `bridge executor relay -all` | 18881/19002/19003/19004/19005（18880/19001 随 agent.json 删除已停用，2026-11-28 C6） | 沿用 run-control-docker.sh 的命令 |
 | dash | `bridge dash` | 8765 | 必须 `pid: host`，否则 /proc 看不到宿主 |
 | dash-tasks | `bridge dash`（带 tasks） | 8767 | 凭据只传 `-auth-file`（0600 文件），口令不进 argv/ps |
-| mcp-relay | Python `codeg-mcp-relay` | 18990 | 必须 `pid: host` + 挂宿主 `/tmp` + 挂 `/usr/local/bin/codeg-mcp` |
+| mcp-relay | Python `codeg-mcp-relay` | 18990 | 必须 `pid: host` + 挂宿主 `/tmp` + 挂 `/usr/local/bin/codeg-mcp`；聚合器脚本经 `/home/collin/bridge` 目录挂载读取，禁止再单文件挂 |
 | mcp-bridge | `bridge mcp-bridge` | 18995 | 依赖 mcp-relay healthy |
 | transcript-sync | Python `claude-transcript-sync` | — | 挂 `~/.claude` + state + `.ssh`（目录只读，仅 known_hosts 单文件可写） |
 | ui-proxy | `bridge ui-proxy` | 18771 | 入口先等 codeg 3080 就绪 |
@@ -79,7 +79,11 @@ curl -fsS -H "Authorization: Bearer $(cat ~/.local/state/bridge/a2a/bearer-token
    `/tmp/codeg-delegation-<codeg-pid>.sock`，`--parent-pid` 必须是宿主 codeg 的
    真实 pid。容器隔离的 pid 命名空间 + 隔离的 /tmp 会让它直接失效，所以这个
    service 必须 `pid: host`，并把宿主 `/tmp`、`/usr/local/bin/codeg-mcp`、
-   `codeg-mcp-workspace.py` 以原路径挂进去。
+   启动器 `/home/collin/.local/bin/codeg-mcp-workspace` 以原路径挂进去。
+   聚合器脚本本身经 `/home/collin/bridge:/home/collin/bridge:rw` 目录挂载读取；
+   **不要再单文件挂 `deploy/codeg-mcp-workspace.py`**：单文件 bind 固定旧 inode
+   并遮住目录挂载，beta 的 `git checkout` 或 `install` 替换文件后容器仍跑旧
+   聚合器（缺 `_strip_lane_feature` / socket 修复），必须重建容器才换得掉。
 2. **dash 的 cgroup 水位在 compose 里会变差。** `run-control-docker.sh` 用的
    `--cgroupns=host` 在 compose 文件里没有对应字段，dash 的 codeg.service
    cgroup 卡片可能读到容器的视图而不是宿主的。如果这块卡片对你很重要，

@@ -186,11 +186,18 @@ cron 正文的最小改动（Muse 侧，本分支不改）：
 
 工具改的是 `deploy/codeg-mcp-workspace.py`；线上实际执行的是
 `CODEG_MCP_BIN=/home/collin/.local/bin/codeg-mcp-workspace`（见
-`deploy/docker/compose.control.yml`）。合入 beta 后需要**人工**：
+`deploy/docker/compose.control.yml`）。宿主入口应为指向仓库脚本的 `runpy`
+启动器；mcp-relay 容器经 `/home/collin/bridge` **目录挂载**读取最新脚本，
+**不要**再单文件挂 `deploy/codeg-mcp-workspace.py`（单文件 bind 固定旧 inode
+并遮住目录挂载，`git checkout` 换文件后容器仍跑旧聚合器，旧版缺
+`_strip_lane_feature`，acp-remote 加 `lane` 后工具表/lane_notify 会失效）。
+合入 beta 后需要**人工**：
 
 ```bash
-# 1) 同步脚本并触发聚合器重载（会杀旧进程，relay/client 自动重连）
-install -m 0755 deploy/codeg-mcp-workspace.py ~/.local/bin/codeg-mcp-workspace
+# 1) 若 compose 去掉单文件挂载的改动尚未上线，先重建 mcp-relay（如
+#    bash deploy/docker/run-control-compose.sh 或 docker compose ... up -d
+#    --force-recreate mcp-relay），再触发聚合器重载（会杀旧进程，relay/client
+#    自动重连）；不要用仓库脚本覆盖 ~/.local/bin/codeg-mcp-workspace 启动器
 touch ~/.local/state/bridge/workspace-mcp.reload
 
 # 2) 裸 MCP 握手确认工具出现在 tools/list
