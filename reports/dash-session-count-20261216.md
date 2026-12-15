@@ -2,7 +2,8 @@
 
 分支：`fix/dash-session-count-20261216`  
 基线：`beta` @ `0037a68`（工作期间远端 beta 已前进到 `5743d032`，见“新问题”）  
-代码提交：`4226765` `dash: count live sessions from registry/connection state`  
+代码提交：`4226765` `dash: count live sessions from registry/connection state`，随后追加
+fallback 终态收紧（见 `sessionlog: keep fallback terminal in live registry`）  
 标记：`DASH-SESSION-COUNT-0433-DONE`
 
 > 状态声明：本分支只在隔离 note 环境完成代码与单测并推送分支，**尚未部署到线上控制面**，
@@ -85,7 +86,8 @@ $ PATH=/usr/local/go/bin:$PATH go test ./internal/dash \
 PASS
 ```
 
-推送与远端校验（仅推送 `fix/dash-session-count-20261216`，未推送 main/beta）：
+首次推送与远端校验（仅推送 `fix/dash-session-count-20261216`，未推送 main/beta；下表是
+代码/报告首次推送时的历史输出，最终分支 head 以本 lane 完成时的 `ls-remote` 为准）：
 
 ```text
 $ HOME=/tmp GIT_TERMINAL_PROMPT=0 git push origin fix/dash-session-count-20261216
@@ -98,6 +100,8 @@ $ HOME=/tmp GIT_TERMINAL_PROMPT=0 git ls-remote origin \
 5743d0325a6fce5bff6d6edd5fddf7b0538687bb  refs/heads/beta
 4226765609f82ced1b1550fbc88b25c595b59620  refs/heads/fix/dash-session-count-20261216
 6e3c366013fb35ae85cf3a8b534da1e691c54e2f  refs/heads/main
+# 上述 fix head 为首次推送点；追加 fallback 终态收紧提交后，完成时再次
+# ls-remote 校验到最终 head，main/beta 仍未被本 lane 推送。
 ```
 
 ## 上线后回测标准（必须部署后在线验证；当前未部署，不宣称已修复）

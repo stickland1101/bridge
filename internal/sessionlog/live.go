@@ -130,10 +130,13 @@ func LiveSessionsAt(events []Event, now time.Time, alive func(id string) (bool, 
 				a.s.State = "running"
 			}
 		case KindRetry, KindDisconnect, KindMigrate:
-			a.live, a.stale, a.ended = false, true, false
-			a.s.State = "stale"
+			// END/FALLBACK 是终态，迟到的事件不能把已结束的会话改回 stale。
+			if !a.ended && a.s.State != "fallback" {
+				a.live, a.stale = false, true
+				a.s.State = "stale"
+			}
 		case KindFallback:
-			a.live, a.stale = false, false
+			a.live, a.stale, a.ended = false, false, true
 			a.s.State = "fallback"
 		case KindEnd:
 			a.live, a.stale, a.ended = false, false, true
