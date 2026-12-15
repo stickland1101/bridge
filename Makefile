@@ -20,6 +20,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	docker-build docker-relay docker-executor docker-lane docker-control \
 	docker-smoke docker-smoke-lane docker-smoke-control-cred \
 	lint vuln dist specs sec-check test-lane-notify test-lane-image test-control-image test-transcript-retention \
+	test-provider-status-retention test-disk-memory-governance \
 	windows-dist
 
 all: build
@@ -48,6 +49,14 @@ test-lane-notify:
 # 转录保留治理：活跃不碰/双判稳定/过期 gzip/dry-run 零写/配置回退（docs/transcript-retention.md）。
 test-transcript-retention:
 	python3 deploy/test_transcript_retention.py
+
+# provider-status 历史保留期：events 过期/上限、重复 backends 去重、原子写、并发跳过。
+test-provider-status-retention:
+	python3 deploy/test_provider_status_retention.py
+
+# 磁盘/内存触发线：12/8 GiB、512/256 MiB、内存压力不触发压缩、固定动作不含 --apply-delete。
+test-disk-memory-governance:
+	python3 deploy/test_disk_memory_governance.py
 
 # lane 镜像静态核查：build 阶段编 cred-lease/cred-git-helper、executor/lane 阶段装且默认关闭。
 # 不需要 Docker daemon（运行时验证见 docker-smoke-lane）。
