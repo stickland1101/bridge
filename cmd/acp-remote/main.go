@@ -1868,6 +1868,7 @@ type acpRunner struct {
 	dispatchID         string         // prompt 首行 [dispatch:id:token] 标记里的 id
 	dispatchToken      string         // 同标记里的 token（绑定派发脚本那次调用）
 	dispatchExternalID string         // session/new 的 sessionId（codeg external_id）
+	dispatchSessionCwd string         // session/new|load params.cwd：真实 codeg folder（进程 -cwd 只是占位，见 cred_dispatch.go noteSessionCwd）
 	dispatchChecked    bool           // 首个 prompt 的 claim 已做
 	dispatchRefused    bool           // 已拒绝（duplicate/收据复用），进程即将退出
 	promptForwarded    bool           // 至少一个 session/prompt 已到达（accepted 判定用）
@@ -2136,6 +2137,16 @@ func (r *acpRunner) setupIO(stdin io.Reader, stdout io.Writer) {
 		}
 	})
 	rwReader.OnRawLine = func(line []byte) {
+		// 捕获真实 folder cwd 供派发时 capability 选仓：必须在 deferred 分支
+		// 之前无条件捕获（延迟绑定时 sessionHook 被跳过，observeDeferred 只
+		// 应答握手）。进程 -cwd 在生产是 /tmp 占位，不能当 folder 用。
+		if bytes.Contains(line, []byte("session/")) {
+			if _, _, cwd, ok := parseSessionNew(line); ok {
+				r.noteSessionCwd(cwd)
+			} else if lp, ok := parseSessionLoad(line); ok && lp.Cwd != "" {
+				r.noteSessionCwd(lp.Cwd)
+			}
+		}
 		// ROOTFIX-L5R5-ITEM4：冷启动窗口内记录 codeg 的未应答请求（只读观测），
 		// 到预算点本地应答 initialize、超预算逐条回显式错误。
 		if r.cold != nil {

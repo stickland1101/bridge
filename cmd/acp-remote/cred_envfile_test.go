@@ -85,6 +85,12 @@ export BRIDGE_CRED_LEASE_END='on'
 	if len(r.credDispatch.cfg.Spec.Grants) != 1 || !r.credDispatch.cfg.Spec.Grants[0].AllowIntegration {
 		t.Fatalf("declaration grants not loaded: %+v", r.credDispatch.cfg.Spec.Grants)
 	}
+	// Capability-only now defaults the pre-dispatch repo probe on; this test
+	// covers env-file wiring, so stub the probe (probe behaviour itself is
+	// pinned in cred_capbind_live_test.go).
+	r.credDispatch.repoProbe = func(context.Context, string, string, string) (int, error) {
+		return 200, nil
+	}
 	if r.leaseEnd == nil {
 		t.Fatal("lease-end supervisor from env file was not wired")
 	}

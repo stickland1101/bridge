@@ -40,6 +40,16 @@ const (
 	envCredRepo              = "BRIDGE_CRED_REPO"
 	credDispatchMaxDeclBytes = 1 << 20
 
+	// envCredFolderRepoMap maps control-plane folder path prefixes to the
+	// exact repo a dispatch from that folder binds to. It covers folders that
+	// are not git worktrees on the control plane (no origin URL to select
+	// from). See parseFolderRepoMapFile.
+	envCredFolderRepoMap = credFolderRepoMapEnvName
+	// envCredRepoProbe enables the pre-dispatch broker repo probe (see
+	// cred_repo_probe.go). Explicit on/off wins; unset defaults to on in
+	// capability-only mode and off otherwise.
+	envCredRepoProbe = "BRIDGE_CRED_REPO_PROBE"
+
 	// Stage7: how the dispatch path obtains its capability. "" and "issue"
 	// keep the Stage4 behaviour (one fresh capability per dispatch). "lease"
 	// reuses the lease capability from a 0600 token file (share on the lease's
@@ -94,6 +104,13 @@ type credDispatchConfig struct {
 	// An explicit pin wins over the folder's origin; otherwise the declaration
 	// is only the fallback for non-git folders.
 	RepoPinned bool
+	// FolderRepos maps cleaned absolute folder path prefixes to canonical
+	// exact repositories (BRIDGE_CRED_FOLDER_REPO_MAP). It is consulted when
+	// the dispatched folder has no usable git origin.
+	FolderRepos map[string]string
+	// RepoProbe enables the pre-dispatch ls-remote-equivalent probe of the
+	// selected repository through the broker git relay.
+	RepoProbe bool
 	// CapabilityOnly makes a failed issuance fatal for the lane instead of
 	// continuing with the base environment (which may still point at the
 	// image's static PAT). It also strips static-PAT git env pointers.
@@ -263,6 +280,30 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 	} else if err := spec.Validate(); err != nil {
 		return credDispatchConfig{}, err
 	}
+	// Folder->repo map: repo selection only, valid in both dispatch modes.
+	// Parsed (and mode-checked) at startup so a broken map fails the runner
+	// boot instead of the first colab/newapi dispatch.
+	var folderRepos map[string]string
+	if folderMapPath := strings.TrimSpace(getenv(envCredFolderRepoMap)); folderMapPath != "" {
+		if !filepath.IsAbs(folderMapPath) {
+			return credDispatchConfig{}, fmt.Errorf("%s must be an absolute path", envCredFolderRepoMap)
+		}
+		var ferr error
+		folderRepos, ferr = parseFolderRepoMapFile(folderMapPath)
+		if ferr != nil {
+			return credDispatchConfig{}, fmt.Errorf("%s: %w", envCredFolderRepoMap, ferr)
+		}
+	}
+	// Repo probe: explicit on/off wins; unset defaults to capability-only,
+	// where a silently unusable capability is the failure mode being closed.
+	repoProbe := capabilityOnly
+	if rawProbe := strings.TrimSpace(getenv(envCredRepoProbe)); rawProbe != "" {
+		on, perr := parseOnOff(rawProbe)
+		if perr != nil {
+			return credDispatchConfig{}, fmt.Errorf("%s: %w", envCredRepoProbe, perr)
+		}
+		repoProbe = on
+	}
 	laneVersion := strings.TrimSpace(getenv(envCredLaneVersion))
 	if strings.ContainsAny(laneVersion, " \t\r\n") {
 		return credDispatchConfig{}, fmt.Errorf("%s must be a single version token", envCredLaneVersion)
@@ -275,8 +316,9 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 	return credDispatchConfig{
 		AdminSocket: socket, BrokerURL: brokerURL, Spec: spec,
 		Mode: mode, LeaseTokenFile: leaseTokenFile, LeaseTokenFiles: leaseTokenFiles,
-		RepoPinned: repoPinned, CapabilityOnly: capabilityOnly,
-		LaneVersion: laneVersion,
+		RepoPinned: repoPinned, FolderRepos: folderRepos, RepoProbe: repoProbe,
+		CapabilityOnly: capabilityOnly,
+		LaneVersion:    laneVersion,
 	}, nil
 }
 
@@ -436,6 +478,9 @@ type credDispatchIssuer struct {
 	cfg    credDispatchConfig
 	client *credbroker.AdminClient
 	logf   func(string, ...any)
+	// repoProbe overrides the broker repo probe (tests); nil uses
+	// httpRepoProbe.
+	repoProbe repoProbeFunc
 
 	mu     sync.Mutex
 	active *credbroker.DispatchHandle
@@ -464,6 +509,29 @@ func (r *acpRunner) currentDispatchExternalID() string {
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
 	return strings.TrimSpace(r.dispatchExternalID)
+}
+
+// noteSessionCwd records the folder cwd carried by session/new (or
+// session/load) params. Production codeg spawns acp-remote with a placeholder
+// -cwd (/tmp); the real folder only ever arrives in these params, so the
+// credential repo binding must read it from here, not from the process flag.
+func (r *acpRunner) noteSessionCwd(cwd string) {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return
+	}
+	r.dispatchMu.Lock()
+	r.dispatchSessionCwd = cwd
+	r.dispatchMu.Unlock()
+}
+
+func (r *acpRunner) currentSessionCwd() string {
+	if r == nil {
+		return ""
+	}
+	r.dispatchMu.Lock()
+	defer r.dispatchMu.Unlock()
+	return strings.TrimSpace(r.dispatchSessionCwd)
 }
 
 // issueDispatchCredential returns baseEnv with BRIDGE_CRED_* appended. A
@@ -529,23 +597,33 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 	spec.Session = r.currentDispatchExternalID()
 
 	// Bind the capability to the repository of the folder being dispatched.
-	// The declaration is only a fallback for non-git folders; BRIDGE_CRED_REPO
-	// is an explicit operator pin. A failed resolution is never papered over
-	// with the declaration's token: that would turn a folder bug into an
-	// opaque broker 403.
-	selectedRepo, repoSource, rerr := selectDispatchRepo(ctx, r.cfg.localCwd, spec.Repo, d.cfg.RepoPinned)
+	// The session/new cwd is the real codeg folder; the process -cwd is only a
+	// secondary candidate (production spawns pass "-cwd /tmp"). The declaration
+	// is only a fallback for non-git folders; BRIDGE_CRED_REPO is an explicit
+	// operator pin. A failed resolution is never papered over with the
+	// declaration's token: that would turn a folder bug into an opaque broker
+	// 403 inside the lane.
+	sessionCwd := r.currentSessionCwd()
+	multiRepo := len(d.cfg.LeaseTokenFiles) > 0 || len(d.cfg.FolderRepos) > 0
+	selectedRepo, repoSource, rerr := selectDispatchRepoFromCandidates(ctx, sessionCwd, r.cfg.localCwd, spec.Repo, d.cfg.RepoPinned, d.cfg.FolderRepos, multiRepo)
 	if rerr != nil {
-		d.logf("CRED-DISPATCH-REPO-ERR trace=%s folder=%s declared=%s err=%v",
-			r.cfg.trace, r.cfg.localCwd, spec.Repo, rerr)
+		d.logf("CRED-DISPATCH-REPO-ERR trace=%s session_cwd=%s folder=%s declared=%s err=%v",
+			r.cfg.trace, sessionCwd, r.cfg.localCwd, spec.Repo, rerr)
 		if capabilityOnly {
 			return nil, nil, fmt.Errorf("capability-only: repo binding failed: %w", rerr)
 		}
 		return baseEnv, nil, nil
 	}
 	if selectedRepo != "" {
-		if repoSource == dispatchRepoSourceFolder {
-			d.logf("CRED-DISPATCH-REPO trace=%s folder=%s declared=%s selected=%s",
-				r.cfg.trace, r.cfg.localCwd, spec.Repo, selectedRepo)
+		switch {
+		case isFolderRepoSource(repoSource):
+			d.logf("CRED-DISPATCH-REPO trace=%s session_cwd=%s folder=%s declared=%s selected=%s binding=%s",
+				r.cfg.trace, sessionCwd, r.cfg.localCwd, spec.Repo, selectedRepo, repoSource)
+		case repoSource == dispatchRepoSourceDeclaration && !d.cfg.RepoPinned && (sessionCwd != "" || r.cfg.localCwd != ""):
+			// Legacy single-repo fallback, loud: a folder was dispatched but
+			// yielded no repo of its own, so the declaration repo is used.
+			d.logf("CRED-DISPATCH-REPO-FALLBACK trace=%s session_cwd=%s folder=%s selected=%s",
+				r.cfg.trace, sessionCwd, r.cfg.localCwd, selectedRepo)
 		}
 		spec.Repo = selectedRepo
 	}
@@ -586,6 +664,22 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 			return nil, nil, fmt.Errorf("capability-only: capability issuance failed: %w", err)
 		}
 		return baseEnv, nil, nil
+	}
+	// Pre-dispatch repo probe: a minted capability that the broker git relay
+	// rejects for the selected repo (HTTP != 200) must refuse the dispatch
+	// here, naming the repo, instead of failing opaquely inside the lane.
+	if d.cfg.RepoProbe && spec.Repo != "" {
+		if perr := d.probeDispatchRepo(ctx, spec.Repo, h.Token); perr != nil {
+			d.logf("CRED-DISPATCH-REPO-PROBE-ERR trace=%s repo=%s err=%v",
+				r.cfg.trace, spec.Repo, perr)
+			r.discardDispatchHandle(h, "repo-probe-failed")
+			if capabilityOnly {
+				return nil, nil, fmt.Errorf("capability-only: %w", perr)
+			}
+			return baseEnv, nil, nil
+		}
+		d.logf("CRED-DISPATCH-REPO-PROBE-OK trace=%s repo=%s",
+			r.cfg.trace, spec.Repo)
 	}
 	out := append([]string(nil), baseEnv...)
 	out = append(out, credbroker.DispatchEnv(h.Token, d.cfg.BrokerURL, h.Lane, h.ID,
