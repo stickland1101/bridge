@@ -268,6 +268,10 @@ type leaseDeriveRequest struct {
 	TTLSec  int     `json:"ttl_s,omitempty"`
 	Repo    string  `json:"repo,omitempty"`
 	Grants  []Grant `json:"grants,omitempty"`
+	// Only /v1/lease/placement accepts destination coordinates.
+	Backend string `json:"backend,omitempty"`
+	Lease   string `json:"lease,omitempty"`
+	MaxTTLS int    `json:"max_ttl_s,omitempty"`
 }
 
 type leaseDeriveResponse struct {
@@ -284,6 +288,7 @@ type leaseDeriveResponse struct {
 	MaxRenews        int       `json:"max_renews"`
 	DerivedFrom      string    `json:"derived_from,omitempty"`
 	Shared           bool      `json:"shared"`
+	Grants           []Grant   `json:"grants,omitempty"`
 }
 
 // End revokes every capability of the lease (the session's lane narrows the

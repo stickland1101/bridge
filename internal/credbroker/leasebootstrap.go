@@ -513,6 +513,9 @@ type DeriveSpec struct {
 	// grant can only ride on an exact repository binding). A declaration that
 	// names another repository must never silently receive the parent's repo.
 	Repo string
+	// placement is set only by the admin placement endpoint. The parent
+	// supplies authorization, not a route to the destination.
+	placement *DispatchSpec
 }
 
 // Derive turns one lease capability into the capability for one lane of that
@@ -529,8 +532,9 @@ type DeriveSpec struct {
 //     parent's hard deadline, and DerivedFrom set. A derived token cannot be
 //     derived again, so the fan-out is one hop.
 //
-// Because the child carries the same Lease, LeaseIssuer.End revokes it together
-// with the parent: ending the lease still ends every lane capability.
+// LeaseIssuer.End revokes a child with its bound lease. On the admin-only
+// placement route, that is the selected runtime lease, not the parent token's
+// bootstrap lease; the latter is only the scope and hard-deadline ceiling.
 func (l *LeaseIssuer) Derive(parentToken string, spec DeriveSpec) (string, *Capability, bool, error) {
 	parent, err := l.Store.Lookup(parentToken)
 	if err != nil {
@@ -557,8 +561,30 @@ func (l *LeaseIssuer) Derive(parentToken string, spec DeriveSpec) (string, *Capa
 		session = parent.Session
 	}
 
+	backend, lease := parent.Backend, parent.Lease
 	repo := strings.TrimSpace(parent.Repo)
 	requestedRepo := strings.TrimSpace(spec.Repo)
+	if dest := spec.placement; dest != nil {
+		if err := validatePlacementBinding(*dest); err != nil {
+			return "", nil, false, &Denial{Code: CodeBadRequest, Hint: err.Error()}
+		}
+		if strings.TrimSpace(spec.Trace) == "" {
+			return "", nil, false, &Denial{Code: CodeBadRequest, Hint: "trace binding is required"}
+		}
+		if parent.KindOrDefault() != KindGit || !sameRepoBinding(parent.Repo, requestedRepo) {
+			return "", nil, false, &Denial{Code: CodeLeaseScopeDenied,
+				Hint: "placement requires an exact-repo Git parent for the requested repository"}
+		}
+		backend, lease = dest.Backend, dest.Lease
+		if len(spec.Grants) == 0 {
+			spec.Grants = placementLeaseGrants(parent.Grants)
+		}
+		validation := *dest
+		validation.Kind, validation.TTL, validation.Grants = parent.KindOrDefault(), spec.TTL, spec.Grants
+		if err := validation.validatePlacement(true); err != nil {
+			return "", nil, false, &Denial{Code: CodeLeaseScopeDenied, Hint: err.Error()}
+		}
+	}
 	repoNarrowed := false
 	if requestedRepo != "" {
 		if err := ValidateExactRepoBinding(requestedRepo); err != nil {
@@ -576,7 +602,7 @@ func (l *LeaseIssuer) Derive(parentToken string, spec DeriveSpec) (string, *Capa
 	// Same lane shares the lease token only when the request does not narrow
 	// either the repository binding or the grants. A narrower declaration on
 	// the lease lane still gets its own derived child.
-	if strings.EqualFold(lane, parent.Lane) && len(spec.Grants) == 0 && !repoNarrowed {
+	if spec.placement == nil && strings.EqualFold(lane, parent.Lane) && len(spec.Grants) == 0 && !repoNarrowed {
 		// Same lane: hand back the lease capability itself. No new record, so a
 		// lease with N dispatches on its own lane holds exactly one token.
 		grantType, targetRef := parent.auditGrants()
@@ -607,7 +633,16 @@ func (l *LeaseIssuer) Derive(parentToken string, spec DeriveSpec) (string, *Capa
 		return "", nil, false, &Denial{Code: CodeLeaseScopeDenied, Hint: hint}
 	}
 
-	hardLeft := parent.MaxExpiresAt.Sub(now)
+	hardDeadline := parent.MaxExpiresAt
+	if dest := spec.placement; dest != nil {
+		if err := l.checkKeyGrants(repo, grants); err != nil {
+			return "", nil, false, err
+		}
+		if dest.MaxTTL > 0 && now.Add(dest.MaxTTL).Before(hardDeadline) {
+			hardDeadline = now.Add(dest.MaxTTL)
+		}
+	}
+	hardLeft := hardDeadline.Sub(now)
 	if hardLeft < MinTokenTTL+time.Second {
 		return "", nil, false, &Denial{Code: CodeLeaseScopeDenied,
 			Hint: "lease hard deadline is too close to derive a lane capability"}
@@ -629,7 +664,7 @@ func (l *LeaseIssuer) Derive(parentToken string, spec DeriveSpec) (string, *Capa
 
 	in := IssueInput{
 		Trace: trace, Session: session, Lane: lane,
-		Backend: parent.Backend, Lease: parent.Lease, Repo: repo,
+		Backend: backend, Lease: lease, Repo: repo,
 		Kind: parent.KindOrDefault(), Grants: grants,
 		TTL: ttl, MaxTTL: hardLeft,
 		// A child inherits the lease's renewal bounds, so it cannot be renewed
@@ -637,7 +672,7 @@ func (l *LeaseIssuer) Derive(parentToken string, spec DeriveSpec) (string, *Capa
 		LeaseRenewInterval:   time.Duration(parent.RenewIntervalS) * time.Second,
 		LeaseMaxRenews:       parent.MaxRenews,
 		DerivedFrom:          parent.ID,
-		AbsoluteMaxExpiresAt: parent.MaxExpiresAt,
+		AbsoluteMaxExpiresAt: hardDeadline,
 		leaseBootstrap:       true,
 	}
 	token, cap, err := l.Store.Issue(in)

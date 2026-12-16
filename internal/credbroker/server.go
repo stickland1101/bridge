@@ -189,6 +189,9 @@ func (s *Server) AdminHandler() http.Handler {
 		_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
 	})
 	mux.HandleFunc("/v1/capability", s.handleIssue)
+	mux.HandleFunc("/v1/capability/placement", func(w http.ResponseWriter, r *http.Request) {
+		s.issueCapability(w, r, true)
+	})
 	mux.HandleFunc("/v1/capability/renew", s.handleRenew)
 	mux.HandleFunc("/v1/capability/revoke", s.handleRevoke)
 	mux.HandleFunc("/v1/capability/list", s.handleList)
@@ -203,6 +206,10 @@ func (s *Server) AdminHandler() http.Handler {
 		// Stage7: the dispatch/bootstrap path reuses a lease capability here
 		// (share for the lease's own lane, one-hop derive for another lane).
 		mux.HandleFunc("/v1/lease/derive", s.handleLeaseDerive)
+		// Only a trusted placer on the admin socket can select a new lease.
+		mux.HandleFunc("/v1/lease/placement", func(w http.ResponseWriter, r *http.Request) {
+			s.deriveLease(w, r, true)
+		})
 	}
 	return mux
 }
@@ -226,9 +233,16 @@ type issueResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	MaxExpiry time.Time `json:"max_expires_at"`
 	Repo      string    `json:"repo"`
+	Lane      string    `json:"lane,omitempty"`
+	Lease     string    `json:"lease,omitempty"`
+	Backend   string    `json:"backend,omitempty"`
 }
 
 func (s *Server) handleIssue(w http.ResponseWriter, r *http.Request) {
+	s.issueCapability(w, r, false)
+}
+
+func (s *Server) issueCapability(w http.ResponseWriter, r *http.Request, placement bool) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
@@ -239,9 +253,23 @@ func (s *Server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Grants) == 0 {
-		// Fall back to the conservative default for the declared entries.
 		http.Error(w, "grants[] required", http.StatusBadRequest)
 		return
+	}
+	if placement {
+		spec := DispatchSpec{
+			Kind: req.Kind, Trace: req.Trace, Session: req.Session, Lane: req.Lane,
+			Backend: req.Backend, Lease: req.Lease, Repo: req.Repo, Grants: req.Grants,
+			TTL: time.Duration(req.TTLSec) * time.Second, MaxTTL: time.Duration(req.MaxTTLS) * time.Second,
+		}
+		if err := spec.validatePlacement(false); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, err := spec.Normalize(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	if err := s.checkKeyGrant(req.Repo, req.Grants); err != nil {
 		_ = s.Audit.Write(Event{
@@ -300,10 +328,12 @@ func (s *Server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "audit unavailable", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, issueResponse{
-		Token: token, ID: cap.ID, ExpiresAt: cap.ExpiresAt,
-		MaxExpiry: cap.MaxExpiresAt, Repo: cap.Repo,
-	})
+	resp := issueResponse{Token: token, ID: cap.ID, ExpiresAt: cap.ExpiresAt,
+		MaxExpiry: cap.MaxExpiresAt, Repo: cap.Repo}
+	if placement {
+		resp.Lane, resp.Lease, resp.Backend = cap.Lane, cap.Lease, cap.Backend
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type renewRequest struct {

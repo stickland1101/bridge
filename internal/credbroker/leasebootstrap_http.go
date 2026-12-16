@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -96,6 +97,10 @@ func (s *Server) handleLeaseEnd(w http.ResponseWriter, r *http.Request) {
 // plane is enabled, and it answers with shared=true when the lane is the
 // lease's own.
 func (s *Server) handleLeaseDerive(w http.ResponseWriter, r *http.Request) {
+	s.deriveLease(w, r, false)
+}
+
+func (s *Server) deriveLease(w http.ResponseWriter, r *http.Request, placement bool) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
@@ -109,20 +114,30 @@ func (s *Server) handleLeaseDerive(w http.ResponseWriter, r *http.Request) {
 		writeDenial(w, http.StatusBadRequest, &Denial{Code: CodeBadRequest, Hint: "parent lease token required"})
 		return
 	}
-	token, cap, shared, err := s.Lease.Derive(req.Token, DeriveSpec{
-		Trace: req.Trace, Session: req.Session, Lane: req.Lane,
-		TTL: time.Duration(req.TTLSec) * time.Second, Repo: req.Repo, Grants: req.Grants,
-	})
+	spec := DeriveSpec{Trace: req.Trace, Session: req.Session, Lane: req.Lane,
+		TTL: time.Duration(req.TTLSec) * time.Second, Repo: req.Repo, Grants: req.Grants}
+	if placement {
+		spec.placement = &DispatchSpec{Backend: strings.TrimSpace(req.Backend), Lease: strings.TrimSpace(req.Lease),
+			Repo: spec.Repo, MaxTTL: time.Duration(req.MaxTTLS) * time.Second}
+	} else if req.Backend != "" || req.Lease != "" || req.MaxTTLS != 0 {
+		s.writeLeaseError(w, &Denial{Code: CodeBadRequest, Hint: "placement coordinates require /v1/lease/placement"})
+		return
+	}
+	token, cap, shared, err := s.Lease.Derive(req.Token, spec)
 	if err != nil {
 		s.writeLeaseError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, leaseDeriveResponse{
+	resp := leaseDeriveResponse{
 		Token: token, ID: cap.ID, ExpiresAt: cap.ExpiresAt, MaxExpiresAt: cap.MaxExpiresAt,
 		Repo: cap.Repo, Lane: cap.Lane, Lease: cap.Lease, Backend: cap.Backend,
 		Kind: cap.KindOrDefault(), RenewIntervalSec: cap.RenewIntervalS,
 		MaxRenews: cap.MaxRenews, DerivedFrom: cap.DerivedFrom, Shared: shared,
-	})
+	}
+	if placement {
+		resp.Grants = cap.Grants
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // writeLeaseError maps an issuer error to a status + JSON body. Denials carry

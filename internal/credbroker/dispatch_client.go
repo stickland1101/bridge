@@ -103,6 +103,23 @@ func (c *AdminClient) post(ctx context.Context, path string, in, out any) error 
 // Issue mints one capability from the declaration. The returned handle owns
 // the plaintext token and knows how to revoke or renew it.
 func (c *AdminClient) Issue(ctx context.Context, spec DispatchSpec) (*DispatchHandle, error) {
+	return c.issue(ctx, spec, false)
+}
+
+// IssueForPlacement uses the stricter Git policy and checks the binding
+// actually returned by the broker, not metadata copied from the request.
+func (c *AdminClient) IssueForPlacement(ctx context.Context, spec DispatchSpec) (*DispatchHandle, error) {
+	return c.issue(ctx, spec, true)
+}
+
+func (c *AdminClient) issue(ctx context.Context, spec DispatchSpec, placement bool) (*DispatchHandle, error) {
+	path := "/v1/capability"
+	if placement {
+		if err := spec.validatePlacement(false); err != nil {
+			return nil, err
+		}
+		path = "/v1/capability/placement"
+	}
 	in, err := spec.Normalize()
 	if err != nil {
 		return nil, err
@@ -114,7 +131,7 @@ func (c *AdminClient) Issue(ctx context.Context, spec DispatchSpec) (*DispatchHa
 		Grants: in.Grants,
 	}
 	var resp issueResponse
-	if err := c.post(ctx, "/v1/capability", req, &resp); err != nil {
+	if err := c.post(ctx, path, req, &resp); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(resp.Token) == "" {
@@ -127,6 +144,10 @@ func (c *AdminClient) Issue(ctx context.Context, spec DispatchSpec) (*DispatchHa
 	}
 	h.revoke = func(reason string) error { return c.revoke(resp.Token, reason) }
 	h.renew = func(ttl time.Duration) (Renewed, error) { return c.renew(ctx, resp.Token, ttl) }
+	if placement {
+		h.Lane, h.Lease, h.Backend = resp.Lane, resp.Lease, resp.Backend
+		return verifyPlacement(h, spec)
+	}
 	return h, nil
 }
 
@@ -149,6 +170,17 @@ func respGrants(in []Grant) []Grant {
 // whose grants may only narrow the lease's and whose hard deadline is the
 // lease's. Empty grants inherit the lease's grants unchanged.
 func (c *AdminClient) DeriveFromLease(ctx context.Context, parentToken string, spec DispatchSpec) (*DispatchHandle, error) {
+	return c.deriveFromLease(ctx, parentToken, spec, false)
+}
+
+// DeriveForPlacement always mints a new exact-repo Git capability for the
+// selected destination. The parent only authorizes that repo and bounds the
+// grants and lifetime; a migration must not inherit the parent's lease ID.
+func (c *AdminClient) DeriveForPlacement(ctx context.Context, parentToken string, spec DispatchSpec) (*DispatchHandle, error) {
+	return c.deriveFromLease(ctx, parentToken, spec, true)
+}
+
+func (c *AdminClient) deriveFromLease(ctx context.Context, parentToken string, spec DispatchSpec, placement bool) (*DispatchHandle, error) {
 	if strings.TrimSpace(parentToken) == "" {
 		return nil, fmt.Errorf("cred-dispatch: parent lease token is required")
 	}
@@ -158,31 +190,23 @@ func (c *AdminClient) DeriveFromLease(ctx context.Context, parentToken string, s
 	if strings.TrimSpace(spec.Lane) == "" {
 		return nil, fmt.Errorf("cred-dispatch: lane binding is required")
 	}
-	req := struct {
-		Token   string  `json:"token"`
-		Trace   string  `json:"trace"`
-		Session string  `json:"session,omitempty"`
-		Lane    string  `json:"lane"`
-		TTLSec  int     `json:"ttl_s,omitempty"`
-		Repo    string  `json:"repo,omitempty"`
-		Grants  []Grant `json:"grants,omitempty"`
-	}{
-		Token: parentToken, Trace: spec.Trace, Session: spec.Session, Lane: spec.Lane,
-		TTLSec: int(spec.TTL / time.Second), Repo: strings.TrimSpace(spec.Repo), Grants: spec.Grants,
+	req := leaseDeriveRequest{Token: parentToken, Trace: spec.Trace, Session: spec.Session, Lane: spec.Lane,
+		TTLSec: int(spec.TTL / time.Second), Repo: strings.TrimSpace(spec.Repo), Grants: spec.Grants}
+	path := "/v1/lease/derive"
+	if placement {
+		if err := validatePlacementBinding(spec); err != nil {
+			return nil, err
+		}
+		if len(spec.Grants) != 0 {
+			if err := spec.validatePlacement(true); err != nil {
+				return nil, err
+			}
+		}
+		path = "/v1/lease/placement"
+		req.Backend, req.Lease, req.MaxTTLS = spec.Backend, spec.Lease, int(spec.MaxTTL/time.Second)
 	}
-	var resp struct {
-		Token        string    `json:"token"`
-		ID           string    `json:"id"`
-		ExpiresAt    time.Time `json:"expires_at"`
-		MaxExpiresAt time.Time `json:"max_expires_at"`
-		Repo         string    `json:"repo"`
-		Lane         string    `json:"lane"`
-		Lease        string    `json:"lease"`
-		Backend      string    `json:"backend"`
-		DerivedFrom  string    `json:"derived_from"`
-		Shared       bool      `json:"shared"`
-	}
-	if err := c.post(ctx, "/v1/lease/derive", req, &resp); err != nil {
+	var resp leaseDeriveResponse
+	if err := c.post(ctx, path, req, &resp); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(resp.Token) == "" {
@@ -205,7 +229,23 @@ func (c *AdminClient) DeriveFromLease(ctx context.Context, parentToken string, s
 	h.renew = func(ttl time.Duration) (Renewed, error) {
 		return c.renewLease(ctx, resp.Token, resp.Lease, resp.Lane, ttl)
 	}
+	if placement {
+		h.Grants = respGrants(resp.Grants)
+		return verifyPlacement(h, spec)
+	}
 	return h, nil
+}
+
+func verifyPlacement(h *DispatchHandle, spec DispatchSpec) (*DispatchHandle, error) {
+	if !h.Shared && h.ID != "" && !h.ExpiresAt.IsZero() && !h.MaxExpiresAt.Before(h.ExpiresAt) &&
+		h.Lane == spec.Lane && h.Lease == spec.Lease && h.Backend == spec.Backend && sameRepoBinding(h.Repo, spec.Repo) {
+		return h, nil
+	}
+	err := fmt.Errorf("cred-placement: broker returned a capability that does not match the requested placement")
+	if cancelErr := h.Cancel("placement-binding-mismatch"); cancelErr != nil {
+		err = errors.Join(err, cancelErr)
+	}
+	return nil, err
 }
 
 // maxLeaseRenewTooSoonRetries bounds how many broker-advertised too-soon
