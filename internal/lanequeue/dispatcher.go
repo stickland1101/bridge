@@ -525,6 +525,25 @@ func (e *Engine) maxBatch() int {
 	return 64
 }
 
+// Hibernate parks an active ticket and releases its in-flight reservation so
+// the hibernated lane no longer occupies a concurrency slot. The queue row
+// remains the authority for wake/reclaim.
+func (e *Engine) Hibernate(ctx context.Context, ref, reason string) (Ticket, error) {
+	if e == nil || e.Store == nil {
+		return Ticket{}, errors.New("lanequeue: engine has no store")
+	}
+	t, err := e.Store.Hibernate(ctx, ref, reason)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if r := e.reserver(); r != nil && t.Backend != "" {
+		if rerr := r.ReleaseInflight(ctx, t.Backend); rerr != nil {
+			e.Store.opts.logf("lanequeue: hibernate release inflight warning: %v", rerr)
+		}
+	}
+	return t, nil
+}
+
 // Tick runs one recover/expire/dispatch pass. Dispatcher and capacity errors
 // are reported in TickResult.Errors (fail-closed: tickets stay queued or
 // unknown) while storage errors are returned.

@@ -98,6 +98,8 @@ func addTicketToStats(st *Stats, t Ticket) {
 		st.Granted++
 	case StateDispatched:
 		st.Dispatched++
+	case StateHibernated:
+		st.Hibernated++
 	case StateCompleted:
 		st.Completed++
 	case StateCancelled:

@@ -738,3 +738,145 @@ func TestClaimTicketClaimsExactPeekedTicket(t *testing.T) {
 		t.Fatalf("PeekNext after exact claim = %+v %v", next, err)
 	}
 }
+
+func TestHibernateFreesSlotAndWakeReclaims(t *testing.T) {
+	s, _ := testStore(t, 10)
+	ctx := context.Background()
+	enq := enqueueTest(t, s, "d-hib", 5)
+	claimed, err := s.ClaimTicket(ctx, enq.Ticket.TicketID)
+	if err != nil || claimed == nil || claimed.State != StateGranted || claimed.Attempts != 1 {
+		t.Fatalf("ClaimTicket = %+v %v", claimed, err)
+	}
+	if !claimed.OccupiesSlot() {
+		t.Fatalf("granted ticket should occupy slot: %+v", claimed)
+	}
+	if n, err := s.OccupiedSlots(ctx); err != nil || n != 1 {
+		t.Fatalf("OccupiedSlots before hibernate = %d, %v", n, err)
+	}
+
+	hib, err := s.Hibernate(ctx, enq.Ticket.TicketID, "waiting on external CI")
+	if err != nil {
+		t.Fatalf("Hibernate: %v", err)
+	}
+	if hib.State != StateHibernated || hib.OccupiesSlot() {
+		t.Fatalf("hibernated ticket = %+v", hib)
+	}
+	if n, err := s.OccupiedSlots(ctx); err != nil || n != 0 {
+		t.Fatalf("OccupiedSlots after hibernate = %d, %v, want 0", n, err)
+	}
+	stats, err := s.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Hibernated != 1 || stats.OccupiedSlots != 0 || stats.Depth != 0 {
+		t.Fatalf("stats after hibernate = %+v", stats)
+	}
+	// A hibernated ticket must not be recovered as a stale grant.
+	if rec, err := s.RecoverStale(ctx, time.Nanosecond); err != nil || rec != 0 {
+		t.Fatalf("RecoverStale touched hibernated ticket: rec=%d err=%v", rec, err)
+	}
+	// The freed slot can be used by another queued ticket.
+	other := enqueueTest(t, s, "d-other", 1)
+	otherClaimed, err := s.ClaimTicket(ctx, other.Ticket.TicketID)
+	if err != nil || otherClaimed == nil {
+		t.Fatalf("ClaimTicket(other) = %+v %v", otherClaimed, err)
+	}
+	if n, err := s.OccupiedSlots(ctx); err != nil || n != 1 {
+		t.Fatalf("OccupiedSlots with other active = %d, %v", n, err)
+	}
+
+	woken, err := s.Wake(ctx, enq.Ticket.TicketID, claimed.Attempts)
+	if err != nil {
+		t.Fatalf("Wake: %v", err)
+	}
+	if woken.State != StateQueued || woken.OccupiesSlot() {
+		t.Fatalf("woken ticket = %+v", woken)
+	}
+	reclaimed, err := s.ClaimTicket(ctx, enq.Ticket.TicketID)
+	if err != nil || reclaimed == nil {
+		t.Fatalf("ClaimTicket after wake = %+v %v", reclaimed, err)
+	}
+	if reclaimed.State != StateGranted || reclaimed.Attempts != claimed.Attempts+1 {
+		t.Fatalf("reclaimed = %+v, want attempts %d", reclaimed, claimed.Attempts+1)
+	}
+	events, err := s.Events(ctx, enq.Ticket.TicketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	for _, ev := range events {
+		kinds[ev.Kind] = true
+	}
+	if !kinds["hibernated"] || !kinds["woken"] {
+		t.Fatalf("audit events = %+v", events)
+	}
+}
+
+func TestWakeRejectsStaleFence(t *testing.T) {
+	s, _ := testStore(t, 10)
+	ctx := context.Background()
+	enq := enqueueTest(t, s, "d-stale-wake", 0)
+	first, err := s.ClaimTicket(ctx, enq.Ticket.TicketID)
+	if err != nil || first == nil {
+		t.Fatalf("first claim = %+v %v", first, err)
+	}
+	if _, err := s.Hibernate(ctx, enq.Ticket.TicketID, "parked"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Wake(ctx, enq.Ticket.TicketID, first.Attempts+1); !errors.Is(err, ErrStaleWake) {
+		t.Fatalf("wake with future fence err = %v, want ErrStaleWake", err)
+	}
+	if _, err := s.Wake(ctx, enq.Ticket.TicketID, first.Attempts); err != nil {
+		t.Fatalf("current wake: %v", err)
+	}
+	// Duplicate wake after the ticket already resumed is stale.
+	if _, err := s.Wake(ctx, enq.Ticket.TicketID, first.Attempts); !errors.Is(err, ErrStaleWake) {
+		t.Fatalf("duplicate wake err = %v, want ErrStaleWake", err)
+	}
+	second, err := s.ClaimTicket(ctx, enq.Ticket.TicketID)
+	if err != nil || second == nil || second.Attempts != first.Attempts+1 {
+		t.Fatalf("second claim = %+v %v", second, err)
+	}
+	if _, err := s.Hibernate(ctx, enq.Ticket.TicketID, "parked again"); err != nil {
+		t.Fatal(err)
+	}
+	// Old generation's wake must not revive the newer claim.
+	if _, err := s.Wake(ctx, enq.Ticket.TicketID, first.Attempts); !errors.Is(err, ErrStaleWake) {
+		t.Fatalf("old-generation wake err = %v, want ErrStaleWake", err)
+	}
+	got, err := s.Get(ctx, enq.Ticket.TicketID)
+	if err != nil || got.State != StateHibernated {
+		t.Fatalf("ticket after stale wake = %+v err=%v", got, err)
+	}
+	if _, err := s.Wake(ctx, enq.Ticket.DispatchID, second.Attempts); err != nil {
+		t.Fatalf("current-generation wake by dispatch_id: %v", err)
+	}
+}
+
+func TestEngineHibernateReleasesInflightSlot(t *testing.T) {
+	s, _ := testStore(t, 10)
+	ctx := context.Background()
+	enq := enqueueTest(t, s, "d-eng-hib", 0)
+	claimed, err := s.ClaimTicket(ctx, enq.Ticket.TicketID)
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimTicket = %+v %v", claimed, err)
+	}
+	if _, err := s.MarkDispatched(ctx, claimed.TicketID, "colab", "ext-hib", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	reserver := &fakeReserver{}
+	eng := &Engine{Store: s, Reserver: reserver}
+	hib, err := eng.Hibernate(ctx, enq.Ticket.TicketID, "waiting external condition")
+	if err != nil {
+		t.Fatalf("Engine.Hibernate: %v", err)
+	}
+	if hib.State != StateHibernated {
+		t.Fatalf("hibernated = %+v", hib)
+	}
+	if len(reserver.releases) != 1 || reserver.releases[0] != "colab" {
+		t.Fatalf("inflight releases = %v, want [colab]", reserver.releases)
+	}
+	if n, err := s.OccupiedSlots(ctx); err != nil || n != 0 {
+		t.Fatalf("OccupiedSlots after Engine.Hibernate = %d, %v", n, err)
+	}
+}
