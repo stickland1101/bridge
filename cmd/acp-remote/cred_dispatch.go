@@ -191,8 +191,27 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 		// Validate against lease derivation (not standalone issue): a
 		// declaration may name allow_integration because the broker narrows it
 		// against the parent lease and refuses anything the parent lacks.
+		// The repo binding is still subject to the exact single-repo rule even
+		// when grants are inherited.
+		if strings.TrimSpace(spec.Repo) != "" {
+			if err := credbroker.ValidateExactRepoBinding(spec.Repo); err != nil {
+				return credDispatchConfig{}, fmt.Errorf("cred-dispatch: %w", err)
+			}
+		}
 		if len(decl.Grants) > 0 {
 			if err := spec.ValidateLeaseGrants(); err != nil {
+				return credDispatchConfig{}, err
+			}
+		}
+		// When the lease bootstrap declaration is available on this host, fail
+		// local validation for ref_allow/ref_deny subsets and the shared exact
+		// repo binding before any derive request is sent to the broker.
+		if leaseSpecPath := strings.TrimSpace(getenv(credtools.EnvLeaseSpec)); leaseSpecPath != "" {
+			leaseSpec, err := credtools.LoadLeaseSpecFile(leaseSpecPath)
+			if err != nil {
+				return credDispatchConfig{}, fmt.Errorf("%s: %w", credtools.EnvLeaseSpec, err)
+			}
+			if err := credbroker.ValidateLeaseDeclaration(leaseSpec, spec); err != nil {
 				return credDispatchConfig{}, err
 			}
 		}

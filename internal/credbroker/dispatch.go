@@ -116,12 +116,22 @@ func (s DispatchSpec) validate(leaseDerivation bool) error {
 				if protectedPush(pat) && !(mergeBound && strings.TrimSpace(pat) == target) {
 					return fmt.Errorf("cred-dispatch: grant[%d] names protected branch %q", i, pat)
 				}
+				if leaseDerivation {
+					// A lease-derived declaration may only name refs inside the
+					// lease vocabulary: exact branch or single-segment prefix
+					// wildcard. Full wildcards and multi-segment prefixes fail
+					// locally instead of waiting for the broker's subset check.
+					allowProtected := mergeBound && strings.TrimSpace(pat) == target
+					if err := leaseBranchPattern(pat, allowProtected); err != nil {
+						return fmt.Errorf("cred-dispatch: grant[%d]: %w", i, err)
+					}
+				}
 			}
 		}
 	}
 	repo := strings.TrimSpace(s.Repo)
 	if repo != "" {
-		if err := validateRepoBinding(repo); err != nil {
+		if err := ValidateExactRepoBinding(repo); err != nil {
 			return fmt.Errorf("cred-dispatch: %w", err)
 		}
 	}

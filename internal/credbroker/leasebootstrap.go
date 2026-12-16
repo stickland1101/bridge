@@ -149,7 +149,7 @@ func (s LeaseSpec) Validate(entries map[string]Entry) error {
 	}
 	repo := strings.TrimSpace(s.Repo)
 	if repo != "" {
-		if err := validateRepoBinding(repo); err != nil {
+		if err := ValidateExactRepoBinding(repo); err != nil {
 			return fmt.Errorf("cred-lease: %w", err)
 		}
 	}
@@ -555,14 +555,10 @@ func (l *LeaseIssuer) Derive(parentToken string, spec DeriveSpec) (string, *Capa
 	requestedRepo := strings.TrimSpace(spec.Repo)
 	repoNarrowed := false
 	if requestedRepo != "" {
-		if err := validateRepoBinding(requestedRepo); err != nil {
+		if err := ValidateExactRepoBinding(requestedRepo); err != nil {
 			return "", nil, false, &Denial{Code: CodeLeaseScopeDenied, Hint: err.Error()}
 		}
 		if !sameRepoBinding(parent.Repo, requestedRepo) {
-			if _, _, err := parseRepoBinding(requestedRepo, false); err != nil {
-				return "", nil, false, &Denial{Code: CodeLeaseScopeDenied,
-					Hint: "narrowed repo binding must be exact owner/repo: " + err.Error()}
-			}
 			if !matchRepoBinding(parent.Repo, requestedRepo) {
 				return "", nil, false, &Denial{Code: CodeLeaseScopeDenied,
 					Hint: fmt.Sprintf("repo binding %q is outside the lease binding %q", requestedRepo, parent.Repo)}
@@ -597,11 +593,12 @@ func (l *LeaseIssuer) Derive(parentToken string, spec DeriveSpec) (string, *Capa
 		}
 		grants = cloneGrants(spec.Grants)
 	}
-	if grantsHaveMerge(grants) {
-		if _, _, err := parseRepoBinding(repo, false); err != nil {
-			return "", nil, false, &Denial{Code: CodeLeaseScopeDenied,
-				Hint: "merge grant needs an exact repo binding: " + err.Error()}
+	if err := ValidateExactRepoBinding(repo); err != nil {
+		hint := err.Error()
+		if grantsHaveMerge(grants) {
+			hint = "merge grant needs an exact repo binding: " + hint
 		}
+		return "", nil, false, &Denial{Code: CodeLeaseScopeDenied, Hint: hint}
 	}
 
 	hardLeft := parent.MaxExpiresAt.Sub(now)
@@ -667,6 +664,43 @@ func sameRepoBinding(a, b string) bool {
 	ao, ar, aerr := parseRepoBinding(a, true)
 	bo, br, berr := parseRepoBinding(b, true)
 	return aerr == nil && berr == nil && ao == bo && ar == br
+}
+
+// ValidateLeaseDeclaration is the generation-side gate for a lane dispatch
+// declaration paired with the lease bootstrap declaration. It applies the same
+// exact single-repo binding and ref_allow/ref_deny subset rules the broker
+// applies on derive, so a mis-generated declaration fails locally with a
+// readable error before any capability is requested. Empty declaration grants
+// are valid and mean "inherit the lease's grants unchanged".
+func ValidateLeaseDeclaration(lease LeaseSpec, decl DispatchSpec) error {
+	if err := lease.Validate(nil); err != nil {
+		return fmt.Errorf("cred-lease-declaration: lease spec: %w", err)
+	}
+	leaseRepo := strings.TrimSpace(lease.Repo)
+	if kind, err := issueKind(lease.Kind, lease.Grants); err == nil && kind == KindGit {
+		if err := ValidateExactRepoBinding(leaseRepo); err != nil {
+			return fmt.Errorf("cred-lease-declaration: lease repo binding: %w", err)
+		}
+	}
+	declRepo := strings.TrimSpace(decl.Repo)
+	if declRepo != "" {
+		if err := ValidateExactRepoBinding(declRepo); err != nil {
+			return fmt.Errorf("cred-lease-declaration: declaration repo binding: %w", err)
+		}
+		if leaseRepo != "" && !sameRepoBinding(leaseRepo, declRepo) {
+			return fmt.Errorf("cred-lease-declaration: declaration repo %q is outside lease repo %q", declRepo, leaseRepo)
+		}
+	}
+	if len(decl.Grants) == 0 {
+		return nil
+	}
+	if err := decl.ValidateLeaseGrants(); err != nil {
+		return err
+	}
+	if err := grantsWithinParent(decl.Grants, lease.Grants); err != nil {
+		return fmt.Errorf("cred-lease-declaration: %w", err)
+	}
+	return nil
 }
 
 // grantsHaveMerge reports whether any grant carries an explicit integration

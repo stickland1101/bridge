@@ -100,6 +100,31 @@ func (d leaseDeclaration) spec() credbroker.LeaseSpec {
 	}
 }
 
+// ParseLeaseSpec decodes and validates a lease declaration exactly as the
+// bootstrap/watch path does. It is shared with dispatch generation/validation
+// so both sides reject a wildcard repo binding with the same readable error
+// before a broker call is made.
+func ParseLeaseSpec(raw []byte) (credbroker.LeaseSpec, error) {
+	var decl leaseDeclaration
+	if err := json.Unmarshal(raw, &decl); err != nil {
+		return credbroker.LeaseSpec{}, fmt.Errorf("parse spec: %w", err)
+	}
+	spec := decl.spec()
+	if err := spec.Validate(nil); err != nil {
+		return credbroker.LeaseSpec{}, err
+	}
+	return spec, nil
+}
+
+// LoadLeaseSpecFile reads and validates a lease declaration file from disk.
+func LoadLeaseSpecFile(path string) (credbroker.LeaseSpec, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return credbroker.LeaseSpec{}, fmt.Errorf("read spec: %w", err)
+	}
+	return ParseLeaseSpec(raw)
+}
+
 // RunLease is the testable entry point shared by `cred-lease` and
 // `bridge cred-lease`. It returns a process exit code.
 func RunLease(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
@@ -222,13 +247,8 @@ func cmdBootstrap(ctx context.Context, args []string, socket string, watch bool,
 		fmt.Fprintf(stderr, "cred-lease: read spec: %v\n", err)
 		return 1
 	}
-	var decl leaseDeclaration
-	if err := json.Unmarshal(raw, &decl); err != nil {
-		fmt.Fprintf(stderr, "cred-lease: parse spec: %v\n", err)
-		return 2
-	}
-	spec := decl.spec()
-	if err := spec.Validate(nil); err != nil {
+	spec, err := ParseLeaseSpec(raw)
+	if err != nil {
 		fmt.Fprintf(stderr, "cred-lease: %v\n", err)
 		return 2
 	}

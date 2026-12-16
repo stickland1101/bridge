@@ -412,6 +412,25 @@ func validateRepoBinding(binding string) error {
 	return err
 }
 
+// ValidateExactRepoBinding is the generation-side gate for lease bootstrap and
+// dispatch declarations: the binding must name exactly one repository
+// ("owner/repo", optional ".git" suffix) and must not contain a wildcard.
+// Wildcards fail loud with a readable error instead of reaching the broker as
+// an accidentally broadened lease binding.
+func ValidateExactRepoBinding(binding string) error {
+	raw := strings.TrimSpace(binding)
+	if raw == "" {
+		return fmt.Errorf("repo binding is empty")
+	}
+	if strings.ContainsAny(raw, "*?") {
+		return fmt.Errorf("repo binding %q uses a wildcard; exact single repo binding owner/repo is required", raw)
+	}
+	if _, _, err := parseRepoBinding(raw, false); err != nil {
+		return fmt.Errorf("exact single repo binding required: %w", err)
+	}
+	return nil
+}
+
 func parseRepoBinding(raw string, allowWildcard bool) (owner, repo string, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
