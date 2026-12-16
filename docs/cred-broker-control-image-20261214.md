@@ -350,7 +350,7 @@ so the first capability must come from `cred-lease`, not from a bare
     {
       "entry": "git/github",
       "ops": ["fetch", "push"],
-      "ref_allow": ["refs/heads/fix/*"]
+      "ref_allow": ["refs/heads/fix/*", "refs/heads/feat/*", "refs/heads/investigate/*"]
     }
   ]
 }

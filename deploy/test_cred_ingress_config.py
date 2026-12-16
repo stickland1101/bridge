@@ -139,11 +139,18 @@ def _spec_errors(text):
         errors.append("renew_interval_s must be in [30,ttl), got %r" % renew)
     if not spec.get("grants"):
         errors.append("spec needs at least one grant")
+    lane_refs = {
+        "refs/heads/fix/*",
+        "refs/heads/feat/*",
+        "refs/heads/investigate/*",
+    }
     for grant in spec["grants"]:
-        for ref in grant.get("ref_allow", []):
-            if not (ref.startswith("refs/heads/fix/") or ref.startswith("refs/heads/feat/")
-                    or ref.startswith("refs/heads/investigate/")):
-                errors.append("ref_allow outside fix/feat/investigate: %r" % ref)
+        refs = grant.get("ref_allow", [])
+        if set(refs) != lane_refs:
+            errors.append(
+                "grant %r ref_allow must be exactly fix/feat/investigate lane prefixes, got %r"
+                % (grant.get("entry"), refs)
+            )
     return errors
 
 

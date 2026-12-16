@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -41,6 +42,36 @@ func TestExampleConfigHasCNBKeystoreEntry(t *testing.T) {
 	}
 	if found.Username == "" {
 		t.Fatal("git/cnb needs an upstream username")
+	}
+}
+
+// The deploy lease template is the in-repo declaration copy. Every shipped
+// git grant must keep the same lane-prefix allow set as DefaultGrants and the
+// keystore default: fix/*, feat/*, investigate/*. Protected/integration refs
+// must never appear in this template.
+func TestExampleLeaseGrantsKeepRefAllowSync(t *testing.T) {
+	path := filepath.Join("..", "..", "deploy", "cred-lease.spec.example.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read lease example: %v", err)
+	}
+	var spec struct {
+		Grants []struct {
+			Entry    string   `json:"entry"`
+			RefAllow []string `json:"ref_allow"`
+		} `json:"grants"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("parse lease example: %v", err)
+	}
+	if len(spec.Grants) == 0 {
+		t.Fatal("lease example has no grants")
+	}
+	want := DefaultGrants("git/github")[0].RefAllow
+	for _, g := range spec.Grants {
+		if !reflect.DeepEqual(g.RefAllow, want) {
+			t.Errorf("lease example grant %q RefAllow = %v, want sync with DefaultGrants %v", g.Entry, g.RefAllow, want)
+		}
 	}
 }
 
