@@ -559,6 +559,31 @@ func (e *Engine) refillRate() time.Duration {
 	return DefaultRefillRate
 }
 
+// Hibernate parks an active ticket and releases its in-flight reservation so
+// the hibernated lane no longer occupies a concurrency slot. The queue row
+// remains the authority for wake/reclaim. Re-hibernating an already
+// hibernated ticket is idempotent and must not release the reservation a
+// second time.
+func (e *Engine) Hibernate(ctx context.Context, ref, reason string) (Ticket, error) {
+	if e == nil || e.Store == nil {
+		return Ticket{}, errors.New("lanequeue: engine has no store")
+	}
+	prior, perr := e.Store.Get(ctx, ref)
+	alreadyHibernated := perr == nil && prior.State == StateHibernated
+	t, err := e.Store.Hibernate(ctx, ref, reason)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if !alreadyHibernated {
+		if r := e.reserver(); r != nil && t.Backend != "" {
+			if rerr := r.ReleaseInflight(ctx, t.Backend); rerr != nil {
+				e.Store.opts.logf("lanequeue: hibernate release inflight warning: %v", rerr)
+			}
+		}
+	}
+	return t, nil
+}
+
 // Tick runs one recover/expire/dispatch pass. Dispatcher and capacity errors
 // are reported in TickResult.Errors (fail-closed: tickets stay queued or
 // unknown) while storage errors are returned.
