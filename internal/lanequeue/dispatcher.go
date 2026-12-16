@@ -462,6 +462,7 @@ type Engine struct {
 // TickResult summarizes one dispatcher tick.
 type TickResult struct {
 	TS         int64    `json:"ts_ms"`
+	Paused     bool     `json:"paused,omitempty"`
 	Expired    int      `json:"expired"`
 	Reclaimed  int      `json:"reclaimed"`
 	Recovered  int      `json:"recovered"`
@@ -548,6 +549,14 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 		return res, err
 	}
 	res.Recovered = rec
+	pause, err := e.Store.PauseStatus(ctx)
+	if err != nil {
+		return res, err
+	}
+	if pause.Paused {
+		res.Paused = true
+		return res, nil
+	}
 
 	disp := e.Dispatcher
 	if disp == nil {
@@ -582,6 +591,18 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 	for attempted := 0; attempted < e.maxBatch(); attempted++ {
 		if ctx.Err() != nil {
 			break
+		}
+		if attempted > 0 {
+			// Honor a pause committed by another process while this batch is
+			// running. In-flight Dispatch calls are never interrupted.
+			pause, err := e.Store.PauseStatus(ctx)
+			if err != nil {
+				return res, err
+			}
+			if pause.Paused {
+				res.Paused = true
+				break
+			}
 		}
 		next, err := e.Store.PeekNext(ctx)
 		if err != nil {
@@ -636,7 +657,18 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 			return res, err
 		}
 		if t == nil {
-			continue // another dispatcher won the race; re-peek
+			// A store-level pause guard or another dispatcher may have
+			// invalidated the claim; surface pause immediately, otherwise
+			// re-peek for the next ticket.
+			pause, err := e.Store.PauseStatus(ctx)
+			if err != nil {
+				return res, err
+			}
+			if pause.Paused {
+				res.Paused = true
+				break
+			}
+			continue
 		}
 		res.Attempted++
 		if t.AgentType != next.AgentType || t.WorkingDir != next.WorkingDir ||

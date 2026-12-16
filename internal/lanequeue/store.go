@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -168,19 +169,39 @@ type Event struct {
 
 // Stats summarizes queue state for list/stats/dash.
 type Stats struct {
-	Total          int   `json:"total"`
-	Queued         int   `json:"queued"`
-	Granted        int   `json:"granted"`
-	Dispatched     int   `json:"dispatched"`
-	Completed      int   `json:"completed"`
-	Cancelled      int   `json:"cancelled"`
-	Expired        int   `json:"expired"`
-	Failed         int   `json:"failed"`
-	Unknown        int   `json:"unknown"`
-	Depth          int   `json:"depth"`
-	MaxDepth       int   `json:"max_depth"`
-	OldestQueuedMS int64 `json:"oldest_queued_ms,omitempty"`
+	Total          int    `json:"total"`
+	Queued         int    `json:"queued"`
+	Granted        int    `json:"granted"`
+	Dispatched     int    `json:"dispatched"`
+	Completed      int    `json:"completed"`
+	Cancelled      int    `json:"cancelled"`
+	Expired        int    `json:"expired"`
+	Failed         int    `json:"failed"`
+	Unknown        int    `json:"unknown"`
+	Depth          int    `json:"depth"`
+	MaxDepth       int    `json:"max_depth"`
+	OldestQueuedMS int64  `json:"oldest_queued_ms,omitempty"`
+	Paused         bool   `json:"paused"`
+	PauseReason    string `json:"pause_reason,omitempty"`
+	PauseUpdatedMS int64  `json:"pause_updated_ms,omitempty"`
 }
+
+// PauseStatus is the persisted operator pause switch. A paused queue still
+// expires/reclaims tickets, but the Engine must not claim or dispatch new ones.
+type PauseStatus struct {
+	Paused      bool   `json:"paused"`
+	Reason      string `json:"reason,omitempty"`
+	UpdatedAtMS int64  `json:"updated_at_ms,omitempty"`
+}
+
+const (
+	queueAuditTicketID   = "__lanequeue__"
+	queueAuditDispatchID = "__lanequeue__"
+	pauseStatusSQL       = `SELECT
+		COALESCE((SELECT value FROM meta WHERE key='paused'),'0'),
+		COALESCE((SELECT value FROM meta WHERE key='pause_reason'),''),
+		COALESCE((SELECT value FROM meta WHERE key='pause_updated_ms'),'0')`
+)
 
 // EnqueueRequest describes a task to enqueue.
 type EnqueueRequest struct {
@@ -316,6 +337,15 @@ func (s *Store) init(ctx context.Context) error {
 		('default_ttl_ms',?)`,
 		fmt.Sprint(s.opts.MaxDepth), fmt.Sprint(s.opts.DefaultTTL.Milliseconds())); err != nil {
 		return fmt.Errorf("lanequeue: init meta: %w", err)
+	}
+	// Pause state must survive every Open, including readers opened with
+	// different max_depth values, so initialize it with IGNORE rather than
+	// REPLACE. Existing databases without these keys get the defaults here.
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO meta(key,value) VALUES
+		('paused','0'),
+		('pause_reason',''),
+		('pause_updated_ms','0')`); err != nil {
+		return fmt.Errorf("lanequeue: init pause meta: %w", err)
 	}
 	return nil
 }
@@ -657,7 +687,84 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	if oldest.Valid {
 		st.OldestQueuedMS = oldest.Int64
 	}
+	pause, err := s.PauseStatus(ctx)
+	if err != nil {
+		return st, err
+	}
+	st.Paused = pause.Paused
+	st.PauseReason = pause.Reason
+	st.PauseUpdatedMS = pause.UpdatedAtMS
 	return st, nil
+}
+
+// PauseStatus returns the persisted pause switch (default: running).
+func (s *Store) PauseStatus(ctx context.Context) (PauseStatus, error) {
+	var pausedRaw, reason, updatedRaw string
+	if err := s.db.QueryRowContext(ctx, pauseStatusSQL).Scan(&pausedRaw, &reason, &updatedRaw); err != nil {
+		return PauseStatus{}, fmt.Errorf("lanequeue: read pause status: %w", err)
+	}
+	st := PauseStatus{Paused: strings.TrimSpace(pausedRaw) == "1", Reason: reason}
+	if updated, err := strconv.ParseInt(strings.TrimSpace(updatedRaw), 10, 64); err == nil {
+		st.UpdatedAtMS = updated
+	}
+	return st, nil
+}
+
+// IsPaused is a convenience wrapper for dispatch loops.
+func (s *Store) IsPaused(ctx context.Context) (bool, error) {
+	st, err := s.PauseStatus(ctx)
+	return st.Paused, err
+}
+
+// Pause stops new claims/dispatches. In-flight tickets keep their state; the
+// serve loop still expires and recovers stale grants so pause is not a freeze
+// that leaks terminal-state cleanup.
+func (s *Store) Pause(ctx context.Context, reason string) (PauseStatus, error) {
+	return s.setPaused(ctx, true, reason)
+}
+
+// Resume rolls the pause switch back to running. Queued tickets are untouched
+// and become dispatchable on the next tick.
+func (s *Store) Resume(ctx context.Context, reason string) (PauseStatus, error) {
+	return s.setPaused(ctx, false, reason)
+}
+
+func (s *Store) setPaused(ctx context.Context, paused bool, reason string) (PauseStatus, error) {
+	nowMS := s.nowMS()
+	reason = strings.TrimSpace(reason)
+	pausedRaw := "0"
+	kind := "resumed"
+	fallback := "operator resumed"
+	metaReason := ""
+	if paused {
+		pausedRaw = "1"
+		kind = "paused"
+		fallback = "operator paused"
+	}
+	if reason == "" {
+		reason = fallback
+	}
+	reason = clip(reason, maxErrorDetailBytes)
+	if paused {
+		metaReason = reason
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return PauseStatus{}, fmt.Errorf("lanequeue: begin pause: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES
+		('paused',?),('pause_reason',?),('pause_updated_ms',?)`,
+		pausedRaw, metaReason, fmt.Sprint(nowMS)); err != nil {
+		return PauseStatus{}, fmt.Errorf("lanequeue: write pause status: %w", err)
+	}
+	if err := insertEventTx(ctx, tx, queueAuditTicketID, queueAuditDispatchID, kind, nowMS, reason); err != nil {
+		return PauseStatus{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return PauseStatus{}, fmt.Errorf("lanequeue: commit pause: %w", err)
+	}
+	return PauseStatus{Paused: paused, Reason: metaReason, UpdatedAtMS: nowMS}, nil
 }
 
 // Events returns the audit trail for a ticket.
@@ -722,10 +829,19 @@ func (s *Store) ClaimNext(ctx context.Context) (*Ticket, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lanequeue: select next: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=?, next_attempt_at_ms=0,
-		attempts=attempts+1, updated_at_ms=?, last_error='' WHERE ticket_id=? AND state=?`,
-		StateGranted, now, now, id, StateQueued); err != nil {
+	upd, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=?, next_attempt_at_ms=0,
+		attempts=attempts+1, updated_at_ms=?, last_error='' WHERE ticket_id=? AND state=?
+		AND NOT EXISTS (SELECT 1 FROM meta WHERE key='paused' AND value='1')`,
+		StateGranted, now, now, id, StateQueued)
+	if err != nil {
 		return nil, fmt.Errorf("lanequeue: grant: %w", err)
+	}
+	n, err := upd.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("lanequeue: grant rows: %w", err)
+	}
+	if n == 0 {
+		return nil, nil // paused before this claim committed
 	}
 	t, err := getTicketTx(ctx, tx, id)
 	if err != nil {
@@ -759,7 +875,8 @@ func (s *Store) ClaimTicket(ctx context.Context, ticketID string) (*Ticket, erro
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=?, next_attempt_at_ms=0,
 		attempts=attempts+1, updated_at_ms=?, last_error='' WHERE ticket_id=? AND state=? AND deadline_ms > ?
-		AND (next_attempt_at_ms = 0 OR next_attempt_at_ms <= ?)`,
+		AND (next_attempt_at_ms = 0 OR next_attempt_at_ms <= ?)
+		AND NOT EXISTS (SELECT 1 FROM meta WHERE key='paused' AND value='1')`,
 		StateGranted, now, now, ticketID, StateQueued, now, now)
 	if err != nil {
 		return nil, fmt.Errorf("lanequeue: grant ticket: %w", err)
@@ -1294,6 +1411,14 @@ func ReadView(path string, limit int) (*View, error) {
 	}
 	if oldest.Valid {
 		v.Stats.OldestQueuedMS = oldest.Int64
+	}
+	var pausedRaw, reason, updatedRaw string
+	if err := db.QueryRow(pauseStatusSQL).Scan(&pausedRaw, &reason, &updatedRaw); err == nil {
+		v.Stats.Paused = strings.TrimSpace(pausedRaw) == "1"
+		v.Stats.PauseReason = reason
+		if updated, perr := strconv.ParseInt(strings.TrimSpace(updatedRaw), 10, 64); perr == nil {
+			v.Stats.PauseUpdatedMS = updated
+		}
 	}
 	if limit <= 0 {
 		limit = 100

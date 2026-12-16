@@ -25,7 +25,7 @@ lane 队列只保存任务规格，**不保存凭据、不保存会话 transcrip
 | 派发 seam | `internal/lanequeue/dispatcher.go` | `Dispatcher`/`Capacity` 接口、fail-closed 默认实现 |
 | HTTP 适配器 | 同上 | POST JSON、Bearer、`Idempotency-Key`、非 2xx 分类 |
 | 调度器 | 同上 `Engine` | 过期/恢复 → 探容量 → claim → 派发 → 记账 |
-| CLI | `cmd/bridge/laneq.go` | `enqueue` / `list` / `cancel` / `complete` / `serve` |
+| CLI | `cmd/bridge/laneq.go` | `enqueue` / `list` / `cancel` / `complete` / `pause` / `resume` / `serve` |
 | dash | `internal/dash` | 只读 SQLite 视图，不参与调度或写操作 |
 
 SQLite 驱动是 `modernc.org/sqlite`（纯 Go，`CGO_ENABLED=0` 可构建）。写连接使用
@@ -67,6 +67,10 @@ bridge laneq list -json
 bridge laneq cancel task-20261216-001 -reason 'superseded'
 bridge laneq complete task-20261216-001 -detail 'receipt observed'
 
+# 运维暂停/回滚：pause 后不再 claim/dispatch 新票（仍清理过期/回收租约），resume 恢复
+bridge laneq pause -pause-reason 'maintenance window'
+bridge laneq resume -resume-reason 'maintenance done'
+
 # 常驻派发器；默认 fail-closed：没有 URL/token 拒绝启动
 BRIDGE_LANE_DISPATCH_TOKEN=... \
 bridge laneq serve -config ~/.config/bridge/backends.json \
@@ -82,6 +86,10 @@ bridge laneq serve -once -json ...
 
 `serve` 对同一队列文件加单实例锁（`<queue>.serve.lock`）；第二个进程直接退出，
 避免两个 tick 在写 inflight 预留之前重复探测同一个空位。
+
+`pause`/`resume` 把开关持久化在 `meta` 表并写 `__lanequeue__` 审计事件；`list` 与
+dash 的 stats 会显示 `paused`/`pause_reason`。暂停只阻止新 claim/dispatch，不会删除
+或改写 `queued` 票据；`resume` 后下一 tick 按原优先级恢复派发。
 
 ## 派发端点契约
 

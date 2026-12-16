@@ -2499,8 +2499,8 @@ body.modal-open .content{overflow:hidden}
       var eqTxt=eq.length?(' · 执行排队 '+eq.length):'';
       if(eq.length) schedTone='warn';
       var lq=st&&st.lane_queue&&st.lane_queue.stats;
-      var lqTxt=lq?(' · lane 队列 '+(lq.queued||0)+'/'+(lq.max_depth||0)):'';
-      if(lq&&(lq.queued||0)>0) schedTone='warn';
+      var lqTxt=lq?(' · lane 队列 '+(lq.queued||0)+'/'+(lq.max_depth||0)+(lq.paused?' PAUSED':'')):'';
+      if(lq&&((lq.queued||0)>0||lq.paused)) schedTone='warn';
       setFact('Sched',cliN+' / '+cliMax,
         '余量 '+Math.round(headroom)+'MB · adapter '+adapterN+'/'+adapterMax+' · '+(sc.mode||'')+poolTxt+eqTxt+lqTxt,
         schedTone);
