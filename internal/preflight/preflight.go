@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +37,11 @@ import (
 type Options struct {
 	// Want 非空时只评估该后端（用户显式 -backend）。
 	Want string
+	// SkipLease excludes physical lease generations before pool probing/scoring
+	// and reserving capacity. SkipBackend only excludes a routing row.
+	SkipLease   func(sched.ColabLease) bool
+	SkipBackend string
+	LeasedOnly  bool
 	// NeedSession 为 true 时按会话槽位/能力准入；否则按 exec 槽位。
 	NeedSession bool
 	// Agent 用于能力声明与内存估算（pi / claude）。
@@ -95,10 +101,8 @@ type Target struct {
 	Reason     string
 	Lease      sched.ColabLease
 	RemainingS int64 // <0 表示没有到期时间
-	// Inflight 是本次目标占用的池内在途预留对应的租约名（ROOTFIX-L3FIX2）。
-	// 非空表示「这次 Choose 为该租约记了一笔 colab-inflight，调用方用完
-	// 必须 sched.ReleaseColabInflight(Inflight)」；空表示没记账（非池路径、
-	// 预留关闭或写失败）。一次 Choose 最多一个 Target 带这个句柄。
+	// Inflight is an owned pool reservation. Release it on binding, failure,
+	// or when discarding this target. Only one row per pool owns the claim.
 	Inflight string
 }
 
@@ -226,7 +230,7 @@ func Choose(ctx context.Context, rt *router.Router, mgr *sched.Manager, opts Opt
 
 	for _, row := range rows {
 		b, h := row.Backend, row.Health
-		if want != "" && b.Name != want {
+		if (want != "" && b.Name != want) || (opts.SkipBackend != "" && b.Name == opts.SkipBackend) {
 			continue
 		}
 		if reason, ok := capabilityReason(b, h, opts); !ok {
@@ -234,6 +238,12 @@ func Choose(ctx context.Context, rt *router.Router, mgr *sched.Manager, opts Opt
 			continue
 		}
 		kind := leasedRuntimeKind(b, h)
+		if ctx.Err() != nil {
+			break // the caller owns and must release any claims already in Ordered
+		}
+		if opts.LeasedOnly && kind == "" {
+			continue
+		}
 		// ROOTFIX-L2：relay 已判死的执行端直接拒绝（所有 kind，不只 colab）：
 		// 即使 health 缓存里还留着一个陈旧的 OK，也不该再往尸体上派活。
 		// 通用类别行（colab/kaggle/modelscope）例外：热轮转后会接棒到具名
@@ -367,6 +377,10 @@ func Choose(ctx context.Context, rt *router.Router, mgr *sched.Manager, opts Opt
 						target.RemainingS = lease.ExpiresAt - now.Unix()
 					}
 				}
+			}
+			if opts.SkipLease != nil && opts.SkipLease(target.Lease) {
+				reject(b.Name, "lease generation already attempted", sched.WaitReasonBackendUnhealthy)
+				continue
 			}
 			if adm.Reason != "" {
 				target.Reason = adm.Reason
@@ -731,6 +745,16 @@ func leasedPoolTarget(ctx context.Context, rt *router.Router, mgr *sched.Manager
 		// strict 但 pin 非法（缺 backend 或代次）：配置错误，整单拒绝报 pin 原因。
 		return nil, true, fmt.Sprintf("%s pool: strict pin 非法（代次必填）：%q", kind, pin.String()), sched.WaitReasonPinGeneration
 	}
+	if opts.SkipLease != nil {
+		leases = slices.DeleteFunc(leases, opts.SkipLease)
+		if len(leases) == 0 {
+			const reason = "lease generations already attempted"
+			if cache != nil {
+				*cache = poolCache{done: true, rejReason: kind + " pool: " + reason, rejCode: sched.WaitReasonBackendUnhealthy}
+			}
+			return nil, true, kind + " pool: " + reason, sched.WaitReasonBackendUnhealthy
+		}
+	}
 	dir := strings.TrimSpace(opts.ExecutorsDir)
 	if dir == "" {
 		dir = executor.DefaultDir()
@@ -752,6 +776,11 @@ func leasedPoolTarget(ctx context.Context, rt *router.Router, mgr *sched.Manager
 	}
 	// 端口被多个 executor 共用时直探不可信（同 leaseDirectURL 的判定）。
 	portCount := map[int]int{}
+	for _, p := range pols {
+		if p.Listen.Backend > 0 {
+			portCount[p.Listen.Backend]++
+		}
+	}
 	portByLease := map[string]int{}
 	urlByLease := map[string]string{}
 	tierByLease := map[string]string{}
@@ -764,7 +793,6 @@ func leasedPoolTarget(ctx context.Context, rt *router.Router, mgr *sched.Manager
 		if p.Listen.Backend <= 0 {
 			continue
 		}
-		portCount[p.Listen.Backend]++
 		portByLease[p.Name] = p.Listen.Backend
 		urlByLease[p.Name] = p.BackendURL()
 	}
@@ -809,13 +837,16 @@ func leasedPoolTarget(ctx context.Context, rt *router.Router, mgr *sched.Manager
 			pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
 			hh := client.New(client.Backend{Name: l.Backend, URL: url}).Health(pctx)
-			if !hh.OK {
+			if !hh.OK || (l.ID != "" && hh.RuntimeID != "" && l.ID != hh.RuntimeID) {
 				return
 			}
 			probes[i] = probe{lease: l, h: hh}
 		}(i, l)
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, true, "lease admission interrupted", sched.WaitReasonBackendUnhealthy
+	}
 
 	var cands []sched.Candidate
 	var healthByLease = map[string]client.Health{}

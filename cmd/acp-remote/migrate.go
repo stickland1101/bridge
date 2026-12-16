@@ -307,12 +307,13 @@ func leaseKey(t preflight.Target) string {
 }
 
 type leaseGeneration struct {
-	identity string
-	started  int64
+	identity   string
+	started    int64
+	generation int64
 }
 
 func migrationLeaseGeneration(t preflight.Target) leaseGeneration {
-	return leaseGeneration{identity: leaseKey(t), started: t.Lease.Started}
+	return leaseGeneration{identity: leaseKey(t), started: t.Lease.Started, generation: t.Lease.Generation}
 }
 
 // migrationTried tracks attempts within one observed candidate set. The source

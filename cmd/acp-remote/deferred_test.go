@@ -11,6 +11,7 @@ package main
 //     （error_code=dispatch_queue_exhausted），而不是等 codeg 60s 超时。
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -605,11 +606,11 @@ func TestDispatchDeferSwitch(t *testing.T) {
 	if r.dh == nil {
 		t.Fatal("开启后应有延迟绑定态")
 	}
-	if _, ok := r.dh.waitSID(10 * time.Millisecond); ok {
+	if _, ok := r.dh.waitSID(context.Background(), 10*time.Millisecond); ok {
 		t.Fatal("没有 sid 时 waitSID 应超时")
 	}
 	sid := r.dh.assignSession()
-	if got, ok := r.dh.waitSID(time.Second); !ok || got != sid {
+	if got, ok := r.dh.waitSID(context.Background(), time.Second); !ok || got != sid {
 		t.Fatalf("拿到 sid 后应立刻就绪: %q %v", got, ok)
 	}
 	if !r.dh.localStarted() {

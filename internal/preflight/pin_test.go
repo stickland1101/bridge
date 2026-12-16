@@ -176,3 +176,38 @@ func TestChoosePreferPinHit(t *testing.T) {
 			plan.Target.Lease.Backend, plan.RejectedText())
 	}
 }
+
+func TestChooseExcludesFailedWinnerBeforePoolClaim(t *testing.T) {
+	now := time.Now()
+	rt, mgr, execDir := pinPoolFixture(t, now.Add(3*time.Hour), 5)
+	ctx := context.Background()
+	opts := pinOpts(execDir, sched.PinLease{}, "")
+	first, err := Choose(ctx, rt, mgr, opts)
+	if err != nil || first.Target.Lease.ID != "lease-a" || first.Target.Inflight == "" {
+		t.Fatalf("expected initial lease-a claim: %s, %v", first.RejectedText(), err)
+	}
+	mgr.ReleaseColabInflight(first.Target.Inflight)
+	opts.SkipLease = func(l sched.ColabLease) bool { return l.ID == first.Target.Lease.ID }
+	next, err := Choose(ctx, rt, mgr, opts)
+	if err != nil || next.Target.Lease.ID != "lease-d" || next.Target.Inflight == "" {
+		t.Fatalf("excluded winner hid alternate: %s, %v", next.RejectedText(), err)
+	}
+	mgr.ReleaseColabInflight(next.Target.Inflight)
+
+	opts.PinLease = sched.PinLease{Backend: "colab-a", RuntimeID: "lease-a", Generation: 1}
+	opts.PinMode = sched.PinModeStrict
+	strict, err := Choose(ctx, rt, mgr, opts)
+	if err != nil || strict.OK() || !strings.Contains(strict.RejectedText(), "already attempted") {
+		t.Fatalf("retry moved away from strict pin: %s, %v", strict.RejectedText(), err)
+	}
+
+	opts.PinMode = sched.PinModePrefer
+	mgr.Colab.Health["colab-d"] = sched.ColabHealth{CooldownUntil: now.Add(time.Minute).Unix()}
+	cool, err := Choose(ctx, rt, mgr, opts)
+	if err != nil || cool.OK() || cool.RejectedCode["colab"] != sched.WaitReasonCooldown {
+		t.Fatalf("retry bypassed cooldown: %s, %v", cool.RejectedTextWithCodes(), err)
+	}
+	if claims := mgr.Colab.InflightCounts(time.Now()); len(claims) != 0 {
+		t.Fatalf("rejected attempts must not claim capacity: %v", claims)
+	}
+}

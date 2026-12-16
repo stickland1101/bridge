@@ -240,21 +240,20 @@ func (d *deferredHandshake) localStarted() bool {
 }
 
 // waitSID 等 sid 就绪（绑定前必需）。超时/取消返回 false。
-func (d *deferredHandshake) waitSID(timeout time.Duration) (string, bool) {
-	if d == nil {
+func (d *deferredHandshake) waitSID(ctx context.Context, timeout time.Duration) (string, bool) {
+	if d == nil || ctx.Err() != nil || timeout <= 0 {
 		return "", false
 	}
 	if d.sessionID() != "" {
 		return d.sessionID(), true
 	}
-	if timeout <= 0 {
-		return "", false
-	}
 	t := time.NewTimer(timeout)
 	defer t.Stop()
 	select {
 	case <-d.sidReady:
-		return d.sessionID(), true
+		return d.sessionID(), ctx.Err() == nil
+	case <-ctx.Done():
+		return "", false
 	case <-t.C:
 		return "", false
 	}
@@ -395,8 +394,9 @@ func (r *acpRunner) runQueuedDispatch(initial []preflight.Target, rejected strin
 			return r.runTargets(targets, rej)
 		}
 		// 绑定必须有 sid：codeg 可能只发了 initialize，session/new 还在路上。
-		if _, ok := r.dh.waitSID(time.Until(deadline)); !ok {
-			return r.queueExhausted(rej + "；等 session/new(sid) 超时")
+		if _, ok := r.dh.waitSID(r.ctx, time.Until(deadline)); !ok {
+			releaseUnusedClaims(r.mgr, targets, nil)
+			return r.queueExhausted(rej + "；等 session/new(sid) 超时或取消")
 		}
 		r.dh.markLeased()
 		code, msg := r.runTargets(targets, rej)
@@ -420,32 +420,37 @@ func (r *acpRunner) runQueuedDispatch(initial []preflight.Target, rejected strin
 // 线上走 waitForTargets（与 -wait 完全同一套语义，含 BRIDGE_DISPATCH_RECHECK
 // 周期再准入）；测试注入 admitFn 时走同一节奏的本地轮询。
 func (r *acpRunner) awaitAdmission(deadline time.Time, targets []preflight.Target, rejected string) (time.Time, []preflight.Target, string) {
-	if len(targets) > 0 {
-		return time.Time{}, targets, rejected
-	}
 	remaining := time.Until(deadline)
-	if remaining <= 0 {
+	if remaining <= 0 || r.ctx.Err() != nil {
+		releaseUnusedClaims(r.mgr, targets, nil)
 		return time.Time{}, nil, rejected
 	}
+	if targets = r.distinctDispatchTargets(targets); len(targets) > 0 {
+		return time.Time{}, targets, rejected
+	}
+	opts := r.dispatchOptions()
 	if r.admitFn != nil {
 		started := time.Now()
 		recheck := dispatchRecheck()
-		for {
-			if ts := r.admitFn(r.opts); len(ts) > 0 {
-				r.dh.markQueued() // 有租约了：由外层 markLeased
+		for r.ctx.Err() == nil && time.Now().Before(deadline) {
+			ts := r.admitFn(opts)
+			remaining = time.Until(deadline)
+			if remaining <= 0 || r.ctx.Err() != nil {
+				releaseUnusedClaims(r.mgr, ts, nil)
+				break
+			}
+			if ts = r.distinctDispatchTargets(ts); len(ts) > 0 {
 				return started, ts, ""
 			}
-			if !time.Now().Before(deadline) {
-				return started, nil, rejected
-			}
 			select {
-			case <-time.After(recheck):
+			case <-time.After(min(recheck, remaining)):
 			case <-r.ctx.Done():
 				return started, nil, rejected
 			}
 		}
+		return started, nil, rejected
 	}
-	return waitForTargets(r.cfg.rt, r.ctx, r.f, r.opts, r.cfg.agent, r.cfg.estMB,
+	return waitForTargets(r.cfg.rt, r.ctx, r.f, opts, r.cfg.agent, r.cfg.estMB,
 		r.cfg.trace, nil, rejected, remaining)
 }
 
