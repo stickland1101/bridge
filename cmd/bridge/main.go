@@ -134,7 +134,7 @@ func usage() {
   bridge docs     bundle [-dir DIR] [-out DIR] [-json]      # 生成租约可读的 executor 指南清单
   bridge tasks    list|show <trace> [-limit 20] [-json]   # trace 级任务历史
   bridge queue    list [-json]                           # exec -wait 跨进程票据
-  bridge laneq    enqueue|list|cancel|serve ...          # lane 持久派发队列
+  bridge laneq    enqueue|list|cancel|serve|inbox-wake ... # lane 持久派发队列 + inbox 唤醒状态
   bridge db       health|migrate|import-laneq|import-relay|import-provider-status  # 统一 DB phase 1（默认关闭）
   bridge branch   cleanup -source BRANCH [-merged-into beta] [-json] # 合入后删源分支 + ls-remote 复核
   bridge dispatch show <dispatch_id> [-json]              # 派发幂等：ledger 事件 + 完成收据（只读）
