@@ -731,14 +731,16 @@ func (c *Collector) Snapshot() Snapshot {
 		}
 	}
 	// 概览在隐藏/删除叠加之后计算，与卡片列表口径同源；live session
-	// registry 与 provider-status 事实源一起传入，缺 colab.json 显式标缺源。
+	// registry 与 provider-status 事实源一起传入，缺 leased 池
+	// (colab/kaggle) 的 provider-status 文件显式标缺源，不按 0 显示。
 	out.Overview = aggregateOverviewWith(out.Backends, overviewSources{
-		Registry:                 c.snap.SessionRegistry,
-		Providers:                c.snap.Providers,
-		CheckColabProviderSource: true,
-		DataSources:              c.snap.DataSources,
-		Reconcile:                c.snap.SessionReconcile,
-		Now:                      out.TS,
+		Registry:                  c.snap.SessionRegistry,
+		Providers:                 c.snap.Providers,
+		CheckColabProviderSource:  true,
+		CheckKaggleProviderSource: true,
+		DataSources:               c.snap.DataSources,
+		Reconcile:                 c.snap.SessionReconcile,
+		Now:                       out.TS,
 	})
 	return out
 }

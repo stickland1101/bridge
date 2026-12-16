@@ -1,6 +1,7 @@
 package dash
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -120,12 +121,18 @@ func aggregateOverview(backends []Backend) *OverviewSummary {
 // provider-status 事实源。aggregateOverview 保持纯卡片聚合（单测兼容），
 // Snapshot 传入这两项以得到 live 会话数与“数据源缺失”显式标记。
 type overviewSources struct {
-	Registry                 *SessionRegistry
-	Providers                []ProviderStatus
-	CheckColabProviderSource bool
-	DataSources              []DataSourceEnvelope
-	Reconcile                *SessionReconciliation
-	Now                      int64
+	Registry  *SessionRegistry
+	Providers []ProviderStatus
+	// CheckColabProviderSource/CheckKaggleProviderSource：leased 两池
+	// (colab/kaggle) 的 provider-status 文件缺失时在池上显式标缺源，
+	// 不按会话 0 显示。local 池无 provider-status 发布契约，其会话源
+	// 是 session registry/本地卡，不在此列（见回测 harness 说明）。
+	// Snapshot 路径两者同为 true；纯卡片聚合 (aggregateOverview) 为 false。
+	CheckColabProviderSource  bool
+	CheckKaggleProviderSource bool
+	DataSources               []DataSourceEnvelope
+	Reconcile                 *SessionReconciliation
+	Now                       int64
 }
 
 func aggregateOverviewWith(backends []Backend, src overviewSources) *OverviewSummary {
@@ -259,16 +266,28 @@ func aggregateOverviewWith(backends []Backend, src overviewSources) *OverviewSum
 		}
 	}
 
-	// provider-status 的 colab.json 是本面板 Colab 会话/容量的数据源。
-	// 文件缺失时不能静默显示 0，必须在池上显式标“数据源缺失”与
-	// sessions_status=no_data（前端据此显示 No Data 而不是 0）。
-	if src.CheckColabProviderSource && !hasColabProviderStatus(src.Providers) {
-		p := &ov.Pools[poolIdx[OverviewPoolColab]]
+	// provider-status 的 <leased-pool>.json 是本面板 Colab/Kaggle 会话/
+	// 容量的数据源。文件缺失时不能静默显示 0，必须在池上显式标“数据源
+	// 缺失”与 sessions_status=no_data（前端据此显示 No Data 而不是 0）。
+	// 两池同口径：此前仅 colab 有此标记，kaggle 缺文件会静默报 0。
+	// registry 已知且该池实活 >0 时会话由 registry 给出，不标缺源
+	// （与旧 colab 守卫一致）；Sessions==0 才标，避免把可信实活降级。
+	for _, chk := range []struct {
+		pool string
+		on   bool
+	}{
+		{OverviewPoolColab, src.CheckColabProviderSource},
+		{OverviewPoolKaggle, src.CheckKaggleProviderSource},
+	} {
+		if !chk.on || hasProviderStatusForPool(src.Providers, chk.pool) {
+			continue
+		}
+		p := &ov.Pools[poolIdx[chk.pool]]
 		if p.Sessions == 0 {
 			p.DataSourceMissing = true
 			p.Incomplete = true
 			p.SessionsStatus = DataSourceStatusNoData
-			p.SessionsError = "provider-status/colab.json 不存在，Colab 会话数未知"
+			p.SessionsError = fmt.Sprintf("provider-status/%s.json 不存在，%s 会话数未知", chk.pool, leasedPoolShortLabel(chk.pool))
 		}
 	}
 	// 每池会话数据源的新鲜度与降级状态：
@@ -290,10 +309,13 @@ func aggregateOverviewWith(backends []Backend, src overviewSources) *OverviewSum
 				p.SessionsError = "探活失败 " + strconv.Itoa(p.Failed) + " 张卡，会话数未知"
 			}
 		}
-		if p.Pool == OverviewPoolColab && p.SessionsStatus == DataSourceStatusOK {
+		// leased 两池 (colab/kaggle) 同口径取 provider 文件age：陈旧文件
+		// 不标缺源（可能只是发布器静默期），但 age 必须显式暴露供前端/
+		// 回测判读；registry 已知时其回退在下方补 local/device 等池。
+		if (p.Pool == OverviewPoolColab || p.Pool == OverviewPoolKaggle) && p.SessionsStatus == DataSourceStatusOK {
 			var updated int64
 			for _, st := range src.Providers {
-				if !isKindOrProvider(st.Provider, "colab") && !strings.HasSuffix(strings.ToLower(st.Path), "colab.json") {
+				if !isKindOrProvider(st.Provider, p.Pool) && !strings.HasSuffix(strings.ToLower(st.Path), p.Pool+".json") {
 					continue
 				}
 				ts := st.UpdatedAt
@@ -347,7 +369,7 @@ func aggregateOverviewWith(backends []Backend, src overviewSources) *OverviewSum
 				notes = append(notes, "会话上限未知（provider sessions.max 为空，未按 0 计）")
 			}
 			if p.DataSourceMissing {
-				notes = append(notes, "数据源缺失（data source missing）：provider-status/colab.json 不存在，Colab 会话数未知，不按 0 显示")
+				notes = append(notes, fmt.Sprintf("数据源缺失（data source missing）：provider-status/%s.json 不存在，%s 会话数未知，不按 0 显示", p.Pool, leasedPoolShortLabel(p.Pool)))
 			}
 			if len(notes) > 0 {
 				p.IncompleteNote = strings.Join(notes, "；")
@@ -359,7 +381,11 @@ func aggregateOverviewWith(backends []Backend, src overviewSources) *OverviewSum
 	if ov.SessionsStatus == "" {
 		if ov.DataSourceMissing {
 			ov.SessionsStatus = DataSourceStatusNoData
-			ov.SessionsError = "provider-status/colab.json 不存在，Colab 会话数未知"
+			missingPool := OverviewPoolColab
+			if len(ov.DataSourceMissingPools) > 0 {
+				missingPool = ov.DataSourceMissingPools[0]
+			}
+			ov.SessionsError = fmt.Sprintf("provider-status/%s.json 不存在，%s 会话数未知", missingPool, leasedPoolShortLabel(missingPool))
 		} else {
 			ov.SessionsStatus = DataSourceStatusOK
 		}
@@ -377,23 +403,40 @@ func aggregateOverviewWith(backends []Backend, src overviewSources) *OverviewSum
 	return ov
 }
 
-// hasColabProviderStatus 判断 discovery 到的 provider-status 事实源里是否
-// 真有 Colab 文件/条目（不能只看目录存在：目录在但 colab.json 缺失仍是缺源）。
+// leasedPoolShortLabel 是缺源文案里的短池名（与旧 Colab 文案一致）。
+func leasedPoolShortLabel(pool string) string {
+	switch pool {
+	case OverviewPoolKaggle:
+		return "Kaggle"
+	default:
+		return "Colab"
+	}
+}
+
+// hasColabProviderStatus 保留旧名（单测/兼容），语义=colab 池专查。
 func hasColabProviderStatus(statuses []ProviderStatus) bool {
+	return hasProviderStatusForPool(statuses, OverviewPoolColab)
+}
+
+// hasProviderStatusForPool 判断 discovery 到的 provider-status 事实源里
+// 是否真有该 leased 池文件/条目（不能只看目录存在：目录在但
+// <pool>.json 缺失仍是缺源；文件存在但 backends 为空则不算缺源）。
+func hasProviderStatusForPool(statuses []ProviderStatus, pool string) bool {
+	wantFile := pool + ".json"
 	for i := range statuses {
 		st := &statuses[i]
-		if isKindOrProvider(st.Provider, "colab") {
+		if isKindOrProvider(st.Provider, pool) {
 			return true
 		}
 		base := strings.ToLower(strings.TrimSpace(st.Path))
 		if idx := strings.LastIndexAny(base, "/\\"); idx >= 0 {
 			base = base[idx+1:]
 		}
-		if base == "colab.json" {
+		if base == wantFile {
 			return true
 		}
 		for j := range st.Backends {
-			if overviewPoolOf(&Backend{Name: st.Backends[j].Name, Provider: st.Provider}) == OverviewPoolColab {
+			if overviewPoolOf(&Backend{Name: st.Backends[j].Name, Provider: st.Provider}) == pool {
 				return true
 			}
 		}
