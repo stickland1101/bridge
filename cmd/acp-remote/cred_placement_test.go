@@ -2,14 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/credtools"
+	"github.com/stickland1101/bridge/internal/preflight"
+	"github.com/stickland1101/bridge/internal/server"
 )
 
 func TestPlacementMintFourExactRepos(t *testing.T) {
@@ -87,10 +95,83 @@ func TestPlacementMintFourExactRepos(t *testing.T) {
 		cfg.LeaseTokenFiles["owner/colab-lab.git"] = cfg.LeaseTokenFiles["owner/bridge.git"]
 		r := stage7Runner(cfg, "trace-cross", "lane-cross")
 		r.noteSessionCwd(filepath.Join(root, "colab-lab"))
-		if _, h, err := r.mintDispatchCredential(ctx, stage7Target("destination"), nil, true); h != nil || err == nil || !strings.Contains(err.Error(), "outside the lease binding") {
+		_, h, err := r.mintDispatchCredential(ctx, stage7Target("destination"), nil, true)
+		var denial *credbroker.LeaseClientError
+		if h != nil || !errors.As(err, &denial) || denial.Status != http.StatusForbidden || denial.Code != credbroker.CodeLeaseScopeDenied {
 			t.Fatalf("wrong parent was not rejected: %v", err)
 		}
 	})
+}
+
+func TestPlacementClientVerifiesDirectLease(t *testing.T) {
+	const token = "fixture-executor-signing-key"
+	t.Setenv("BRIDGE_RUNTIME_ID", "lease-a")
+	s := server.New(server.Config{Name: "worker", Token: token})
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/v1/health" {
+			// Keep the unsigned health snapshot unchanged even after rotation.
+			_ = json.NewEncoder(w).Encode(client.Health{OK: true, RuntimeID: "lease-a"})
+			return
+		}
+		s.Handler().ServeHTTP(w, req)
+	}))
+	defer h.Close()
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "backends.json")
+	pol := executorPolicy{Name: "worker", TokenFile: "/unmounted-host/worker.token"}
+	pol.Listen.Backend = h.Listener.Addr().(*net.TCPAddr).Port
+	writePlacementPolicy(t, root, "worker", pol)
+	writeKey := func(key string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "worker.token"), []byte(key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeKey(token)
+	target := stage7Target("lease-a")
+	target.Lease.Backend = "worker"
+	target.Backend = client.Backend{Name: "pool", URL: "http://proxy.invalid", FallbackURL: h.URL,
+		Token: "pool-key", Env: map[string]string{"GH_TOKEN": "old", credbroker.EnvCredToken: "old", "TERM": "dumb"}}
+	c, _, err := verifyPlacementTarget(context.Background(), cfgPath, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.B.Name != "worker" || c.B.URL != h.URL || c.B.FallbackURL != "" || len(c.B.Env) != 1 || c.B.Env["TERM"] != "dumb" {
+		t.Fatal("verified client retained proxy routing or credentials")
+	}
+
+	refuse := func(target preflight.Target, reason string) {
+		t.Helper()
+		if c, _, err := verifyPlacementTarget(context.Background(), cfgPath, target); c != nil || err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("want refusal %q, got %v", reason, err)
+		}
+	}
+	wrongLease := target
+	wrongLease.Lease.ID = "different"
+	refuse(wrongLease, "direct health")
+	t.Setenv("BRIDGE_RUNTIME_ID", "lease-b")
+	refuse(target, "HTTP 409")
+	t.Setenv("BRIDGE_RUNTIME_ID", "lease-a")
+	writeKey("wrong-fixture-executor-signing-key")
+	refuse(target, "HTTP 401")
+	writeKey(token)
+	writePlacementPolicy(t, root, "duplicate-port", pol)
+	refuse(target, "no unique direct executor policy")
+}
+
+func writePlacementPolicy(t *testing.T, cfgDir, name string, pol executorPolicy) {
+	t.Helper()
+	dir := filepath.Join(cfgDir, "executors")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPlacementRepoNeverGuessesFromDeclaration(t *testing.T) {

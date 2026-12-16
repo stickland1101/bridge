@@ -13,10 +13,12 @@
 - 正常远端启动先放置并签发，再收到 ACP `session/new`；若进程 `-cwd` 只是占位，启动时不能依赖稍后才到的 `params.cwd` 作目标仓证明。
 - 签名路由前，通用代理按连接换租，健康快照和 sticky trace 不能保证 PUT、checkout 探针和 WebSocket 落在同一租约。旧 gate 还在签发/上传私有 env 前探测 origin，workspace 归档又不含 `.git`。影响是下发丢失或误判认证；runner 应使用同一签名落点，先下发本次票，再做受认证的 origin 探针，缺 checkout 时保留明确的就绪失败。
 - 网关中断、租约迁移后，未提交的 runner 草稿和旧隔离目录未保留。当前 `65075eb6c129` 有容器标记，`/work`、`/tmp` 均为 overlay（107 GiB 可用），无 `/work/bridge/.git`、无 GitHub rewrite；认证 `/v1/capability/self` 返回 `stickland1101/bridge.git / pi-remote / lease-cred-prod-20261214`。隔离树由认证远端恢复，不把丢失的草稿算作交付。后续按块推 checkpoint。
-- `lane_notify blocked` 未送达：`/tmp/.pi/mcp.json` 的 `/usr/local/bin/codeg-mcp` 启动报 `ENOENT`。影响是本轮无新的 inbox 回执；按 `docs/lane-notify-inbox.md` 在此记录，请 keeper 核查迁移后的 wrapper 下发。最后已知回执为 seq 9 `CAPMINT-V2-0349-TRANSPORT-VERIFIED`（`milestone`）。
+- `65075eb6c129` 的 `lane_notify blocked` 未送达，配置的 `/usr/local/bin/codeg-mcp` 缺失。下一租约 `e258c9f69d83` 已送达 seq 10 `CAPMINT-V2-0349-RUNNER-TREE-LOST` 和 seq 11 `CAPMINT-V2-0349-RUNNER-REPO-CHECKPOINT`（`milestone`）。再次迁移到 `c31598801ee0` 后旧隔离树不可见；有容器标记和 `/work` overlay（106 GiB 可用），无共享 `.git`、无 GitHub rewrite，认证自检仍只绑 `stickland1101/bridge.git / pi-remote / lease-cred-prod-20261214`。从认证远端恢复 `6d8e130609a6b88994d6c456eb08c5ecac339a05`。当前 `codeg-mcp` 和 `lane_notify` 再次不可用，配置入口缺失（未送达新通知）；按 `docs/lane-notify-inbox.md` 记录，请 keeper 核查迁移后的 wrapper 下发。
+- Runner 首轮跨仓用例的失败是测试依赖了旧提示文本；broker 实际返回 HTTP 403 `lease-scope-denied`，无错仓票。现改为断言结构化拒绝码。
 
 ## 已恢复的检查点
 
 - Broker：`178579487a5cacc9b84060ba423b68c57d77f951`（exact repo 和落点签发）。历史实跑 `go test ./internal/credbroker -run 'Placement' -count=1` 通过。
 - Transport：`e41a88996639b8d9dde3740ef4c19f356f978eb2`（签名 backend/lease 约束）。本轮通过认证 `git ls-remote` 从该头恢复。历史测试日志有 `internal/server` `ok`；摘录没有完整命令，本轮会重新回归。
+- Runner 锁仓 / 签发检查点：认证远端 `6d8e130609a6b88994d6c456eb08c5ecac339a05`。本轮实跑 `go test ./cmd/acp-remote ./internal/router -run 'TestPlacement|TestCapabilityOnly|TestCredCanaryGateEmptyGrants|TestResolveTokenFile|TestLeaseDirect' -count=1`，两包均 `ok`（退出 0）。包含四仓策略、改仓拒绝、仅用落点自己的 HMAC 密钥、健康正确但签名错绑被拒（409）、密钥错误被拒（401）、共用直连端口被拒。
 - 现网仍只实证旧 `bridge` 票；另三仓曾返回 `repo-not-allowed`。此记录不表示新票的四仓 clone、`fix/*` push 或迁移已经验收。

@@ -3874,9 +3874,11 @@ func ensureArtifacts(ctx context.Context, c *client.Client, manifestPath, adapte
 // 拒绝含 "/" 或 ".." 的输入穿越出 executors 目录。
 var leaseBackendRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
-// executorPolicy 是 relay 策略文件的最小子集：只需要直连端口。
+// executorPolicy 是 relay 策略文件中直连和认证所需的最小子集。
 type executorPolicy struct {
-	Listen struct {
+	Name      string `json:"name"`
+	TokenFile string `json:"token_file"`
+	Listen    struct {
 		Backend int `json:"backend"`
 	} `json:"listen"`
 }
@@ -3899,17 +3901,22 @@ type executorPolicy struct {
 //
 // 策略目录是 backends.json 的同级 executors/（与 relay 共用同一份事实源）。
 func leaseDirectURL(cfgPath, leaseBackend string) (string, bool) {
+	_, direct, ok := leaseDirectPolicy(cfgPath, leaseBackend)
+	return direct, ok
+}
+
+func leaseDirectPolicy(cfgPath, leaseBackend string) (executorPolicy, string, bool) {
 	if !leaseBackendRe.MatchString(leaseBackend) {
-		return "", false
+		return executorPolicy{}, "", false
 	}
 	dir := filepath.Join(filepath.Dir(cfgPath), "executors")
 	pol, err := readExecutorPolicy(filepath.Join(dir, leaseBackend+".json"))
 	if err != nil || pol.Listen.Backend <= 0 || pol.Listen.Backend > 65535 {
-		return "", false
+		return executorPolicy{}, "", false
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return "", false
+		return executorPolicy{}, "", false
 	}
 	shared := 0
 	for _, e := range entries {
@@ -3923,11 +3930,11 @@ func leaseDirectURL(cfgPath, leaseBackend string) (string, bool) {
 		if other.Listen.Backend == pol.Listen.Backend {
 			shared++
 			if shared > 1 {
-				return "", false
+				return executorPolicy{}, "", false
 			}
 		}
 	}
-	return fmt.Sprintf("http://127.0.0.1:%d", pol.Listen.Backend), true
+	return pol, fmt.Sprintf("http://127.0.0.1:%d", pol.Listen.Backend), true
 }
 
 func readExecutorPolicy(path string) (executorPolicy, error) {

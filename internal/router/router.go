@@ -156,7 +156,7 @@ type Router struct {
 	clients map[string]*client.Client
 }
 
-// resolveTokenFile 解析 token_file 的实际路径。
+// ResolveTokenFile 解析 token_file 的实际路径。
 //
 // backends.json 里的 token_file 通常写成宿主绝对路径（如
 // /home/collin/.config/bridge/ecs.token）。当 bridge 被容器化、配置目录被挂载到
@@ -170,7 +170,7 @@ type Router struct {
 //  3. 原路径不可用且为绝对路径 → 回退到「配置文件所在目录 / 同名文件」，
 //     这正是容器挂载后密钥文件实际所在的位置；
 //  4. 仍不可用 → 返回原路径（保持原有报错/降级行为）。
-func resolveTokenFile(configPath, tokenFile string) string {
+func ResolveTokenFile(configPath, tokenFile string) string {
 	if tokenFile == "" {
 		return ""
 	}
@@ -232,7 +232,7 @@ func normalizeConfig(cfg *Config, path string) {
 			b.Token = os.Getenv(b.TokenEnv)
 		}
 		if b.Token == "" && b.TokenFile != "" {
-			b.TokenFile = resolveTokenFile(path, b.TokenFile)
+			b.TokenFile = ResolveTokenFile(path, b.TokenFile)
 			if raw, err := os.ReadFile(b.TokenFile); err == nil {
 				b.Token = strings.TrimSpace(string(raw))
 			}

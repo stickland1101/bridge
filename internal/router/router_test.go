@@ -253,18 +253,18 @@ func TestResolveTokenFileFallbackToConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostAbs := filepath.Join(dir, "nonexistent-host", "ecs.token")
-	got := resolveTokenFile(cfgPath, hostAbs)
+	got := ResolveTokenFile(cfgPath, hostAbs)
 	if got != tokenPath {
 		t.Fatalf("期望回退到配置同目录 %s，得到 %s", tokenPath, got)
 	}
 	// 原路径可用时必须原样返回（宿主行为不变）。
-	real := resolveTokenFile(cfgPath, tokenPath)
+	real := ResolveTokenFile(cfgPath, tokenPath)
 	if real != tokenPath {
 		t.Fatalf("原路径可用应原样返回，得到 %s", real)
 	}
 	// 两者都不存在时保持原路径，不改变既有降级行为。
 	missing := "/no/such/dir/nope.token"
-	if r := resolveTokenFile(cfgPath, missing); r != missing {
+	if r := ResolveTokenFile(cfgPath, missing); r != missing {
 		t.Fatalf("都不可用应返回原路径，得到 %s", r)
 	}
 }
