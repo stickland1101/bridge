@@ -232,7 +232,7 @@ class McpRelayOverridePersistTest(unittest.TestCase):
 
     def _fake_live_run(self, container, sha256, tools, blocked, env_blocked=None,
                        extra_mounts=None, broker_tools=None,
-                       lane_notify_callable=True, env_skip_check=False):
+                       lane_notify_callable=True, env_skip_check=False, override=None):
         env_list = [
             "CODEG_MCP_BIN=" + check.BAKED_PATH,
             "CODEG_MCP_RELAY_BLOCKED_TOOLS=" + (
@@ -266,7 +266,37 @@ class McpRelayOverridePersistTest(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 127, "", "unexpected cmd")
 
         with mock.patch.object(check, "_run", side_effect=fake_run):
-            return check.live_errors(container, _REPO)
+            return check.live_errors(container, _REPO, override=override)
+
+    def _second_deploy_override(self):
+        tmp = tempfile.TemporaryDirectory(prefix='second-deploy-override-')
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name).resolve() / 'deploy-overrides/codeg-mcp-workspace.py'
+        path.parent.mkdir()
+        shutil.copyfile(_HERE / 'codeg-mcp-workspace.py', path)
+        path.chmod(0o755)
+        return path
+
+    def test_second_deploy_requires_exact_readonly_bind(self):
+        path = self._second_deploy_override()
+        valid = dict(Type='bind', Source=str(path), Destination=check.BAKED_PATH, RW=False)
+        shadow = dict(Type='bind', Source='/var/other', Destination='/usr/local/bin', RW=False)
+        for mounts, want in (([valid], True), ([], False), ([dict(valid, RW=True)], False),
+                             ([valid, valid], False), ([valid, shadow], False),
+                             ([dict(valid, Source='/var/wrong')], False)):
+            with self.subTest(mounts=mounts):
+                errors = self._fake_live_run('bridge-mcp-relay', self._repo_sha(), ['lane_notify'],
+                                             list(check.EXPECTED_BLOCKED), extra_mounts=mounts, override=path)
+                self.assertEqual(want, not errors, errors)
+
+    def test_second_deploy_override_content_and_no_symlink(self):
+        path = self._second_deploy_override()
+        self.assertEqual([], check.override_file_errors(path, _REPO))
+        path.write_text('# stale')
+        self.assertIn('does not match', check.override_file_errors(path, _REPO)[0])
+        path.unlink()
+        path.symlink_to(_HERE / 'codeg-mcp-workspace.py')
+        self.assertIn('non-symlink', check.override_file_errors(path, _REPO)[0])
 
     def _repo_sha(self):
         return hashlib.sha256(

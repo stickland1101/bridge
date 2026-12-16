@@ -2,7 +2,8 @@
 """Bad-spec injection regression + baseline/candidate bilateral reconciliation.
 
 Runs entirely against a fake docker/curl shim; it never touches a real daemon.
-No timed waits, no repeated attempts, no omitted cases, no relaxed assertions.
+Never contacts Docker. Fixture state keeps separate names for the production,
+smoke, and rollback containers so the order of mutations can be asserted.
 """
 
 from __future__ import annotations
@@ -19,97 +20,104 @@ ROOT = Path(__file__).resolve().parent.parent
 GUARD = ROOT / "deploy" / "relay-spec-guard.py"
 SPEC = ROOT / "deploy" / "watchdog" / "canonical" / "relay-rebuild-spec.json"
 
-FAKE_DOCKER = r'''#!/bin/sh
-set -eu
-TMP="__TMP__"
-STATE="$TMP/state.json"
-CMD="${1:-}"
-case "$CMD" in
-  inspect)
-    [ "${2:-}" = "bridge-relay" ] || { echo "unexpected inspect target: ${2:-}" >&2; exit 90; }
-    /bin/cat "$STATE"
-    /bin/cat "$TMP/inspect_rc" 2>/dev/null || true
-    ;;
-  ps)
-    /bin/echo "fake-ps-bridge-relay"
-    ;;
-  rm)
-    [ "${2:-}" = "-f" ] && [ "${3:-}" = "bridge-relay" ] || { echo "unexpected rm" >&2; exit 90; }
-    /bin/echo '{"Config":{},"HostConfig":{},"Image":"","_exists":false,"_inspect_rc":1}' > "$STATE"
-    ;;
-  run)
-    shift
-    /bin/echo "$@" >> "$TMP/run-args.txt"
-    user=""; home=""; envs=""; network=""; restart=""; init=false; entrypoint=""; image=""; cmd=""; compose=false
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --user) user="$2"; shift 2 ;;
-        --network) network="$2"; shift 2 ;;
-        --restart) restart="$2"; shift 2 ;;
-        --init) init=true; shift ;;
-        --entrypoint) entrypoint="$2"; shift 2 ;;
-        -e) case "$2" in HOME=*) home="${2#HOME=}" ;; esac; envs="$envs${envs:+|}$2"; shift 2 ;;
-        -v|--health-cmd|--health-interval|--health-timeout|--health-retries|--health-start-period|--tmpfs|--cap-drop|--security-opt|--pids-limit|--stop-timeout) shift 2 ;;
-        -d|--read-only) shift ;;
-        --name) shift 2 ;;
-        *) if [ -z "$image" ]; then image="$1"; else cmd="$cmd $1"; fi; shift ;;
-      esac
-    done
-    /usr/bin/python3 - "$STATE" "$user" "$home" "$envs" "$network" "$restart" "$init" "$entrypoint" "$image" "$cmd" <<'PY'
-import json, sys
-p, user, home, envs, network, restart, init, entrypoint, image, cmd = sys.argv[1:]
-doc = {
-  "Config": {
-    "User": user,
-    "Env": [e for e in envs.split("|") if e],
-    "Entrypoint": [entrypoint],
-    "Cmd": cmd.split(),
-    "Labels": {},
-    "Healthcheck": {"Test": ["CMD", "/usr/local/bin/healthcheck"]},
-    "Image": image,
-  },
-  "HostConfig": {
-    "NetworkMode": network,
-    "RestartPolicy": {"Name": restart},
-    "Init": init == "true",
-    "ReadonlyRootfs": True,
-    "PidsLimit": 256,
-    "StopTimeout": 15,
-    "Binds": [
-      "/home/collin/.config/bridge:/home/bridge/.config/bridge:ro",
-      "/home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw",
-    ],
-    "Tmpfs": ["/tmp"],
-    "CapDrop": ["ALL"],
-    "SecurityOpt": ["no-new-privileges:true"],
-  },
-  "Image": image,
-  "_exists": True,
-  "_inspect_rc": 0,
-}
-open(p, "w").write(json.dumps(doc))
-PY
-    ;;
-  exec)
-    [ "${2:-}" = "bridge-relay" ] || exit 90
-    /usr/bin/python3 - "$STATE" <<'PY'
-import json, sys
-doc = json.load(open(sys.argv[1]))
-env = dict(e.split("=", 1) for e in doc["Config"]["Env"] if "=" in e)
-if doc["Config"].get("User") != "1000:1000":
-    print("UID=" + str(doc["Config"].get("User")) + " want=1000")
-    raise SystemExit(2)
-if env.get("HOME") != "/home/bridge":
-    print("HOME=" + repr(env.get("HOME")) + " want=/home/bridge")
-    raise SystemExit(3)
-if not doc.get("_token_ok", True):
-    print("token_file under /home/bridge/.config/bridge not readable")
-    raise SystemExit(4)
-print("UID=1000 HOME=/home/bridge token_file=OK")
-PY
-    ;;
-  *) echo "unsupported fake docker cmd: $CMD" >&2; exit 90 ;;
-esac
+CANDIDATE = 'ghcr.io/stickland1101/bridge-relay@sha256:' + 'a' * 64
+FAKE_DOCKER = r'''#!__PYTHON__
+import json, shlex, sys
+from pathlib import Path
+
+op, *args = sys.argv[1:]
+root = Path(__file__).parent
+with (root / 'docker.log').open('a') as log:
+    print(shlex.join([op, *args]), file=log)
+
+def path(name):
+    assert name.startswith('bridge-relay'), name
+    return root / (name + '.json')
+
+def load(name):
+    if not path(name).exists():
+        raise SystemExit(1)
+    return json.loads(path(name).read_text())
+
+def save(name, doc):
+    path(name).write_text(json.dumps(doc))
+
+def failed(key):
+    return (root / key).exists()
+
+if op == 'inspect':
+    print(json.dumps([load(args[0])]))
+elif op == 'ps':
+    print('fake-ps-bridge-relay')
+elif op == 'rename':
+    if path(args[1]).exists() or (args[1] == 'bridge-relay' and failed('restore-rename-fail')):
+        raise SystemExit(1)
+    path(args[0]).rename(path(args[1]))
+elif op in ('stop', 'start'):
+    name = args[0]
+    doc = load(name)
+    doc['State']['Running'] = op == 'start'
+    save(name, doc)
+elif op == 'rm':
+    assert args[0] == '-f'
+    path(args[1]).unlink(missing_ok=True)
+elif op == 'run':
+    with (root / 'run-args.txt').open('a') as log:
+        print(shlex.join(args), file=log)
+    flags = {'-d', '--pull=never', '--init', '--read-only'}
+    opts = {}
+    i = 0
+    while args[i].startswith('-'):
+        if args[i] in flags:
+            opts[args[i]] = True
+            i += 1
+        else:
+            opts.setdefault(args[i], []).append(args[i + 1])
+            i += 2
+    val = lambda k: opts[k][0]
+    name = val('--name')
+    smoke = name.startswith('bridge-relay-smoke-')
+    assert val('--env-file') == '/home/collin/.config/bridge/relay.env'
+    assert '--pull=never' in opts
+    assert val('--user') == '1000:1000'
+    assert int(val('--memory')) == 536870912
+    if smoke:
+        assert val('--network') == 'none' and val('--restart') == 'no'
+        assert len(opts['--mount']) == 1 and opts['--mount'][0].endswith(',readonly')
+        assert any('/.local/state/bridge:rw,uid=1000,gid=1000' in p for p in opts['--tmpfs'])
+        if failed('smoke-start-fail'):
+            raise SystemExit(1)
+    elif failed('production-start-fail'):
+        raise SystemExit(1)
+    mounts = []
+    for spec in opts['--mount']:
+        _, src, dst, *ro = spec.split(',')
+        mounts.append(dict(Type='bind', Source=src[4:], Destination=dst[4:], RW=not ro))
+    save(name, {
+        'Config': {'User': val('--user'), 'Env': opts['-e'],
+                   'Labels': dict(x.split('=', 1) for x in opts.get('--label', [])),
+                   'Entrypoint': opts['--entrypoint'], 'Cmd': args[i + 1:], 'Image': args[i],
+                   'StopTimeout': int(val('--stop-timeout')),
+                   'Healthcheck': {'Test': ['CMD-SHELL', val('--health-cmd')]}},
+        'HostConfig': {'NetworkMode': val('--network'), 'RestartPolicy': {'Name': val('--restart')},
+                       'Init': opts['--init'], 'ReadonlyRootfs': opts['--read-only'],
+                       'PidsLimit': int(val('--pids-limit')), 'Memory': int(val('--memory')),
+                       'Tmpfs': {p: '' for p in opts['--tmpfs']}, 'CapDrop': opts['--cap-drop'],
+                       'SecurityOpt': opts['--security-opt']},
+        'Mounts': mounts, 'Image': 'sha256:' + 'b' * 64, 'State': {'Running': True},
+    })
+elif op == 'exec':
+    name = args[0]
+    doc = load(name)
+    assert doc['State']['Running']
+    if name.startswith('bridge-relay-smoke-'):
+        assert args[1:] == ['/bin/sh', '-ec',
+                            'test -s "/home/bridge/.local/state/bridge/relay-status.json" && /usr/local/bin/healthcheck']
+    elif args[1] != '/usr/local/bin/healthcheck':
+        assert doc['Config']['User'] == '1000:1000' and 'HOME=/home/bridge' in doc['Config']['Env']
+        print('UID=1000 HOME=/home/bridge token_file=OK')
+else:
+    raise AssertionError(op)
 '''
 
 FAKE_CURL = r'''#!/bin/sh
@@ -128,10 +136,12 @@ def write_text(path: Path, text: str, mode: int = 0o644) -> None:
 
 
 def good_state() -> dict[str, Any]:
+    spec = json.loads(SPEC.read_text())
     return {
         "Config": {
             "User": "1000:1000",
-            "Env": ["HOME=/home/bridge", "RELAY_HEALTH_PORTS=18880,18881,18882"],
+            "Env": [f"{key}={value}" for key, value in spec['env'].items()],
+            "StopTimeout": 15,
             "Entrypoint": ["/usr/local/bin/entrypoint"],
             "Cmd": ["relay"],
             "Labels": {},
@@ -144,19 +154,15 @@ def good_state() -> dict[str, Any]:
             "Init": True,
             "ReadonlyRootfs": True,
             "PidsLimit": 256,
-            "StopTimeout": 15,
-            "Binds": [
-                "/home/collin/.config/bridge:/home/bridge/.config/bridge:ro",
-                "/home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw",
-            ],
-            "Tmpfs": ["/tmp"],
+            "Memory": 536870912,
+            "Tmpfs": {"/tmp": ""},
             "CapDrop": ["ALL"],
             "SecurityOpt": ["no-new-privileges:true"],
         },
-        "Image": "ghcr.io/stickland1101/bridge-relay:latest",
-        "_exists": True,
-        "_inspect_rc": 0,
-        "_token_ok": True,
+        "Mounts": [dict(Type='bind', Source=m['source'], Destination=m['target'], RW=m['mode'] == 'rw')
+                   for m in spec['mounts']],
+        "Image": "sha256:" + "c" * 64,
+        "State": {"Running": True},
     }
 
 
@@ -180,14 +186,14 @@ def drift_state() -> dict[str, Any]:
 
 
 def set_state(tmp: Path, state: dict[str, Any]) -> None:
-    (tmp / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    rc_file = tmp / "inspect_rc"
-    if rc_file.exists():
-        rc_file.unlink()
+    for path in tmp.glob('bridge-relay*.json'):
+        path.unlink()
+    (tmp / 'bridge-relay.json').write_text(json.dumps(state), encoding='utf-8')
 
 
 def guard_env(tmp: Path, spec_override: Path | None = None) -> dict[str, str]:
     env = os.environ.copy()
+    env.pop('BRIDGE_RELAY_IMAGE', None)
     env.update({
         "RELAY_SPEC_GUARD_DOCKER": str(tmp / "docker"),
         "RELAY_SPEC_GUARD_CURL": str(tmp / "curl"),
@@ -212,7 +218,7 @@ def invoke_guard(tmp: Path, mode: str, spec_override: Path | None = None,
 
 def capture_guard(tmp: Path, mode: str, spec_override: Path | None = None,
                   extra: list[str] | None = None,
-                  manual: bool = False) -> tuple[int, str, str]:
+                  manual: bool = False, image: str | None = None) -> tuple[int, str, str]:
     cmd = [sys.executable, str(GUARD), mode]
     if spec_override is not None:
         cmd += ["--spec", str(spec_override)]
@@ -221,7 +227,9 @@ def capture_guard(tmp: Path, mode: str, spec_override: Path | None = None,
     env = guard_env(tmp, spec_override)
     if manual:
         env["RELAY_SPEC_GUARD_MANUAL_BYPASS"] = "1"
-    proc = subprocess.run(cmd, text=True, capture_output=True, env=env, check=False)
+    if image:
+        env['BRIDGE_RELAY_IMAGE'] = image
+    proc = subprocess.run(cmd, text=True, capture_output=True, env=env, check=False, timeout=25)
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -323,7 +331,7 @@ def line(label: str, ok: bool, detail: str = "") -> None:
 
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="relay-spec-guard-regress-"))
-    write_text(tmp / "docker", FAKE_DOCKER.replace("__TMP__", str(tmp)), 0o755)
+    write_text(tmp / 'docker', FAKE_DOCKER.replace('__PYTHON__', sys.executable), 0o755)
     write_text(tmp / "curl", FAKE_CURL.replace("__TMP__", str(tmp)), 0o755)
     (tmp / "curl_mode").write_text("200", encoding="utf-8")
     run_args = tmp / "run-args.txt"
@@ -333,6 +341,8 @@ def main() -> int:
     cases = [
         ("missing_HOME", inject_missing_home, "env.HOME"),
         ("user_root", inject_root_user, "runtime.user"),
+        ('missing_env_file', lambda d: d.pop('env_file'), 'env_file'),
+        ('unbounded_memory', lambda d: d['runtime'].pop('memory_bytes'), 'runtime.memory_bytes'),
         ("compose_path", inject_compose_path, "compose"),
         ("url_missing_port", inject_url_missing_port, "probes.health_urls"),
         ("url_extra_unknown", inject_url_extra_unknown, "probes.health_urls"),
@@ -365,12 +375,18 @@ def main() -> int:
 
     print("=== DRIFT SELF-HEAL ===")
     set_state(tmp, drift_state())
-    rc, stdout, stderr = capture_guard(tmp, "guard")
-    snapshots = sorted(evidence.glob("*-bridge-relay-inspect.json")) if evidence.exists() else []
-    run_count = len(run_args.read_text(encoding="utf-8").splitlines()) if run_args.exists() else 0
-    line("drift guard self-heals", rc == 0, f"rc={rc} stderr={stderr.strip()[:160]}")
-    line("old inspect snapshot retained", bool(snapshots), f"snapshots={[p.name for p in snapshots]}")
-    line("canonical docker run issued once", run_count == 1, f"run_count={run_count}")
+    rc, stdout, stderr = capture_guard(tmp, 'guard', image=CANDIDATE)
+    snapshots = sorted(evidence.glob('*-bridge-relay-inspect.json')) if evidence.exists() else []
+    commands = (tmp / 'docker.log').read_text().splitlines()
+    run_count = len(run_args.read_text().splitlines()) if run_args.exists() else 0
+    line('drift guard self-heals', rc == 0, f'rc={rc} stderr={stderr.strip()[:160]}')
+    line('private old inspect snapshot retained', bool(snapshots) and snapshots[0].stat().st_mode & 0o077 == 0)
+    line('one isolated smoke before one production run', run_count == 2
+         and next(i for i, c in enumerate(commands) if c.startswith('rm -f bridge-relay-smoke-'))
+         < next(i for i, c in enumerate(commands) if c.startswith('rename bridge-relay '))
+         < next(i for i, c in enumerate(commands) if c.startswith('run ') and '--network host' in c))
+    line('old relay is retained stopped', len(list(tmp.glob('bridge-relay-previous-*.json'))) == 1
+         and not json.loads(next(tmp.glob('bridge-relay-previous-*.json')).read_text())['State']['Running'])
     line("compose path absent from run args",
          run_args.exists() and "compose.relay.yml" not in run_args.read_text(encoding="utf-8"))
 
@@ -387,17 +403,51 @@ def main() -> int:
     if run_args.exists():
         run_args.unlink()
     legacy = good_state()
-    legacy["Config"]["Env"] = ["HOME=/home/bridge", "RELAY_HEALTH_PORTS=18881"]
+    legacy['Config']['Env'] = [v if not v.startswith('RELAY_HEALTH_PORTS=') else 'RELAY_HEALTH_PORTS=18881'
+                               for v in legacy['Config']['Env']]
     set_state(tmp, legacy)
-    rc, stdout, stderr = capture_guard(tmp, "guard")
+    rc, stdout, stderr = capture_guard(tmp, 'guard', image=CANDIDATE)
     run_count = len(run_args.read_text(encoding="utf-8").splitlines()) if run_args.exists() else 0
     args = run_args.read_text(encoding="utf-8") if run_args.exists() else ""
     line("18881-only container detected as drift",
          "GUARD-ALERT" in stderr and "Config.Env[RELAY_HEALTH_PORTS]" in stderr,
          f"stderr={stderr.strip()[:160]}")
     line("self-heal rebuilds with three relay groups",
-         rc == 0 and run_count == 1 and "RELAY_HEALTH_PORTS=18880,18881,18882" in args,
+         rc == 0 and run_count == 2 and "RELAY_HEALTH_PORTS=18880,18881,18882" in args,
          f"rc={rc} run_count={run_count} args={args.strip()[:160]}")
+
+    print('=== CANDIDATE/RECOVERY FAIL-CLOSED ===')
+    previous = 'bridge-relay-previous-123456abcdef'
+    extra = ['--previous', previous]
+    old = good_state()
+    set_state(tmp, old)
+    (tmp / 'docker.log').unlink()
+    rc, _, stderr = capture_guard(tmp, 'rebuild', extra=extra)
+    line('mutable tag rejected before Docker', rc != 0 and 'IMAGE-REJECT' in stderr
+         and not (tmp / 'docker.log').exists())
+    rc, _, stderr = capture_guard(tmp, 'rebuild', extra=['--previous', 'other'], image=CANDIDATE)
+    line('invalid rollback name rejected', rc != 0 and '--previous requires rebuild' in stderr)
+    (tmp / 'smoke-start-fail').touch()
+    rc, _, stderr = capture_guard(tmp, 'rebuild', extra=extra, image=CANDIDATE)
+    line('failed smoke never renames/stops old relay', rc != 0 and 'RELAY-SMOKE-FAIL' in stderr
+         and all(not c.startswith(('rename ', 'stop ')) for c in (tmp / 'docker.log').read_text().splitlines()))
+    (tmp / 'smoke-start-fail').unlink()
+    (tmp / 'production-start-fail').touch()
+    rc, _, stderr = capture_guard(tmp, 'rebuild', extra=extra, image=CANDIDATE)
+    line('failed replacement restores exact old container', rc != 0 and 'rename_rc=0 start_rc=0' in stderr
+         and json.loads((tmp / 'bridge-relay.json').read_text()) == old and not (tmp / (previous + '.json')).exists())
+    (tmp / 'restore-rename-fail').touch()
+    rc, _, stderr = capture_guard(tmp, 'rebuild', extra=extra, image=CANDIDATE)
+    line('restore rename failure keeps original running under recorded name',
+         rc != 0 and 'rename_rc=1 start_rc=0' in stderr
+         and json.loads((tmp / (previous + '.json')).read_text()) == old)
+    (tmp / 'restore-rename-fail').unlink()
+    (tmp / 'production-start-fail').unlink()
+    invalid = good_state()
+    invalid['HostConfig']['Memory'] = 0
+    set_state(tmp, invalid)
+    rc, _, stderr = capture_guard(tmp, 'check')
+    line('inspect catches missing memory limit', rc != 0 and 'HostConfig.Memory' in stderr)
 
     print("=== PROBE FAILURE (EACH PORT PROBED ONCE) ===")
     if curl_args.exists():
@@ -414,6 +464,12 @@ def main() -> int:
          all(p in curls for p in ("18880", "18881", "18882"))
          and curls.index("18880") < curls.index("18881") < curls.index("18882"),
          f"curls={curls.strip()!r}")
+    old = good_state()
+    set_state(tmp, old)
+    rc, _, stderr = capture_guard(tmp, 'rebuild', image=CANDIDATE)
+    line('failed live probe removes only its replacement and restores old relay',
+         rc != 0 and 'rename_rc=0 start_rc=0' in stderr
+         and json.loads((tmp / 'bridge-relay.json').read_text()) == old)
 
     print("=== LEGIT SUBSET ACCEPTANCE (18880 agent / 18881 colab / 18882 kaggle) ===")
     subset_cases = [

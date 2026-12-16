@@ -111,7 +111,7 @@ echo "== 9. acp-remote carries the Stage4 dispatch wiring (ACP-REMOTE-CONTROL-IM
 # 2026-12-14 线上阻塞：发布的 0.1.28 acp-remote 里没有 BRIDGE_CRED_DISPATCH，
 # dispatch 注入的七值到不了 lane（canary lane 4934）。镜像里的这份必须带符号，
 # 否则提取出来做成 tarball 也修不了任何东西。
-docker run --rm --name "$CTR" --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
+run_candidate --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
   set -e
   grep -aq BRIDGE_CRED_DISPATCH /usr/local/bin/acp-remote \
     || { echo "acp-remote has no BRIDGE_CRED_DISPATCH symbol" >&2; exit 1; }
@@ -125,7 +125,7 @@ echo "== 10. git present (cred-broker push needs it at runtime) =="
 # apk-install git and smoke it at build time; assert the built image runs it
 # so a regression fails here instead of at broker-push time. Static pin:
 # deploy/test_dockerfile_control_git.py.
-docker run --rm --name "$CTR" --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
+run_candidate --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
   set -e
   git --version
 ' || fail "git missing or not runnable in control image (broker push needs it)"

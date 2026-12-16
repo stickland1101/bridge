@@ -30,6 +30,7 @@ DEFAULT_EVIDENCE = REPO_ROOT / "reports" / "relay-spec-guard-20261211-evidence"
 DOCKER = os.environ.get("RELAY_SPEC_GUARD_DOCKER", "docker")
 CURL = os.environ.get("RELAY_SPEC_GUARD_CURL", "curl")
 ENV_FILE = "/home/collin/.config/bridge/relay.env"
+REPLACES_LABEL = 'org.stickland.bridge.relay-previous'
 RELAY_REPO = "ghcr.io/stickland1101/bridge-relay"
 CONFIG = "/home/bridge/.config/bridge"
 STATE = "/home/bridge/.local/state/bridge"
@@ -93,9 +94,9 @@ def err(msg: str = "") -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
-def run(cmd: list[str]) -> tuple[int, str, str]:
+def run(cmd: list[str], *, timeout: float = 60) -> tuple[int, str, str]:
     try:
-        proc = subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=60)
+        proc = subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=timeout)
         return proc.returncode, proc.stdout, proc.stderr
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, "", f"{cmd[0]} unavailable or timed out: {type(exc).__name__}"
@@ -432,7 +433,7 @@ def smoke_container(spec: dict[str, Any]) -> None:
             raise GuardError("RELAY-SMOKE-FAIL: check local digest, relay.env and policy mount")
         for _ in range(15):
             rc, _, _ = run([DOCKER, "exec", name, "/bin/sh", "-ec",
-                            f'test -s "{spec["env"]["RELAY_STATUS"]}" && /usr/local/bin/healthcheck'])
+                            f'test -s "{spec["env"]["RELAY_STATUS"]}" && /usr/local/bin/healthcheck'], timeout=8)
             if rc == 0:
                 out("RELAY-SMOKE-OK: isolated listener set, uid=1000:1000")
                 return
@@ -453,13 +454,13 @@ def do_rebuild(spec: dict[str, Any], evidence_dir: Path, reason: str | None,
                previous: str | None = None) -> int:
     if reason:
         err(f"MANUAL-BYPASS reason={reason!r} (explicit fallback marker recorded)")
-    args = [DOCKER, *docker_run_args(spec)]
+    name = spec['container']
+    saved = previous or name + '-previous-' + uuid.uuid4().hex[:12]
+    args = [DOCKER, 'run', '--label', f'{REPLACES_LABEL}={saved}', *docker_run_args(spec)[1:]]
     smoke_container(spec)
     make_snapshot(spec, evidence_dir)
     # Keep the old container, not just its tag. A failed start/probe must not
     # require reconstructing its env or fetching a mutable image to recover.
-    name = spec['container']
-    saved = previous or name + "-previous-" + uuid.uuid4().hex[:12]
     rc, _, _ = run([DOCKER, "rename", name, saved])
     if rc:
         raise GuardError("REBUILD-FAIL: cannot reserve existing relay; no replacement started")
@@ -471,16 +472,30 @@ def do_rebuild(spec: dict[str, Any], evidence_dir: Path, reason: str | None,
     rc, _, _ = run(args)
     if not rc:
         for _ in range(15):
-            rc, _, _ = run([DOCKER, "exec", name, "/usr/local/bin/healthcheck"])
+            rc, _, _ = run([DOCKER, "exec", name, "/usr/local/bin/healthcheck"], timeout=8)
             if not rc:
                 break
             time.sleep(1)
     if not rc and check_container(spec)[0] == 0 and probe_container(spec) == 0:
         out(f"REBUILD-OK container={name} image={resolved_image(spec)} previous={saved}")
         return 0
-    run([DOCKER, "rm", "-f", name])
-    rename_rc, _, _ = run([DOCKER, "rename", saved, name])
-    start_rc, _, _ = run([DOCKER, "start", saved if rename_rc else name])
+    # A separate launcher might have taken the name after our rename. Never
+    # remove or start an unowned container when recovering a failed run.
+    inspect_rc, raw, _ = inspect_container(name)
+    if not inspect_rc:
+        try:
+            labels = json.loads(raw)[0]['Config'].get('Labels') or {}
+        except (KeyError, IndexError, TypeError, ValueError):
+            labels = {}
+        if labels.get(REPLACES_LABEL) != saved:
+            raise GuardError(f'REBUILD-FAIL: unexpected container at {name}; original retained as {saved}')
+        rm_rc, _, _ = run([DOCKER, 'rm', '-f', name])
+        if rm_rc:
+            raise GuardError(f'REBUILD-FAIL: cannot remove replacement; original retained as {saved}')
+    rename_rc, _, _ = run([DOCKER, 'rename', saved, name])
+    if rename_rc and inspect_container(name)[0] == 0:
+        raise GuardError(f'REBUILD-FAIL: {name} still exists; original retained as {saved}')
+    start_rc, _, _ = run([DOCKER, 'start', saved if rename_rc else name])
     err(f"REBUILD-FAIL: relay restore rename_rc={rename_rc} start_rc={start_rc}; saved={saved}")
     return 2
 
