@@ -67,7 +67,10 @@ func TestExampleLeaseGrantsKeepRefAllowSync(t *testing.T) {
 	if len(spec.Grants) == 0 {
 		t.Fatal("lease example has no grants")
 	}
-	want := DefaultGrants("git/github")[0].RefAllow
+	// The example declaration is pinned to the single-source bridge set
+	// exactly (lane prefixes + beta + crawl/* under allow_integration), so
+	// editing the JSON template or the code set without the other fails here.
+	want := BridgeLeaseRefAllow()
 	for _, g := range spec.Grants {
 		have := make(map[string]bool, len(g.RefAllow))
 		for _, ref := range g.RefAllow {
@@ -75,8 +78,11 @@ func TestExampleLeaseGrantsKeepRefAllowSync(t *testing.T) {
 		}
 		for _, ref := range want {
 			if !have[ref] {
-				t.Errorf("lease example grant %q RefAllow = %v, missing DefaultGrants lane prefix %q", g.Entry, g.RefAllow, ref)
+				t.Errorf("lease example grant %q RefAllow = %v, missing BridgeLeaseRefAllow prefix %q", g.Entry, g.RefAllow, ref)
 			}
+		}
+		if len(have) != len(want) {
+			t.Errorf("lease example grant %q RefAllow = %v, want exactly %v (single-source bridge set)", g.Entry, g.RefAllow, want)
 		}
 		for _, protected := range []string{"refs/heads/main", "refs/heads/master"} {
 			if have[protected] {

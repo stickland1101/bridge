@@ -149,6 +149,39 @@ func main() {
 				}
 			}
 		}
+		// Fail loud on ref-policy drift: a persisted git entry ceiling that
+		// no longer covers the code lane policy (fix/feat/investigate/*)
+		// would otherwise look healthy here and refuse every affected lane
+		// at mint time with an opaque 403 scope-exceeded. Refuse to start
+		// instead, naming the entry and the missing patterns; the operator
+		// repairs the entry with cred-key update (which does not run this
+		// check) and restarts. Only entries this config references by
+		// key_ref are checked (ValidateLaneRefSync itself skips non-git
+		// entries): a narrow lane-only git entry is valid, an ai/api entry
+		// has no ref ceiling. With no key_ref entries there is nothing to
+		// check and the store-wide form must not run.
+		var syncRefs []string
+		seenSyncRef := map[string]bool{}
+		addSyncRef := func(ref string) {
+			ref = strings.TrimSpace(ref)
+			if ref == "" || seenSyncRef[ref] {
+				return
+			}
+			seenSyncRef[ref] = true
+			syncRefs = append(syncRefs, ref)
+		}
+		for _, e := range cfg.Entries {
+			addSyncRef(e.KeyRef)
+			for _, h := range e.Headers {
+				addSyncRef(h.KeyRef)
+			}
+		}
+		if len(syncRefs) > 0 {
+			if err := ks.ValidateLaneRefSync(syncRefs...); err != nil {
+				log.Printf("cred-broker: ref-policy-sync check failed (fail-loud): %v", err)
+				os.Exit(1)
+			}
+		}
 		cfg.BindKeyStore(ks)
 		srv.SetKeyStore(ks)
 		log.Printf("cred-broker: encrypted keystore enabled (%s, %d entries)", credbroker.KeystoreFile, len(ks.List()))

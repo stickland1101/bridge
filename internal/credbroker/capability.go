@@ -253,6 +253,57 @@ func allowedMergeRef(ref string) bool {
 	return ref == MergeRefBeta || ref == MergeRefOKXCrawlFull
 }
 
+// defaultLaneRefAllow is the single source of truth for the lane-branch
+// ref_allow set: fix/*, feat/* and investigate/*.
+//
+// Three places used to spell this list out as independent literals and
+// drifted apart: DefaultGrants (the capability declaration default),
+// normalizePolicy's git entry default (the keystore ceiling a fresh entry
+// is minted under), and the production lease declaration shape. The drift
+// was invisible until a lane minted or pushed investigate/* and got a 403
+// scope-exceeded: the persisted production entry ceiling named
+// fix/feat/beta/main/crawl/* but not investigate/*.
+//
+// Everything that needs the lane set derives it from here:
+//   - DefaultGrants and normalizePolicy call DefaultLaneRefAllow();
+//   - deletableSourcePrefixes is derived from it (delete stays exactly
+//     these namespaces, ancestry-proven, never crawl/* or integration refs);
+//   - BridgeLeaseRefAllow extends it with the integration refs a bridge
+//     lease declaration may name under allow_integration;
+//   - KeyStore.ValidateLaneRefSync requires a broker-referenced git
+//     entry's persisted ceiling to cover every pattern here, so a stale
+//     entry fails broker startup loudly instead of at first lane mint.
+//
+// Integration refs (beta, crawl/*) are deliberately NOT in this set: a
+// default grant carries no merge binding, and beta/crawl/full are only
+// writable through the closed merge-grant gate above. main/master are
+// never in any allow set here.
+var defaultLaneRefAllow = []string{
+	"refs/heads/fix/*",
+	"refs/heads/feat/*",
+	"refs/heads/investigate/*",
+}
+
+// DefaultLaneRefAllow returns a copy of the canonical lane-branch
+// ref_allow set (fix/*, feat/*, investigate/*). Callers may mutate the
+// result without affecting the shared definition.
+func DefaultLaneRefAllow() []string {
+	return append([]string(nil), defaultLaneRefAllow...)
+}
+
+// BridgeLeaseRefAllow returns the full ref_allow a production bridge lease
+// declaration names: the lane prefixes plus the integration refs allowed
+// under an explicit allow_integration/merge binding (beta and crawl/*).
+// It is the declaration-side view of the same single source, matching
+// deploy/cred-lease.spec.example.json. main/master never appear here;
+// widening a declaration to this set still cannot move main, because
+// protectedPushRefs and the closed allowedMergeRef set gate it at mint
+// and at push time independently of ref_allow.
+func BridgeLeaseRefAllow() []string {
+	out := DefaultLaneRefAllow()
+	return append(out, MergeRefBeta, "refs/heads/crawl/*")
+}
+
 // mergeGrantTarget resolves the single integration ref a grant is explicitly
 // bound to. It returns an error for any ambiguous or disallowed binding so both
 // validation and the authorization gate fail closed.
@@ -350,11 +401,17 @@ func protectedPush(ref string) bool {
 // deletableSourcePrefixes are the only branch namespaces whose refs may be
 // deleted through the git relay, and only after checkAncestry proves the
 // deleted tip is an ancestor of the live beta tip.
-var deletableSourcePrefixes = []string{
-	"refs/heads/fix/",
-	"refs/heads/feat/",
-	"refs/heads/investigate/",
-}
+// deletableSourcePrefixes is derived from the single-source lane set so
+// the delete namespace cannot drift from the push allow set. It stays
+// exactly fix/, feat/ and investigate/: crawl/* and integration refs are
+// not deletable through the relay, and ancestry is still proven separately.
+var deletableSourcePrefixes = func() []string {
+	out := make([]string, 0, len(defaultLaneRefAllow))
+	for _, pat := range defaultLaneRefAllow {
+		out = append(out, strings.TrimSuffix(pat, "*"))
+	}
+	return out
+}()
 
 // deletableSourceRef reports whether ref is a source branch candidate for
 // merged-branch deletion. Merge ancestry is checked separately in
@@ -924,13 +981,14 @@ func (c *Capability) remainingTokens(g *Grant) int64 {
 
 // DefaultGrants is the保守 default pre-authorization: read everything in the
 // bound repo, write only lane branches (fix/*, feat/*, investigate/*), never
-// integration refs, never force, never delete. Keep in sync with the git
-// entry policy default in normalizePolicy (keystore.go).
+// integration refs, never force, never delete. The ref set comes from
+// DefaultLaneRefAllow, the same single source normalizePolicy's git entry
+// default and ValidateLaneRefSync use, so the three cannot drift apart.
 func DefaultGrants(entry string) []Grant {
 	return []Grant{{
 		Entry:    entry,
 		Ops:      []string{OpFetch, OpPush},
-		RefAllow: []string{"refs/heads/fix/*", "refs/heads/feat/*", "refs/heads/investigate/*"},
+		RefAllow: DefaultLaneRefAllow(),
 		RefDeny:  []string{"refs/heads/main", "refs/heads/master", "refs/heads/beta"},
 		Force:    false,
 		Delete:   false,
