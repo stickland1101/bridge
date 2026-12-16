@@ -75,6 +75,8 @@ type Client struct {
 	B  Backend
 	hc *http.Client
 
+	placementLease string // signed destination constraint on every authenticated request
+
 	// StickyTrace 是本次派发的粘性键（即 env 文件名里的 acp-<trace>，已清洗）。
 	// 非空时，PutTar 与 session/new 会带上 X-Bridge-Sticky 请求头，代理
 	// 把同一派发的两次调用 pin 到同一租约，消除 env 分裂。留空则不带头，
@@ -144,6 +146,54 @@ func New(b Backend) *Client {
 	return c
 }
 
+// NewForPlacement binds requests to a concrete executor and lease. A relay
+// can rotate between the preflight, upload and WebSocket handshake; all three
+// must fail rather than have an old binary or a different lease handle them.
+func NewForPlacement(b Backend, lease string) (*Client, error) {
+	if b.Name == "" || lease == "" || b.URL == "" || b.Local {
+		return nil, fmt.Errorf("placement requires a remote backend and lease")
+	}
+	b.FallbackURL = ""
+	c := New(b)
+	c.placementLease = lease
+	c.hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c, nil
+}
+
+func (c *Client) bindPlacementQuery(u *url.URL) {
+	if c.placementLease == "" {
+		return
+	}
+	q := u.Query()
+	q.Set(auth.QueryPlacementBackend, c.B.Name)
+	q.Set(auth.QueryPlacementLease, c.placementLease)
+	u.RawQuery = q.Encode()
+}
+
+// VerifyPlacement checks the binding against the executor that actually
+// handles this signed request, not the relay or its unauthenticated health.
+func (c *Client) VerifyPlacement(ctx context.Context) error {
+	if c.placementLease == "" {
+		return fmt.Errorf("no executor placement binding")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.B.URL+"/v1/placement", nil)
+	if err != nil {
+		return err
+	}
+	if err := c.sign(req, ""); err != nil {
+		return err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("executor placement verification returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // dialContext 是带直连回退的拨号：主 URL（热轮转时是 colab_proxy :19000）
 // 连不上时改拨 FallbackURL（直连 relay :19002），只重试一次。
 // 代理是新增的单点故障；回退保证代理进程挂了 colab 后端还能用，而不是
@@ -192,7 +242,11 @@ func (c *Client) signHeader(method, path, query, bodyHash string) (http.Header, 
 		return nil, fmt.Errorf("new nonce: %w", err)
 	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	sig := auth.Sign(c.token(), ts, nonce, method, c.signPath(path), query, bodyHash)
+	path = c.signPath(path)
+	if c.placementLease != "" {
+		path = auth.PlacementPath(path)
+	}
+	sig := auth.Sign(c.token(), ts, nonce, method, path, query, bodyHash)
 	hdr := http.Header{}
 	hdr.Set(auth.HeaderVer, auth.SigVersion)
 	hdr.Set(auth.HeaderNonce, nonce)
@@ -204,6 +258,7 @@ func (c *Client) signHeader(method, path, query, bodyHash string) (http.Header, 
 
 // sign 为请求加上版本、nonce、时间戳与签名。
 func (c *Client) sign(req *http.Request, bodyHash string) error {
+	c.bindPlacementQuery(req.URL)
 	hdr, err := c.signHeader(req.Method, req.URL.Path, req.URL.RawQuery, bodyHash)
 	if err != nil {
 		return fmt.Errorf("sign request: %w", err)
@@ -722,6 +777,7 @@ func (c *Client) sessionWithQuery(ctx context.Context, cwd string, argv []string
 		q.Set(k, v)
 	}
 	u.RawQuery = q.Encode()
+	c.bindPlacementQuery(u)
 
 	hdr, err := c.signHeader(http.MethodGet, "/v1/session", u.RawQuery, "")
 	if err != nil {

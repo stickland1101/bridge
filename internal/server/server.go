@@ -273,6 +273,7 @@ func (s *Server) Handler() http.Handler {
 	// 的注释）：只读、无写操作；执行端只跑在反向隧道上，不直接暴露公网。
 	mux.HandleFunc("/v1/health", s.handleHealth)
 	mux.HandleFunc("/metrics", s.handleMetrics)
+	mux.HandleFunc("/v1/placement", s.auth(s.handlePlacement))
 	mux.HandleFunc("/v1/sysinfo", s.auth(s.handleSysInfo))
 	mux.HandleFunc("/v1/procs", s.auth(s.handleProcs))
 	mux.HandleFunc("/v1/kill", s.auth(s.handleKill))
@@ -337,8 +338,15 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			bodyHash = auth.BodyHash(buf)
 			r.Body = io.NopCloser(bytes.NewReader(buf))
 		}
+		q := r.URL.Query()
+		backend, lease := q.Get(auth.QueryPlacementBackend), q.Get(auth.QueryPlacementLease)
+		bound := q.Has(auth.QueryPlacementBackend) || q.Has(auth.QueryPlacementLease)
+		sigPath := r.URL.Path
+		if bound {
+			sigPath = auth.PlacementPath(sigPath)
+		}
 		now := time.Now()
-		if err := auth.Verify(s.cfg.Token, ts, nonce, r.Method, r.URL.Path, r.URL.RawQuery, bodyHash, sig, now); err != nil {
+		if err := auth.Verify(s.cfg.Token, ts, nonce, r.Method, sigPath, r.URL.RawQuery, bodyHash, sig, now); err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -346,8 +354,25 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "replayed request", http.StatusUnauthorized)
 			return
 		}
+		if bound && (backend != s.cfg.Name || lease == "" || lease != runtimeLeaseFromEnv().ID) {
+			http.Error(w, "executor placement changed", http.StatusConflict)
+			return
+		}
 		next(w, r)
 	}
+}
+
+func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.URL.Query().Get(auth.QueryPlacementLease) == "" {
+		http.Error(w, "placement binding required", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {

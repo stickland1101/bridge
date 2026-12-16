@@ -41,6 +41,15 @@ const (
 	HeaderVer   = "X-Bridge-V"
 )
 
+// Placement parameters are signed, unlike routing hints. Domain separation
+// makes old executors reject these requests rather than ignore the binding.
+const (
+	QueryPlacementBackend = "placement_backend"
+	QueryPlacementLease   = "placement_lease"
+)
+
+func PlacementPath(path string) string { return "placement:" + path }
+
 // ErrNoToken / ErrSkew / ErrSig / ErrNoNonce 便于上层区分失败原因（不要回显给调用方）。
 var (
 	ErrNoToken = errors.New("auth: no token")
