@@ -179,7 +179,8 @@ CGO_ENABLED=0 go build -o /tmp/lane-lanequeue0925/bridge ./cmd/bridge
 
 1. **设计要素与 beta 实现不一致（重要）**：任务书描述的 executor-lane-queue 设计（槽位 target13/硬顶18/下限8、done 事件 30s 补位、护栏内移 100MB/网关探针/20min 僵尸、`sha1(repo+branch)` 自动幂等键、retry/resume-fix + 审计）在 `beta` 的 `internal/lanequeue`、CLI、dash 中不存在；现有 MVP 是动态 router 容量 + max_depth26/512 + 调用方 dispatch_id 幂等 + 默认 45m dispatched-ttl + 手工 complete。影响：线上若按“硬顶18/20min 僵尸”预期运行会出现偏差（槽位硬顶依赖执行端 max sessions，僵尸窗口默认 45m）。建议：另开设计/实现 lane 补齐，或在部署时显式配置/确认容量与 TTL 并调整验收口径。
 2. **分支前提不一致**：远端不存在 `feat/bridge-lane-queue-mvp-20261216`；实际存在 `fix/bridge-lane-queue-mvp-20261216 @ 2e8a0af...` 与 `fix/bridge-lane-queue-internal-20261216 @ 0cbf0ab...`。影响：按旧分支名查找/合入会失败；本 lane 已基于 `beta` 工作，未改其他分支。
-3. **无其他新发现问题**：本次 pause 缺失已在本分支修复并加回归；未发现其他阻塞性缺陷。
+3. **本会话没有 `lane_notify` MCP 工具，无法投递控制面收件箱**：当前 harness 工具面只有文件/命令工具，无 `mcp__codeg_mcp__lane_notify`；`HOME=/tmp`，控制面 `/home/collin/.local/state/bridge/lane-inbox` 不存在。影响：控制面收件箱缺少本 lane 的 done 事件；按 `docs/lane-notify-inbox.md` 的降级约定，已用仓内同一 `lane_notify()` 实现在隔离 HOME 下写本地留痕 `/tmp/lane-lanequeue0925/home/.local/state/bridge/lane-inbox/lane-lanequeue0925/1-done-20261216T021014Z.json`（`seq=1`、`kind=done`、marker `LANEQUEUE-MVP-BACKTEST-0925-DONE`），不冒充控制面投递；分支、提交、本报告与远端头仍可交叉核验。建议恢复 MCP wrapper/secret 或提供不依赖 MCP 的事件转发通道。
+4. **无其他新发现问题**：本次 pause 缺失已在本分支修复并加回归；未发现其他阻塞性缺陷。
 
 ## 交付与远端复核
 
@@ -187,3 +188,4 @@ CGO_ENABLED=0 go build -o /tmp/lane-lanequeue0925/bridge ./cmd/bridge
 - 代码/测试提交：`1310531aee67200ad66c565f70857f182ac3d41c`。推送后 `git ls-remote <capability-url> refs/heads/fix/lanequeue-mvp-backtest-20261216` 返回 `1310531aee67200ad66c565f70857f182ac3d41c`，与本地 HEAD 一致。
 - 本报告修订提交位于代码/测试提交之上，最终远端头以 `ls-remote` 复核结果为准。
 - 未执行 merge/branch cleanup；`beta` 保持在基线 `f8607c239a766ecbda765b0547366aa4c2efb828`。
+- lane 通知降级：本会话无 `lane_notify` MCP 工具；已写隔离 HOME 本地留痕（`1-done-20261216T021014Z.json`，见「新问题」3），未冒充控制面收件箱投递。
