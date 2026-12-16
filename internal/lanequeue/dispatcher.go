@@ -40,17 +40,19 @@ var (
 
 // Request is what a Dispatcher receives for one granted ticket.
 type Request struct {
-	TicketID   string `json:"ticket_id"`
-	DispatchID string `json:"dispatch_id"`
-	ClaimToken string `json:"claim_token"`
-	AgentType  string `json:"agent_type"`
-	WorkingDir string `json:"working_dir"`
-	PromptRef  string `json:"prompt_ref,omitempty"`
-	Prompt     string `json:"prompt,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Backend    string `json:"backend"`
-	Priority   int    `json:"priority"`
-	EstMB      int64  `json:"est_mb,omitempty"`
+	TicketID   string   `json:"ticket_id"`
+	DispatchID string   `json:"dispatch_id"`
+	ClaimToken string   `json:"claim_token"`
+	AgentType  string   `json:"agent_type"`
+	WorkingDir string   `json:"working_dir"`
+	PromptRef  string   `json:"prompt_ref,omitempty"`
+	Prompt     string   `json:"prompt,omitempty"`
+	Model      string   `json:"model,omitempty"`
+	Backend    string   `json:"backend"`
+	Priority   int      `json:"priority"`
+	EstMB      int64    `json:"est_mb,omitempty"`
+	TaskClass  string   `json:"task_class,omitempty"`
+	DependsOn  []string `json:"depends_on,omitempty"`
 }
 
 // Result is returned by a successful Dispatcher call.
@@ -169,17 +171,19 @@ func (d *HTTPDispatcher) Check() error {
 }
 
 type dispatchPayload struct {
-	TicketID   string `json:"ticket_id"`
-	DispatchID string `json:"dispatch_id"`
-	ClaimToken string `json:"claim_token"`
-	AgentType  string `json:"agent_type"`
-	WorkingDir string `json:"working_dir"`
-	PromptRef  string `json:"prompt_ref,omitempty"`
-	Prompt     string `json:"prompt,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Backend    string `json:"backend"`
-	Priority   int    `json:"priority"`
-	EstMB      int64  `json:"est_mb,omitempty"`
+	TicketID   string   `json:"ticket_id"`
+	DispatchID string   `json:"dispatch_id"`
+	ClaimToken string   `json:"claim_token"`
+	AgentType  string   `json:"agent_type"`
+	WorkingDir string   `json:"working_dir"`
+	PromptRef  string   `json:"prompt_ref,omitempty"`
+	Prompt     string   `json:"prompt,omitempty"`
+	Model      string   `json:"model,omitempty"`
+	Backend    string   `json:"backend"`
+	Priority   int      `json:"priority"`
+	EstMB      int64    `json:"est_mb,omitempty"`
+	TaskClass  string   `json:"task_class,omitempty"`
+	DependsOn  []string `json:"depends_on,omitempty"`
 }
 
 type dispatchResponse struct {
@@ -200,6 +204,7 @@ func (d *HTTPDispatcher) Dispatch(ctx context.Context, r Request) (Result, error
 		AgentType: r.AgentType, WorkingDir: r.WorkingDir, PromptRef: r.PromptRef,
 		Prompt: r.Prompt, Model: r.Model, Backend: r.Backend,
 		Priority: r.Priority, EstMB: r.EstMB,
+		TaskClass: r.TaskClass, DependsOn: append([]string(nil), r.DependsOn...),
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -683,6 +688,7 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 			AgentType: t.AgentType, WorkingDir: t.WorkingDir, PromptRef: t.PromptRef,
 			Prompt: t.Prompt, Model: t.Model, Backend: slot.Backend,
 			Priority: t.Priority, EstMB: t.EstMB,
+			TaskClass: t.TaskClass, DependsOn: append([]string(nil), t.DependsOn...),
 		})
 		if derr != nil {
 			backoff := e.retryBackoff()

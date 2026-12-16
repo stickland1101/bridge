@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +54,8 @@ const (
 	DefaultRetryAfter    = 5 * time.Second
 	maxPromptBytes       = 1 << 20 // 1 MiB safety bound; prompts belong in taskbooks
 	maxDispatchIDBytes   = 128
+	maxTaskClassBytes    = 128
+	maxDependsOn         = 128
 	maxErrorDetailBytes  = 2048
 	sqliteBusyTimeoutMS  = 5000
 	sqliteReadBusyTOMS   = 2000
@@ -132,28 +135,30 @@ func normalizeOptions(o Options) Options {
 
 // Ticket is one persisted lane task. It never stores credentials.
 type Ticket struct {
-	TicketID         string `json:"ticket_id"`
-	DispatchID       string `json:"dispatch_id"`
-	AgentType        string `json:"agent_type"`
-	WorkingDir       string `json:"working_dir"`
-	PromptRef        string `json:"prompt_ref,omitempty"`
-	Prompt           string `json:"prompt,omitempty"`
-	Model            string `json:"model,omitempty"`
-	Priority         int    `json:"priority"`
-	EstMB            int64  `json:"est_mb,omitempty"`
-	RequestedBackend string `json:"requested_backend,omitempty"`
-	State            string `json:"state"`
-	Backend          string `json:"backend,omitempty"`
-	ExternalID       string `json:"external_id,omitempty"`
-	Attempts         int    `json:"attempts"`
-	EnqueuedAtMS     int64  `json:"enqueued_at_ms"`
-	DeadlineMS       int64  `json:"deadline_ms"`
-	GrantedAtMS      int64  `json:"granted_at_ms,omitempty"`
-	DispatchedAtMS   int64  `json:"dispatched_at_ms,omitempty"`
-	FinishedAtMS     int64  `json:"finished_at_ms,omitempty"`
-	NextAttemptAtMS  int64  `json:"next_attempt_at_ms,omitempty"`
-	LastError        string `json:"last_error,omitempty"`
-	UpdatedAtMS      int64  `json:"updated_at_ms"`
+	TicketID         string   `json:"ticket_id"`
+	DispatchID       string   `json:"dispatch_id"`
+	AgentType        string   `json:"agent_type"`
+	WorkingDir       string   `json:"working_dir"`
+	PromptRef        string   `json:"prompt_ref,omitempty"`
+	Prompt           string   `json:"prompt,omitempty"`
+	Model            string   `json:"model,omitempty"`
+	TaskClass        string   `json:"task_class,omitempty"`
+	DependsOn        []string `json:"depends_on,omitempty"`
+	Priority         int      `json:"priority"`
+	EstMB            int64    `json:"est_mb,omitempty"`
+	RequestedBackend string   `json:"requested_backend,omitempty"`
+	State            string   `json:"state"`
+	Backend          string   `json:"backend,omitempty"`
+	ExternalID       string   `json:"external_id,omitempty"`
+	Attempts         int      `json:"attempts"`
+	EnqueuedAtMS     int64    `json:"enqueued_at_ms"`
+	DeadlineMS       int64    `json:"deadline_ms"`
+	GrantedAtMS      int64    `json:"granted_at_ms,omitempty"`
+	DispatchedAtMS   int64    `json:"dispatched_at_ms,omitempty"`
+	FinishedAtMS     int64    `json:"finished_at_ms,omitempty"`
+	NextAttemptAtMS  int64    `json:"next_attempt_at_ms,omitempty"`
+	LastError        string   `json:"last_error,omitempty"`
+	UpdatedAtMS      int64    `json:"updated_at_ms"`
 }
 
 // Event is an append-only audit row in the queue DB.
@@ -196,6 +201,10 @@ type EnqueueRequest struct {
 	RequestedBackend string
 	TTL              time.Duration
 	DeadlineMS       int64
+	// TaskClass and DependsOn are opaque phase-1 metadata forwarded to the
+	// dispatcher. Readiness/failure propagation belongs to lane 5475.
+	TaskClass string
+	DependsOn []string
 }
 
 // EnqueueResult returns the ticket plus idempotency/backpressure metadata.
@@ -276,6 +285,8 @@ CREATE TABLE IF NOT EXISTS tickets (
 	priority INTEGER NOT NULL DEFAULT 0,
 	est_mb INTEGER NOT NULL DEFAULT 0,
 	requested_backend TEXT NOT NULL DEFAULT '',
+	task_class TEXT NOT NULL DEFAULT '',
+	depends_on TEXT NOT NULL DEFAULT '[]',
 	state TEXT NOT NULL,
 	backend TEXT NOT NULL DEFAULT '',
 	external_id TEXT NOT NULL DEFAULT '',
@@ -310,8 +321,16 @@ func (s *Store) init(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("lanequeue: init schema: %w", err)
 	}
+	// Additive v1 -> v2 migration: existing DBs gain the two metadata columns
+	// without recreating or losing tickets.
+	if err := ensureTicketColumn(ctx, s.db, "task_class", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := ensureTicketColumn(ctx, s.db, "depends_on", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES
-		('schema_version','1'),
+		('schema_version','2'),
 		('max_depth',?),
 		('default_ttl_ms',?)`,
 		fmt.Sprint(s.opts.MaxDepth), fmt.Sprint(s.opts.DefaultTTL.Milliseconds())); err != nil {
@@ -391,6 +410,110 @@ func clip(s string, n int) string {
 	return s[:n] + "…"
 }
 
+const taskClassPattern = `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`
+
+var taskClassRE = regexp.MustCompile(taskClassPattern)
+
+func normalizeTaskClass(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > maxTaskClassBytes || !taskClassRE.MatchString(s) {
+		return "", fmt.Errorf("%w: task_class %q must match %s and be <= %d bytes", ErrInvalid, raw, taskClassPattern, maxTaskClassBytes)
+	}
+	return s, nil
+}
+
+func normalizeDependsOn(selfDispatchID string, raw []string) ([]string, error) {
+	if len(raw) > maxDependsOn {
+		return nil, fmt.Errorf("%w: depends_on exceeds %d entries", ErrInvalid, maxDependsOn)
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, r := range raw {
+		dep := strings.TrimSpace(r)
+		if dep == "" {
+			return nil, fmt.Errorf("%w: depends_on contains an empty dispatch_id", ErrInvalid)
+		}
+		if len(dep) > maxDispatchIDBytes || strings.ContainsAny(dep, "\r\n\t ") {
+			return nil, fmt.Errorf("%w: depends_on id %q is invalid", ErrInvalid, dep)
+		}
+		if dep == selfDispatchID {
+			return nil, fmt.Errorf("%w: dispatch_id cannot depend on itself", ErrInvalid)
+		}
+		if seen[dep] {
+			return nil, fmt.Errorf("%w: depends_on contains duplicate %q", ErrInvalid, dep)
+		}
+		seen[dep] = true
+		out = append(out, dep)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func dependsOnJSON(deps []string) string {
+	if len(deps) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(deps)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func parseDependsOn(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" {
+		return nil
+	}
+	var deps []string
+	if err := json.Unmarshal([]byte(raw), &deps); err != nil || len(deps) == 0 {
+		return nil
+	}
+	return deps
+}
+
+func tableHasColumn(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return false, fmt.Errorf("lanequeue: inspect %s schema: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			return false, fmt.Errorf("lanequeue: scan %s schema: %w", table, err)
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("lanequeue: %s schema rows: %w", table, err)
+	}
+	return false, nil
+}
+
+func ensureTicketColumn(ctx context.Context, db *sql.DB, column, ddl string) error {
+	has, err := tableHasColumn(ctx, db, "tickets", column)
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `ALTER TABLE tickets ADD COLUMN `+column+` `+ddl); err != nil {
+		return fmt.Errorf("lanequeue: add tickets.%s: %w", column, err)
+	}
+	return nil
+}
+
 func validateEnqueue(req EnqueueRequest) error {
 	req.DispatchID = strings.TrimSpace(req.DispatchID)
 	req.AgentType = strings.TrimSpace(req.AgentType)
@@ -444,6 +567,16 @@ func (s *Store) Enqueue(ctx context.Context, req EnqueueRequest) (EnqueueResult,
 	req.PromptRef = strings.TrimSpace(req.PromptRef)
 	req.Model = strings.TrimSpace(req.Model)
 	req.RequestedBackend = strings.TrimSpace(req.RequestedBackend)
+	taskClass, err := normalizeTaskClass(req.TaskClass)
+	if err != nil {
+		return EnqueueResult{}, err
+	}
+	req.TaskClass = taskClass
+	deps, err := normalizeDependsOn(req.DispatchID, req.DependsOn)
+	if err != nil {
+		return EnqueueResult{}, err
+	}
+	req.DependsOn = deps
 	if err := validateEnqueue(req); err != nil {
 		return EnqueueResult{}, err
 	}
@@ -497,10 +630,12 @@ func (s *Store) Enqueue(ctx context.Context, req EnqueueRequest) (EnqueueResult,
 	nowMS := now.UnixMilli()
 	_, err = tx.ExecContext(ctx, `INSERT INTO tickets(
 		ticket_id, dispatch_id, agent_type, working_dir, prompt_ref, prompt, model,
-		priority, est_mb, requested_backend, state, enqueued_at_ms, deadline_ms, updated_at_ms
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		priority, est_mb, requested_backend, task_class, depends_on,
+		state, enqueued_at_ms, deadline_ms, updated_at_ms
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		ticketID, req.DispatchID, req.AgentType, req.WorkingDir, req.PromptRef, req.Prompt,
-		req.Model, req.Priority, req.EstMB, req.RequestedBackend, StateQueued,
+		req.Model, req.Priority, req.EstMB, req.RequestedBackend,
+		req.TaskClass, dependsOnJSON(req.DependsOn), StateQueued,
 		nowMS, deadline, nowMS)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -509,7 +644,8 @@ func (s *Store) Enqueue(ctx context.Context, req EnqueueRequest) (EnqueueResult,
 		return EnqueueResult{}, fmt.Errorf("lanequeue: insert ticket: %w", err)
 	}
 	if err := insertEventTx(ctx, tx, ticketID, req.DispatchID, "enqueued", nowMS,
-		fmt.Sprintf("agent=%s priority=%d ttl_deadline_ms=%d", req.AgentType, req.Priority, deadline)); err != nil {
+		fmt.Sprintf("agent=%s priority=%d ttl_deadline_ms=%d task_class=%s depends_on=%d",
+			req.AgentType, req.Priority, deadline, req.TaskClass, len(req.DependsOn))); err != nil {
 		return EnqueueResult{}, err
 	}
 	t, err := getTicketTx(ctx, tx, ticketID)
@@ -540,10 +676,14 @@ func (s *Store) CheckLedgerConflict(dispatchID string) error {
 	return nil
 }
 
-const ticketCols = `ticket_id, dispatch_id, agent_type, working_dir, prompt_ref, prompt, model,
+const ticketColsLegacy = `ticket_id, dispatch_id, agent_type, working_dir, prompt_ref, prompt, model,
 	priority, est_mb, requested_backend, state, backend, external_id, attempts,
 	enqueued_at_ms, deadline_ms, granted_at_ms, dispatched_at_ms, finished_at_ms,
 	next_attempt_at_ms, last_error, updated_at_ms`
+
+const ticketCols = ticketColsLegacy + `, task_class, depends_on`
+
+const ticketColsCompat = ticketColsLegacy + `, '' AS task_class, '[]' AS depends_on`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -551,13 +691,19 @@ type rowScanner interface {
 
 func scanTicket(sc rowScanner) (Ticket, error) {
 	var t Ticket
+	var dependsRaw string
 	err := sc.Scan(
 		&t.TicketID, &t.DispatchID, &t.AgentType, &t.WorkingDir, &t.PromptRef, &t.Prompt,
 		&t.Model, &t.Priority, &t.EstMB, &t.RequestedBackend, &t.State, &t.Backend,
 		&t.ExternalID, &t.Attempts, &t.EnqueuedAtMS, &t.DeadlineMS, &t.GrantedAtMS,
 		&t.DispatchedAtMS, &t.FinishedAtMS, &t.NextAttemptAtMS, &t.LastError, &t.UpdatedAtMS,
+		&t.TaskClass, &dependsRaw,
 	)
-	return t, err
+	if err != nil {
+		return t, err
+	}
+	t.DependsOn = parseDependsOn(dependsRaw)
+	return t, nil
 }
 
 func getTicketTx(ctx context.Context, tx *sql.Tx, ticketID string) (Ticket, error) {
@@ -1352,7 +1498,19 @@ func ReadView(path string, limit int) (*View, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	trows, err := db.Query(`SELECT `+ticketCols+` FROM tickets ORDER BY CASE state
+	readCols := ticketCols
+	hasClass, err := tableHasColumn(context.Background(), db, "tickets", "task_class")
+	if err != nil {
+		return nil, err
+	}
+	hasDeps, err := tableHasColumn(context.Background(), db, "tickets", "depends_on")
+	if err != nil {
+		return nil, err
+	}
+	if !hasClass || !hasDeps {
+		readCols = ticketColsCompat
+	}
+	trows, err := db.Query(`SELECT `+readCols+` FROM tickets ORDER BY CASE state
 		WHEN 'queued' THEN 0 WHEN 'granted' THEN 1 WHEN 'dispatched' THEN 2
 		WHEN 'unknown' THEN 3 ELSE 4 END, priority DESC, enqueued_at_ms ASC, ticket_id ASC LIMIT ?`, limit)
 	if err != nil {

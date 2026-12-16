@@ -50,6 +50,8 @@ func cmdLaneq(args []string) {
 	requestedBackend := fs.String("backend", "", "enqueue: 指定后端（可选）")
 	ttl := fs.Duration("ttl", lanequeue.DefaultTTL, "enqueue: 票据存活时间")
 	deadline := fs.String("deadline", "", "enqueue: 绝对截止时间 RFC3339（优先于 -ttl）")
+	taskClass := fs.String("task-class", "", "enqueue: 任务类别（如 backtest.check/gate/post；一期透传元数据）")
+	dependsOn := fs.String("depends-on", "", "enqueue: 依赖 dispatch_id（逗号分隔；一期透传元数据）")
 	state := fs.String("state", "", "list: 只看某个状态")
 	limit := fs.Int("limit", 30, "list: 最多显示多少条（<=0 不限）")
 	reason := fs.String("reason", "operator cancelled", "cancel: 取消原因")
@@ -77,7 +79,7 @@ func cmdLaneq(args []string) {
 	case "enqueue":
 		laneqEnqueue(rest, *dbPath, *ledgerPath, *maxDepth, *agentType, *workingDir,
 			*prompt, *promptFile, *promptRef, *dispatchID, *model, *priority, *estMB,
-			*requestedBackend, *ttl, *deadline, *jsonOut)
+			*requestedBackend, *ttl, *deadline, *taskClass, *dependsOn, *jsonOut)
 	case "list":
 		laneqList(rest, *dbPath, *ledgerPath, *maxDepth, *state, *limit, *jsonOut)
 	case "cancel":
@@ -102,6 +104,7 @@ func laneqUsage(w io.Writer) {
 
 enqueue  -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT|-prompt-file F|-prompt-ref REF]
          [-model M] [-priority N] [-est-mb N] [-backend NAME] [-ttl 45m] [-deadline RFC3339]
+         [-task-class CLASS] [-depends-on ID1,ID2]
 list     [-state STATE] [-limit 30] [-json]
 cancel   <ticket_id|dispatch_id> [-reason TEXT] [-json]
 complete <ticket_id|dispatch_id> [-detail TEXT] [-json]
@@ -116,7 +119,7 @@ serve    [-once] [-interval 3s] [-dispatch-url URL] [-dispatch-token-env ENV]
 
 func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth int, agentType, workingDir,
 	prompt, promptFile, promptRef, dispatchID, model string, priority int, estMB int64,
-	requestedBackend string, ttl time.Duration, deadlineRaw string, jsonOut bool) {
+	requestedBackend string, ttl time.Duration, deadlineRaw, taskClass, dependsOnRaw string, jsonOut bool) {
 	if len(rest) > 0 {
 		fmt.Fprintln(os.Stderr, "用法: bridge laneq enqueue -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT]")
 		os.Exit(2)
@@ -153,6 +156,17 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth int, agentT
 		fmt.Fprintln(os.Stderr, "-backend 不能包含空白")
 		os.Exit(2)
 	}
+	var deps []string
+	if strings.TrimSpace(dependsOnRaw) != "" {
+		for _, item := range strings.Split(dependsOnRaw, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				fmt.Fprintln(os.Stderr, "-depends-on 含空项")
+				os.Exit(2)
+			}
+			deps = append(deps, item)
+		}
+	}
 	store, err := lanequeue.Open(lanequeue.Options{
 		Path: dbPath, MaxDepth: maxDepth, LedgerPath: ledgerPath,
 	})
@@ -167,6 +181,7 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth int, agentT
 		Prompt: prompt, PromptRef: strings.TrimSpace(promptRef), Model: model,
 		Priority: priority, EstMB: estMB, RequestedBackend: requestedBackend,
 		TTL: ttl, DeadlineMS: deadlineMS,
+		TaskClass: strings.TrimSpace(taskClass), DependsOn: deps,
 	})
 	if err != nil {
 		var full *lanequeue.QueueFullError
@@ -196,6 +211,12 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth int, agentT
 	fmt.Printf("dispatch_id: %s\nstate: %s\nposition: %d\ndepth: %d/%d\ndeadline: %s\n",
 		res.Ticket.DispatchID, res.Ticket.State, res.Position, res.Depth, store.MaxDepth(),
 		time.UnixMilli(res.Ticket.DeadlineMS).UTC().Format(time.RFC3339))
+	if res.Ticket.TaskClass != "" {
+		fmt.Printf("task_class: %s\n", res.Ticket.TaskClass)
+	}
+	if len(res.Ticket.DependsOn) > 0 {
+		fmt.Printf("depends_on: %s\n", strings.Join(res.Ticket.DependsOn, ", "))
+	}
 	fmt.Printf("db: %s\n", store.Path())
 }
 
@@ -236,10 +257,10 @@ func laneqList(rest []string, dbPath, ledgerPath string, maxDepth int, state str
 		return
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "TICKET\tSTATE\tPRIO\tAGENT\tBACKEND\tATT\tDISPATCH_ID\tERROR")
+	fmt.Fprintln(tw, "TICKET\tSTATE\tPRIO\tAGENT\tCLASS\tBACKEND\tATT\tDISPATCH_ID\tERROR")
 	for _, t := range tickets {
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\n",
-			t.TicketID, t.State, t.Priority, t.AgentType, dashOr(t.Backend),
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%d\t%s\t%s\n",
+			t.TicketID, t.State, t.Priority, t.AgentType, dashOr(t.TaskClass), dashOr(t.Backend),
 			t.Attempts, t.DispatchID, dashOr(t.LastError))
 	}
 	_ = tw.Flush()
