@@ -187,5 +187,5 @@ CGO_ENABLED=0 go build -o /tmp/lane-lanequeue0925/bridge ./cmd/bridge
 - 仅推送分支 `fix/lanequeue-mvp-backtest-20261216`，未合入/推送 `beta`、未推 `main`，未部署、未重启服务、未改生产配置。
 - 代码/测试提交：`1310531aee67200ad66c565f70857f182ac3d41c`。推送后 `git ls-remote <capability-url> refs/heads/fix/lanequeue-mvp-backtest-20261216` 返回 `1310531aee67200ad66c565f70857f182ac3d41c`，与本地 HEAD 一致。
 - 本报告修订提交位于代码/测试提交之上，最终远端头以 `ls-remote` 复核结果为准。
-- 未执行 merge/branch cleanup；`beta` 保持在基线 `f8607c239a766ecbda765b0547366aa4c2efb828`。
+- 未执行 merge/branch cleanup；本分支基于 `beta` @ `f8607c239a766ecbda765b0547366aa4c2efb828`，工作期间远端 `beta` 前进到 `503225c3ab694437c4c409d81260d12ab3f043c8`（未 rebase，合入前由 keeper 按常规 rebase/merge）。
 - lane 通知降级：本会话无 `lane_notify` MCP 工具；已写隔离 HOME 本地留痕（`1-done-20261216T021014Z.json`，见「新问题」3），未冒充控制面收件箱投递。
