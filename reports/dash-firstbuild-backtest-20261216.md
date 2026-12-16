@@ -156,7 +156,7 @@ ok  github.com/stickland1101/bridge/internal/sessionlog  0.007s
 
 ```text
 ce19ea1 fix(sessionlog): age out heartbeat-only sessions outside tail window
-8986f24 docs: record dash first-build backtest
+（报告提交见分支头；本报告只追加文档，不改代码）
 ```
 
 推送后以 `git ls-remote` 核对 `refs/heads/fix/dash-firstbuild-backtest-20261216`
