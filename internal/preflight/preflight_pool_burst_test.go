@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -110,7 +111,7 @@ func TestChooseBurstSpreadsAcrossLeases(t *testing.T) {
 			// 落点是 Target.Lease（真实租约），不是 Target.Backend（那只是
 			// backends.json 里池入口那一行，直连地址由调用方按 Lease 改写）。
 			picks = append(picks, pick{lease: plan.Target.Lease.Backend, inflight: plan.Target.Inflight})
-			if plan.Target.Inflight != plan.Target.Lease.Backend {
+			if !strings.HasPrefix(plan.Target.Inflight, plan.Target.Lease.Backend+"/") {
 				errs = append(errs, errRejected{"预留句柄与落点租约不一致: " +
 					plan.Target.Inflight + " vs " + plan.Target.Lease.Backend})
 			}

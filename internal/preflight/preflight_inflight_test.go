@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,7 +90,7 @@ func TestChoosePoolReservesAtMostOncePerDispatch(t *testing.T) {
 	if plan.Target.Inflight == "" {
 		t.Fatalf("选中的目标应带着它占用的在途预留句柄: %+v", plan.Target)
 	}
-	if got[plan.Target.Inflight] != 1 {
+	if !strings.HasPrefix(plan.Target.Inflight, plan.Target.Lease.Backend+"/") || got[plan.Target.Lease.Backend] != 1 {
 		t.Fatalf("预留句柄应指向实际被占的租约，句柄=%q 计数=%+v",
 			plan.Target.Inflight, got)
 	}

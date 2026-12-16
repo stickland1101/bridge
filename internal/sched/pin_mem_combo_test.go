@@ -137,7 +137,7 @@ func TestPinMemStrictHitAndMemAdmit(t *testing.T) {
 	now := time.Now()
 	cands := []Candidate{pinMemCandidate("colab-a", 3000), pinMemCandidate("colab-d", 3000)}
 	adm, inflight := m.ColabAdmissionForPoolClaimPinMem(cands, now, true, pinToD(1), PinModeStrict, 0, 200)
-	if !adm.Admitted || inflight != "colab-d" {
+	if !adm.Admitted || !strings.HasPrefix(inflight, "colab-d/") {
 		t.Fatalf("strict 命中且投影放行应准入 colab-d 并记账: %+v inflight=%q", adm, inflight)
 	}
 	if adm.MemProjectedMB != 5200 || adm.MemEstMB != 200 || adm.MemLimitMB != 6800 {

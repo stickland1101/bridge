@@ -26,6 +26,7 @@
 package sched
 
 import (
+	"crypto/rand"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -41,8 +42,9 @@ const InflightTTL = 60 * time.Second
 
 // inflightReservation 是一笔在途预留：到期时间 + 该笔声明的 est_mb（MEM-1）。
 type inflightReservation struct {
-	Expires int64 `json:"expires"`
-	EstMB   int64 `json:"est_mb,omitempty"`
+	Expires int64  `json:"expires"`
+	EstMB   int64  `json:"est_mb,omitempty"`
+	ID      string `json:"id,omitempty"` // absent for legacy name-only reservations
 }
 
 // inflightEntry 是一台租约的在途预留：每条预留各有自己的到期时间（一次派发
@@ -163,6 +165,10 @@ func (s *ColabRuntimeState) ReserveInflight(backend string, ttl time.Duration, n
 // TTL 内有效；与会话数预留同文件同生命周期同路径，双写 v1 计数（Expires）
 // 与 v2 清单（Reservations）。写失败时返回错误，调用方应忽略。
 func (s *ColabRuntimeState) ReserveInflightMB(backend string, ttl time.Duration, now time.Time, estMB int64) error {
+	return s.reserveInflight(backend, "", ttl, now, estMB)
+}
+
+func (s *ColabRuntimeState) reserveInflight(backend, id string, ttl time.Duration, now time.Time, estMB int64) error {
 	p := s.inflightPath()
 	if p == "" || backend == "" {
 		return nil
@@ -191,7 +197,7 @@ func (s *ColabRuntimeState) ReserveInflightMB(backend string, ttl time.Duration,
 			// 每条预留独立到期：新派发只追加一条，不刷新已有条目的 TTL，
 			// 计数 = 过去 60 秒内的派发数，不会越积越多。
 			e := f.Reservations[backend]
-			rs := append(e.reservationsOf(), inflightReservation{Expires: now.Add(ttl).Unix(), EstMB: estMB})
+			rs := append(e.reservationsOf(), inflightReservation{Expires: now.Add(ttl).Unix(), EstMB: estMB, ID: id})
 			e.Reservations = rs
 			e.Expires = expiresOf(rs)
 			f.Reservations[backend] = e
@@ -208,10 +214,10 @@ func expiresOf(rs []inflightReservation) []int64 {
 	return out
 }
 
-// ReleaseInflight 给某后端减一笔在途（绑定成功/失败后调用；TTL 会兜底）。
-// MEM-1：释放与会话数预留同路径——去掉最早到期的那条预留，其 est_mb
-// 随之释放（L3FIX2 释放点一并释放 MB）。
-func (s *ColabRuntimeState) ReleaseInflight(backend string) error {
+// ReleaseInflight removes only the given claim. Bare backend names can
+// release legacy anonymous reservations, but never another caller's claim.
+func (s *ColabRuntimeState) ReleaseInflight(handle string) error {
+	backend, id, _ := strings.Cut(handle, "/")
 	p := s.inflightPath()
 	if p == "" || backend == "" {
 		return nil
@@ -224,12 +230,12 @@ func (s *ColabRuntimeState) ReleaseInflight(backend string) error {
 			if !ok {
 				return errNoWrite
 			}
-			// 去掉一条（最早到期的那条，即最先记下的那笔预留），est_mb 一并去掉。
 			rs := pruneExpiredRes(e.reservationsOf(), time.Now().Unix())
-			if len(rs) == 0 {
+			i := inflightIndex(rs, id)
+			if i < 0 {
 				return errNoWrite
 			}
-			rs = rs[1:]
+			rs = append(rs[:i], rs[i+1:]...)
 			if len(rs) == 0 {
 				delete(f.Reservations, backend)
 			} else {
@@ -248,13 +254,10 @@ func (s *ColabRuntimeState) ReleaseInflight(backend string) error {
 // 60s。TTL 一过，别的派发就看不到这笔在途数——burst 又全挤回同一台（L5R3
 // 的 5 个探针全落 colab-e 就是这么来的）。
 //
-// 实现上不引入预留 ID：同租约的多笔预留互相等价，续期 = 追加一条
-// now+ttl、丢掉最早到期的那条，净条数不变（不会越续越多），也不会把别人
-// 的预留提前作废。
-//
-// 返回 false 表示该租约上已经没有这笔预留（过期被清理/已被交还），调用方
-// 应重新记账（ReserveInflight）而不是凭空续期。
-func (s *ColabRuntimeState) RenewInflight(backend string, ttl time.Duration, now time.Time) (bool, error) {
+// Renew updates only the requested claim and preserves its memory estimate.
+// False means the claim no longer exists; it must not renew a peer's entry.
+func (s *ColabRuntimeState) RenewInflight(handle string, ttl time.Duration, now time.Time) (bool, error) {
+	backend, id, _ := strings.Cut(handle, "/")
 	p := s.inflightPath()
 	if p == "" || backend == "" {
 		return false, nil
@@ -280,14 +283,15 @@ func (s *ColabRuntimeState) RenewInflight(backend string, ttl time.Duration, now
 					f.Reservations[name] = e
 				}
 			}
-			e, ok := f.Reservations[backend]
+			e := f.Reservations[backend]
 			rs := e.reservationsOf()
-			if !ok || len(rs) == 0 {
+			i := inflightIndex(rs, id)
+			if i < 0 {
 				return errNoWrite
 			}
-			// 条数不变：丢最早到期的一条（保留其 est_mb），追加本次续期的那条。
-			kept := rs[0]
-			rs = append(rs[1:], inflightReservation{Expires: now.Add(ttl).Unix(), EstMB: kept.EstMB})
+			kept := rs[i]
+			kept.Expires = now.Add(ttl).Unix()
+			rs = append(append(rs[:i], rs[i+1:]...), kept)
 			e.Reservations = rs
 			e.Expires = expiresOf(rs)
 			f.Reservations[backend] = e
@@ -295,6 +299,15 @@ func (s *ColabRuntimeState) RenewInflight(backend string, ttl time.Duration, now
 			return nil
 		})
 	return renewed, err
+}
+
+func inflightIndex(rs []inflightReservation, id string) int {
+	for i, entry := range rs {
+		if entry.ID == id {
+			return i
+		}
+	}
+	return -1
 }
 
 // ReleaseColabInflight 是 Manager 上的便捷方法（供调用方在绑定结束后清预留）。
@@ -414,11 +427,10 @@ func (m *Manager) ColabAdmissionForPoolReservedPinMem(cands []Candidate, now tim
 	}
 	best := res.admitted[0]
 	reserved := ""
-	if m.Colab != nil {
-		// 尽力而为：写失败也不阻塞准入（防聚集降级为无预留）。只有真写进去
-		// 的那一笔才算“持有”，交还时不会误扣别人的预留。
-		if err := m.Colab.ReserveInflightMB(best.cand.Name, InflightTTL, now, estMB); err == nil {
-			reserved = best.cand.Name
+	if m.Colab.inflightPath() != "" {
+		id := rand.Text()
+		if err := m.Colab.reserveInflight(best.cand.Name, id, InflightTTL, now, estMB); err == nil {
+			reserved = best.cand.Name + "/" + id
 		}
 	}
 	adm := best.adm
@@ -482,6 +494,7 @@ func (m *Manager) ColabAdmissionForPoolClaimPinMem(cands []Candidate, now time.T
 	}
 	var adm ColabAdmission
 	reserved := ""
+	id := rand.Text()
 	err := updateJSON(p, &inflightFile{Version: inflightFileVersion, Reservations: map[string]inflightEntry{}},
 		func(v any) error {
 			f := v.(*inflightFile)
@@ -516,7 +529,7 @@ func (m *Manager) ColabAdmissionForPoolClaimPinMem(cands []Candidate, now time.T
 			}
 			best := res.admitted[0]
 			e := f.Reservations[best.cand.Name]
-			rs := append(e.reservationsOf(), inflightReservation{Expires: now.Add(InflightTTL).Unix(), EstMB: estMB})
+			rs := append(e.reservationsOf(), inflightReservation{Expires: now.Add(InflightTTL).Unix(), EstMB: estMB, ID: id})
 			e.Reservations = rs
 			e.Expires = expiresOf(rs)
 			f.Reservations[best.cand.Name] = e
@@ -525,7 +538,7 @@ func (m *Manager) ColabAdmissionForPoolClaimPinMem(cands []Candidate, now time.T
 			if res.pinNote != "" {
 				adm.Reason = res.pinNote + "；" + adm.Reason
 			}
-			reserved = best.cand.Name
+			reserved = best.cand.Name + "/" + id
 			return nil
 		})
 	if err != nil {

@@ -453,7 +453,7 @@ func TestColabAdmissionForPoolReservedHandle(t *testing.T) {
 	if !adm.Admitted {
 		t.Fatalf("空闲租约应准入: %+v", adm)
 	}
-	if inflight != "colab-f" {
+	if !strings.HasPrefix(inflight, "colab-f/") {
 		t.Fatalf("应返回预留句柄 colab-f，实际 %q", inflight)
 	}
 	if got := m.Colab.InflightCounts(now); got["colab-f"] != 1 {
@@ -470,6 +470,38 @@ func TestColabAdmissionForPoolReservedHandle(t *testing.T) {
 	m.ReleaseColabInflight("")
 	if got := m.Colab.InflightCounts(now); got["colab-f"] != 1 {
 		t.Fatalf("空句柄交还应为 no-op: %+v", got)
+	}
+}
+
+func TestPoolClaimsReleaseAndRenewOnlyOwnedReservation(t *testing.T) {
+	m, _ := newTestManager(t, testPolicy(), testUsage(800, 400, 0, 0))
+	now := time.Now()
+	m.Colab.Leases["colab-f"] = poolTestLease("colab-f", "lease-f", "active", 3*time.Hour)
+	cands := []Candidate{poolTestCandidate("colab-f", "lease-f", 10, 58, 0.2, 11000)}
+	_, first := m.ColabAdmissionForPoolClaimMB(cands, now, true, 123)
+	_, second := m.ColabAdmissionForPoolClaimMB(cands, now, true, 456)
+	if first == "" || second == "" || first == second {
+		t.Fatalf("expected independent claims on one backend, got %q and %q", first, second)
+	}
+	m.ReleaseColabInflight("colab-f") // old name-only callers cannot release these claims
+	if !m.RenewColabInflight(first, now.Add(30*time.Second)) {
+		t.Fatal("could not renew first claim")
+	}
+	m.ReleaseColabInflight(second)
+	m.ReleaseColabInflight(second)
+	if m.RenewColabInflight(second, now) {
+		t.Fatal("released claim renewed a different reservation")
+	}
+	later := now.Add(70 * time.Second)
+	if n := m.Colab.InflightCounts(later)["colab-f"]; n != 1 {
+		t.Fatalf("remaining reservations = %d, want 1", n)
+	}
+	if mb := m.Colab.InflightReservedMB(later)["colab-f"]; mb != 123 {
+		t.Fatalf("remaining estimated MB = %d, want 123", mb)
+	}
+	m.ReleaseColabInflight(first)
+	if n := m.Colab.InflightCounts(later)["colab-f"]; n != 0 {
+		t.Fatalf("first claim was not released: %d", n)
 	}
 }
 
@@ -598,7 +630,7 @@ func TestPoolClaimSpreadsConcurrentBurst(t *testing.T) {
 				return
 			}
 			got[adm.Lease.Backend]++
-			if inflight != adm.Lease.Backend {
+			if !strings.HasPrefix(inflight, adm.Lease.Backend+"/") {
 				t.Errorf("预留句柄 %q 应与中标租约 %q 一致", inflight, adm.Lease.Backend)
 			}
 			handles = append(handles, inflight)

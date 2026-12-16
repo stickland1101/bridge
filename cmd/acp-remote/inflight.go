@@ -19,6 +19,7 @@ package main
 
 import (
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,11 +100,10 @@ func (h *inflightHold) keepalive(mgr *sched.Manager, name string, stop <-chan st
 			if mgr.RenewColabInflight(name, now) {
 				continue
 			}
-			// 预留已过期或被清理：会话还没绑定，仍在占位，重新记一笔。
-			if mgr.Colab != nil {
-				if err := mgr.Colab.ReserveInflight(name, sched.InflightTTL, now); err != nil {
-					continue
-				}
+			// A missing owned claim may have expired or already been released.
+			// Never resurrect it as a new, anonymous reservation.
+			if mgr.Colab != nil && !strings.Contains(name, "/") {
+				_ = mgr.Colab.ReserveInflight(name, sched.InflightTTL, now)
 			}
 		}
 	}
