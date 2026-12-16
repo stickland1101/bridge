@@ -85,7 +85,7 @@
 
 | 仓库 | push advertisement | push POST (`refs/heads/beta`) | 结果 / denial code | beta 头前 → 后 | main 头前 → 后 |
 |---|---|---|---|---|---|
-| `bridge` | 200（42 refs） | 200，`application/x-git-receive-pack-result`，`unpack ok` / `ok refs/heads/beta` | allow（无 denial） | `3b6d51c` → `3b6d51c` | `ad49480` → `ad49480` |
+| `bridge` | 200（42 refs） | 200，`application/x-git-receive-pack-result`，`unpack ok` / `ok refs/heads/beta` | allow（无 denial） | `3b6d51c` → `3b6d51c`（探针窗口） | `ad49480` → `ad49480` |
 | `colab-lab` | 403 | 403（未转发上游） | `repo-not-allowed`（`op=push`，scope `stickland1101/colab-lab.git`） | 不可观测（403） | 不可观测（403） |
 | `one-agent` | 403 | 403（未转发上游） | `repo-not-allowed`（`op=push`，scope `stickland1101/one-agent.git`） | 不可观测（403） | 不可观测（403） |
 | `newapi` | 403 | 403（未转发上游） | `repo-not-allowed`（`op=push`，scope `stickland1101/newapi.git`） | 不可观测（403） | 不可观测（403） |
@@ -160,6 +160,14 @@ lane 环境只下发了 bridge 的 lease capability，无法用同一 capability
 其他 lane 推进到 `b2dfc28`）、`one-agent` `22a7974`、`newapi` `755a94e`，
 不能据此推断当前头。
 
+> **并发 beta 推进说明**：本 lane 的 bridge beta 探针在 01:04:24Z 执行并完成
+> before/after 复核（`3b6d51c` → `3b6d51c`）。分支推送后 01:09:39Z 复核发现
+> 另一 lane 的合并批（`MERGE-BRIDGE-BETA2-0848-DONE`，commit `86a7669`，
+> 提交时间 2026-12-16T01:05:28Z）已把 bridge `beta` 推进到 `86a7669d...`；
+> 该推进发生在本 lane 探针之后、分支推送之前，不是本 lane 推送。本 lane 的
+> push trace 只出现 `ok refs/heads/fix/cred-beta-push-retest2-20261216`，
+> 未写 `beta`；分支推送后 `beta=86a7669d...`、`main=ad49480...`。
+
 ## 测试结果
 
 隔离环境：Go `1.27.5`，`GOPATH`/`GOMODCACHE`/`GOCACHE`/`TMPDIR` 均位于
@@ -200,7 +208,12 @@ $ python3 deploy/test_gitcred_guard.py
 2. **`check_user_feedback` 工具不可用（非本任务阻塞）**：调用返回
    `broker round-trip failed: No such file or directory (os error 2)`；不影响
    Gate0、探针、测试与分支推送。`lane_notify` 正常。
-3. 既有部署滞后（0718 的 `capability/self` 404、旧 gzip/multi-refspec 400）
+3. **bridge `beta` 在本轮窗口内被并发合并批推进（非本 lane 写入）**：探针
+   后、分支推送前，其他 lane `MERGE-BRIDGE-BETA2-0848-DONE` 于
+   2026-12-16T01:05:28Z 将 `beta` 从 `3b6d51c` 推进到 `86a7669d`；本 lane
+   只推了 `fix/cred-beta-push-retest2-20261216`，探针窗口的 before/after
+   仍为 `3b6d51c`→`3b6d51c`。合入本报告分支时如遇基线差异，按正常合并处理。
+4. 既有部署滞后（0718 的 `capability/self` 404、旧 gzip/multi-refspec 400）
    本轮已不再出现：capability/self = 200，且 `--filter=tree:0` 单分支
    clone/fetch 经 broker 成功；未发现新的 broker 代码缺陷。
 
