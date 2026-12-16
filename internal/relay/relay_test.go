@@ -290,20 +290,24 @@ func TestRegisterRejections(t *testing.T) {
 	}
 	now := strconv.FormatInt(time.Now().Unix(), 10)
 	old := strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10)
+	rejected := func(ack string, err error) bool {
+		// 新 relay 会先回 "ERR <code>" 再关闭；老 relay 直接关闭。
+		return err != nil || strings.HasPrefix(ack, "ERR ")
+	}
 
-	if ack, err := register("intruder", testToken, now, "n1"); err == nil {
+	if ack, err := register("intruder", testToken, now, "n1"); !rejected(ack, err) {
 		t.Fatalf("未在 -backend 列表里的名字应被拒绝，却收到 %q", ack)
 	}
-	if ack, err := register("agent", "wrong-token-wrong-token-wrong", now, "n2"); err == nil {
+	if ack, err := register("agent", "wrong-token-wrong-token-wrong", now, "n2"); !rejected(ack, err) {
 		t.Fatalf("错误密钥应被拒绝，却收到 %q", ack)
 	}
-	if ack, err := register("agent", testToken, old, "n3"); err == nil {
+	if ack, err := register("agent", testToken, old, "n3"); !rejected(ack, err) {
 		t.Fatalf("过期时间戳应被拒绝，却收到 %q", ack)
 	}
 	if ack, err := register("agent", testToken, now, "n4"); err != nil || !strings.HasPrefix(ack, "OK agent") {
 		t.Fatalf("合法注册应成功：%q %v", ack, err)
 	}
-	if ack, err := register("agent", testToken, now, "n4"); err == nil {
+	if ack, err := register("agent", testToken, now, "n4"); !rejected(ack, err) {
 		t.Fatalf("同一 nonce 重放应被拒绝，却收到 %q", ack)
 	}
 	f.waitAgents(0)
@@ -1043,10 +1047,10 @@ func TestBackendStatusesExposeListenFailure(t *testing.T) {
 // REGISTER 被拒的最近原因要落到状态里；同名成功注册后清掉旧失败。
 func TestRegisterRejectRecordedInBackendStatus(t *testing.T) {
 	f := newFixture(t, Config{})
-	register := func(name, token, nonce string) error {
+	register := func(name, token, nonce string) (string, error) {
 		ws, _, err := websocket.DefaultDialer.Dial(f.regURL, nil)
 		if err != nil {
-			return err
+			return "", err
 		}
 		defer ws.Close()
 		ts := strconv.FormatInt(time.Now().Unix(), 10)
@@ -1054,9 +1058,10 @@ func TestRegisterRejectRecordedInBackendStatus(t *testing.T) {
 			Sig: auth.Sign(token, ts, nonce, "REGISTER", name, "", "")})
 		ws.WriteMessage(websocket.TextMessage, msg)
 		ws.SetReadDeadline(time.Now().Add(2 * time.Second))
-		_, _, err = ws.ReadMessage()
-		return err
+		_, data, err := ws.ReadMessage()
+		return string(data), err
 	}
+	rejected := func(ack string, err error) bool { return err != nil || strings.HasPrefix(ack, "ERR ") }
 	statuses := func() map[string]BackendStatus {
 		out := map[string]BackendStatus{}
 		for _, bs := range f.rs.BackendStatuses() {
@@ -1065,7 +1070,7 @@ func TestRegisterRejectRecordedInBackendStatus(t *testing.T) {
 		return out
 	}
 
-	if err := register("intruder", testToken, "s1"); err == nil {
+	if ack, err := register("intruder", testToken, "s1"); !rejected(ack, err) {
 		t.Fatal("白名单外的名字应被拒绝")
 	}
 	intruder := statuses()["intruder"]
@@ -1080,7 +1085,7 @@ func TestRegisterRejectRecordedInBackendStatus(t *testing.T) {
 	}
 
 	// 同名后端一次验签失败留记录，随后合法注册必须清掉它。
-	if err := register("agent", "wrong-token-wrong-token-wrong", "s2"); err == nil {
+	if ack, err := register("agent", "wrong-token-wrong-token-wrong", "s2"); !rejected(ack, err) {
 		t.Fatal("错误密钥应被拒绝")
 	}
 	if got := statuses()["agent"]; !strings.Contains(got.Reject, "验签失败") {
@@ -1125,10 +1130,10 @@ func TestRegisterTokenSourceForPerName(t *testing.T) {
 	if ack, err := register("dev-b", tb, "p2"); err != nil || !strings.HasPrefix(ack, "OK dev-b") {
 		t.Fatalf("dev-b 应通过自己的 token: %q %v", ack, err)
 	}
-	if ack, err := register("dev-b", ta, "p3"); err == nil {
+	if ack, err := register("dev-b", ta, "p3"); err == nil && !strings.HasPrefix(ack, "ERR ") {
 		t.Fatalf("dev-b 不得接受 dev-a 的 token: %q", ack)
 	}
-	if ack, err := register("unknown", ta, "p4"); err == nil {
+	if ack, err := register("unknown", ta, "p4"); err == nil && !strings.HasPrefix(ack, "ERR ") {
 		t.Fatalf("未知名字应被白名单拒绝: %q", ack)
 	}
 }

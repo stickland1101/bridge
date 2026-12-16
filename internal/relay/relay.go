@@ -182,11 +182,16 @@ type Reject struct {
 
 // Server 持有已注册的执行端并负责转发。
 type Server struct {
-	cfg      Config
-	enabled  atomic.Bool // 面板/控制文件可以停用一个 group；false 时拒绝新注册
-	allowed  map[string]bool
-	replay   *auth.ReplayCache
-	upgrader websocket.Upgrader
+	cfg     Config
+	enabled atomic.Bool // 面板/控制文件可以停用一个 group；false 时拒绝新注册
+	// backendsReady 表示最近一次读取 BackendsSource 成功（空表也算；静态
+	// cfg.Backends 恒为 true）。读不到真相源（nil）时注册拒绝只是瞬时故障，
+	// 不能告诉执行端“设备已删除”，否则 relay 启动/策略目录抖动会把仍有效
+	// 的设备自卸载。
+	backendsReady atomic.Bool
+	allowed       map[string]bool
+	replay        *auth.ReplayCache
+	upgrader      websocket.Upgrader
 
 	mu      sync.RWMutex
 	agents  map[string]*agent
@@ -380,9 +385,12 @@ func (s *Server) SyncBackends() (added, removed []string) {
 	items := s.cfg.BackendsSource()
 	if items == nil {
 		// nil 表示“这次读不到真相源”（目录暂时不可读/解析失败）：
-		// 保持现有后端不动，不能因为一次瞬时错误把所有在线执行端踢下线。
+		// 保持现有后端不动，不能因为一次瞬时错误把所有在线执行端踢下线；
+		// 同时把 ready 置回 false，让拒绝保持瞬时语义。
+		s.backendsReady.Store(false)
 		return nil, nil
 	}
+	s.backendsReady.Store(true)
 	want := make(map[string]string)
 	for _, spec := range items {
 		if spec.Name == "" || spec.Addr == "" {
@@ -1061,6 +1069,10 @@ func New(cfg Config) *Server {
 		},
 	}
 	s.seedDeadFromSink()
+	if cfg.BackendsSource == nil {
+		// 静态 -backend 列表本身就是完整真相源（空列表也算显式配置）。
+		s.backendsReady.Store(true)
+	}
 	for _, name := range cfg.Backends {
 		s.allowed[name] = true
 		s.slots[name] = make(chan struct{}, cfg.MaxConns)
@@ -1177,6 +1189,14 @@ type registerMsg struct {
 	IDKey string `json:"id_key,omitempty"`
 }
 
+// rejectRegister 给注册被永久拒绝的执行端一个明确的机器可读应答，再关闭 WS。
+// 旧执行端只看到普通断线，仍按原有退避重连；新执行端据 ERR 码停止重连。
+func rejectRegister(ws *websocket.Conn, code string) {
+	_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_ = ws.WriteMessage(websocket.TextMessage, []byte("ERR "+code))
+	ws.Close()
+}
+
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// 关闭屏障：Close 之后不再受理注册，且 Close 会等这里已登记的处理器退出。
 	if !s.beginHandler() {
@@ -1223,7 +1243,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		s.noteReject(msg.Name, "不在后端白名单（策略里没有这个执行端）")
 		s.cfg.Logf("REGISTER reject name=%q not in backend list", msg.Name)
 		s.logLifecycle("error", "error", msg.Name, "registration rejected: backend not in allowlist")
-		ws.Close()
+		if s.backendsReady.Load() {
+			rejectRegister(ws, "deregistered")
+		} else {
+			// 真相源还没读成功过：只按普通断线处理，执行端会退避重连。
+			ws.Close()
+		}
 		return
 	}
 	now := time.Now()
@@ -1231,6 +1256,14 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		s.noteReject(msg.Name, "验签失败: "+err.Error())
 		s.cfg.Logf("REGISTER auth name=%s: %v", msg.Name, err)
 		s.logLifecycle("error", "error", msg.Name, "registration rejected: signature verify failed")
+		// 只有“签名不匹配”才等价于 token 被吊销/轮换。时钟偏差、重放、
+		// 空 nonce 都是可修复的瞬时问题，不能据此让执行端自卸载。
+		if errors.Is(err, auth.ErrSig) {
+			// 老执行端不认识 ERR 帧，会在下一轮重连时继续按瞬时故障退避；
+			// 新执行端据此停止重连并清理本地注册态（token 已吊销/设备已删除）。
+			rejectRegister(ws, "unauthorized")
+			return
+		}
 		ws.Close()
 		return
 	}
