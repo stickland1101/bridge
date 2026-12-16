@@ -54,6 +54,12 @@ queued ──claim──> granted ──2xx──> dispatched ──complete─�
 - **failed**：端点明确拒绝（4xx，不含 408/429），或重试次数用尽。
 - **queued 重试**：仅用于可确定“未送达/未接受”的失败，按 `RetryBackoff` 退避。
 
+双心跳（阶段 1，见 `docs/double-heartbeat-separation-20261216.md`）：
+lease/liveness 心跳（`LeaseHeartbeatMS` / `lease_heartbeat_at_ms`）只续租约存活
+期限，单独过期**不释放** claim；lane progress 心跳（`ProgressHeartbeatMS` /
+`progress_heartbeat_at_ms`）单独过期才释放 claim（回到 queued，或账本已有
+started 行时 unknown）。两者是独立字段/类型与独立 TTL。
+
 默认值：`max_depth=26`（2×目标并发 13），硬顶 `512`；TTL `45m`；grant lease
 `2m`；失败退避 `5s`；最大尝试 `5`。队列满返回 `QueueFullError`，CLI 退出码 `3`
 （429 语义）；`dispatch_id` 与未终结账本冲突返回 `4`；用法错误 `2`。

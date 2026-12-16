@@ -542,8 +542,23 @@ CREATE TABLE IF NOT EXISTS advisory_locks (
 CREATE INDEX IF NOT EXISTS idx_advisory_locks_expires ON advisory_locks(expires_at);
 `
 
+// schemaV2 separates the two heartbeat domains on a lane claim:
+//   - lease_heartbeat_at/lease_expires_at: lease/liveness heartbeat
+//   - progress_heartbeat_at/progress_expires_at: lane progress heartbeat
+//
+// The claim token hash and ownership remain on the same row; only progress
+// expiry releases the claim, a lapsed liveness heartbeat alone does not.
+const schemaV2 = `
+ALTER TABLE lane_queue ADD COLUMN lease_heartbeat_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE lane_queue ADD COLUMN progress_heartbeat_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE lane_queue ADD COLUMN progress_expires_at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_lane_queue_progress_expiry
+	ON lane_queue(state, progress_expires_at);
+`
+
 var migrations = []migration{
 	{Version: 1, Name: "initial_unified_schema", SQL: schemaV1},
+	{Version: 2, Name: "double_heartbeat_lane_claim", SQL: schemaV2},
 }
 
 const schemaMigrationsSQL = `
