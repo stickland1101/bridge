@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -151,9 +150,8 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 	if brokerURL == "" {
 		return credDispatchConfig{}, fmt.Errorf("%s=on but %s is empty", envCredDispatch, envCredBrokerURL)
 	}
-	u, err := url.Parse(brokerURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return credDispatchConfig{}, fmt.Errorf("%s must be an http(s) URL", envCredBrokerURL)
+	if _, ok := credtools.BrokerRemotePrefix(brokerURL); !ok {
+		return credDispatchConfig{}, fmt.Errorf("%s must be an http(s) broker URL without credentials, query, or fragment", envCredBrokerURL)
 	}
 
 	var decl dispatchDeclaration
@@ -231,6 +229,8 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 			if err := spec.ValidateLeaseGrants(); err != nil {
 				return credDispatchConfig{}, err
 			}
+		} else if !spec.IsGit() {
+			return credDispatchConfig{}, fmt.Errorf("cred-dispatch: empty lease grants require a Git declaration")
 		}
 		if leaseTokenMapPath != "" {
 			if !filepath.IsAbs(leaseTokenMapPath) {
@@ -405,6 +405,35 @@ func checkLaneCredPlane(h client.Health, requireVersion string) error {
 	return nil
 }
 
+// placementCredentialKey identifies credentials and overrides from any prior
+// placement. Do not let Backend.Env or the caller's env file supply them.
+func placementCredentialKey(key string) bool {
+	if staticCredentialEnvKey(key) {
+		return true
+	}
+	switch key {
+	case "GIT_CONFIG_PARAMETERS", "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_PAT", "GIT_TOKEN":
+		return true
+	}
+	for _, k := range credtools.CredKeys() {
+		if key == k {
+			return true
+		}
+	}
+	return false
+}
+
+func withoutPlacementCredentials(baseEnv []string) []string {
+	out := make([]string, 0, len(baseEnv))
+	for _, kv := range baseEnv {
+		key, _, _ := strings.Cut(kv, "=")
+		if !placementCredentialKey(key) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 // validateCapabilityOnlyEnv is the startup gate for the Stage8 switch. When it
 // is on, a misconfigured dispatch/lease path is fatal instead of the legacy
 // warn-and-continue: the lane must not silently keep a static PAT. Off/absent
@@ -450,10 +479,12 @@ type credDispatchIssuer struct {
 	client *credbroker.AdminClient
 	logf   func(string, ...any)
 
-	mu     sync.Mutex
-	active *credbroker.DispatchHandle
-	err    error
-	warn   sync.Once
+	mu         sync.Mutex
+	active     *credbroker.DispatchHandle
+	taskRepo   string // set before the first Git placement, never re-selected
+	repoSource string
+	err        error
+	warn       sync.Once
 }
 
 func newCredDispatchIssuer(getenv func(string) string, envFile bool, logf func(string, ...any)) *credDispatchIssuer {
@@ -501,16 +532,28 @@ func (r *acpRunner) issueDispatchCredential(ctx context.Context, target prefligh
 // the lease that is still serving the session; it commits the new handle only
 // after buildArgv has actually uploaded the new env file.
 func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target preflight.Target, baseEnv []string) ([]string, *credbroker.DispatchHandle, error) {
+	return r.mintDispatchCredential(ctx, target, baseEnv, false)
+}
+
+func (r *acpRunner) mintDispatchCredential(ctx context.Context, target preflight.Target, baseEnv []string, placement bool) ([]string, *credbroker.DispatchHandle, error) {
 	d := r.credDispatch
 	if d == nil {
+		if placement {
+			return nil, nil, fmt.Errorf("cred-placement: dispatch credential unavailable")
+		}
 		return baseEnv, nil, nil
 	}
-	capabilityOnly := d.cfg.credDispatchCapabilityOnly()
+	capabilityOnly := placement || d.cfg.credDispatchCapabilityOnly()
+	if placement {
+		baseEnv = withoutPlacementCredentials(baseEnv)
+	}
 	if capabilityOnly {
-		var removed int
-		baseEnv, removed = stripStaticCredentialEnv(baseEnv)
-		if removed > 0 {
-			d.logf("CRED-DISPATCH-CAPABILITY-ONLY trace=%s stripped_static_env=%d", r.cfg.trace, removed)
+		if !placement {
+			var removed int
+			baseEnv, removed = stripStaticCredentialEnv(baseEnv)
+			if removed > 0 {
+				d.logf("CRED-DISPATCH-CAPABILITY-ONLY trace=%s stripped_static_env=%d", r.cfg.trace, removed)
+			}
 		}
 		// Last-mile gate: a lease that is still running a pre-fix binary must
 		// not receive a capability. It would have no helper to use it, so the
@@ -534,23 +577,22 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 	if spec.Lane == "" {
 		spec.Lane = r.cfg.trace
 	}
-	spec.Backend = target.Backend.Name
-	spec.Lease = strings.TrimSpace(target.Lease.ID)
-	if spec.Lease == "" {
-		spec.Lease = strings.TrimSpace(target.Lease.Backend)
-	}
 	spec.Session = r.currentDispatchExternalID()
-
-	// Bind the capability to the repository of the folder being dispatched.
-	// The declaration is only a fallback for non-git folders; BRIDGE_CRED_REPO
-	// is an explicit operator pin. A failed resolution is never papered over
-	// with the declaration's token: that would turn a folder bug into an
-	// opaque broker 403.
 	sessionCwd := r.currentSessionCwd()
-	// A per-repo lease map or folder map makes the declaration an unsafe
-	// fallback: an unresolved workspace must not silently mint bridge.
-	multiRepo := len(d.cfg.LeaseTokenFiles) > 0 || len(d.cfg.FolderRepos) > 0
-	selectedRepo, repoSource, rerr := selectDispatchRepo(ctx, sessionCwd, r.cfg.localCwd, spec.Repo, d.cfg.RepoPinned, d.cfg.FolderRepos, multiRepo)
+	var selectedRepo, repoSource string
+	var rerr error
+	if placement {
+		spec.Backend, spec.Lease = target.Lease.Backend, target.Lease.ID
+		selectedRepo, repoSource, rerr = r.lockPlacementRepo(ctx)
+	} else {
+		spec.Backend = target.Backend.Name
+		spec.Lease = strings.TrimSpace(target.Lease.ID)
+		if spec.Lease == "" {
+			spec.Lease = strings.TrimSpace(target.Lease.Backend)
+		}
+		multiRepo := len(d.cfg.LeaseTokenFiles) > 0 || len(d.cfg.FolderRepos) > 0
+		selectedRepo, repoSource, rerr = selectDispatchRepo(ctx, sessionCwd, r.cfg.localCwd, spec.Repo, d.cfg.RepoPinned, d.cfg.FolderRepos, multiRepo)
+	}
 	if rerr != nil {
 		d.logf("CRED-DISPATCH-REPO-ERR trace=%s session=%s folder=%s declared=%s err=%v",
 			r.cfg.trace, sessionCwd, r.cfg.localCwd, spec.Repo, rerr)
@@ -579,6 +621,8 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 			parent, rerr := readLeaseTokenFile(tokenPath)
 			if rerr != nil {
 				perr = rerr
+			} else if placement {
+				h, err = d.client.DeriveForPlacement(ctx, parent, spec)
 			} else {
 				h, err = d.client.DeriveFromLease(ctx, parent, spec)
 			}
@@ -591,6 +635,8 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 			}
 			return baseEnv, nil, nil
 		}
+	} else if placement {
+		h, err = d.client.IssueForPlacement(ctx, spec)
 	} else {
 		h, err = d.client.Issue(ctx, spec)
 	}

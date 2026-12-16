@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/credbroker"
+	"github.com/stickland1101/bridge/internal/credtools"
 )
 
 // Repository binding for dispatch-time capabilities.
@@ -142,6 +143,82 @@ func selectDispatchRepo(ctx context.Context, sessionCwd, localCwd, declared stri
 		return declared, dispatchRepoSourceDeclaration, nil
 	}
 	return "", "", nil
+}
+
+// lockPlacementRepo resolves the task identity once, before a placement can
+// mint. A declaration alone is not evidence of the task's workspace. A
+// known, usable session cwd takes precedence over the runner's cwd, including
+// when it fails to resolve: do not quietly bind to a different workspace.
+func (r *acpRunner) lockPlacementRepo(ctx context.Context) (string, string, error) {
+	d := r.credDispatch
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.taskRepo != "" {
+		return d.taskRepo, d.repoSource, nil
+	}
+	cfg := d.cfg
+	if cfg.RepoPinned {
+		repo, err := credbroker.NormalizeRepoBinding(cfg.Spec.Repo)
+		if err != nil {
+			return "", "", err
+		}
+		d.taskRepo, d.repoSource = repo, "pin"
+		return d.taskRepo, d.repoSource, nil
+	}
+	usable := func(dir string) bool { return filepath.IsAbs(dir) && !unsafeWorkspaceRoot(dir) }
+	dir := r.currentSessionCwd()
+	if !usable(dir) {
+		dir = r.cfg.localCwd
+	}
+	if !usable(dir) {
+		return "", "", fmt.Errorf("cred-placement: a task workspace or explicit %s is required", envCredRepo)
+	}
+	var repo, source string
+	if origin, ok := placementGitOrigin(ctx, dir); ok {
+		var valid bool
+		repo, valid = placementOriginRepo(cfg.BrokerURL, origin)
+		if !valid {
+			return "", "", fmt.Errorf("cred-placement: task origin is not a supported GitHub repository")
+		}
+		source = dispatchRepoSourceFolder
+	} else if mapped, ok := folderRepoForPath(cfg.FolderRepos, dir); ok {
+		repo, source = mapped, dispatchRepoSourceFolderMap
+	} else {
+		return "", "", fmt.Errorf("cred-placement: no task origin or folder mapping for %q; set %s or pass the task cwd", dir, envCredRepo)
+	}
+	if err := checkDeclaredOwner(cfg.Spec.Repo, repo); err != nil {
+		return "", "", err
+	}
+	d.taskRepo, d.repoSource = repo, source
+	return repo, source, nil
+}
+
+func placementGitOrigin(ctx context.Context, dir string) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "config", "--local", "--no-includes", "--get-all", "remote.origin.url")
+	cmd.Env = []string{}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err == nil
+}
+
+// Only a GitHub URL or its configured broker equivalent is evidence of the
+// repo. Do not infer an authorized repo from the path of an arbitrary host.
+func placementOriginRepo(brokerURL, origin string) (string, bool) {
+	prefix, ok := credtools.BrokerRemotePrefix(brokerURL)
+	if !ok {
+		return "", false
+	}
+	remote, ok := credtools.BrokerGitRemote(brokerURL, origin)
+	if !ok {
+		return "", false
+	}
+	return canonicalRepo(strings.TrimPrefix(remote, prefix))
 }
 
 // credFolderRepoMap is the operator-owned mapping for workspaces that are not
