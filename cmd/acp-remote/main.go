@@ -3244,12 +3244,16 @@ func parseCheckoutProbe(out string) sched.CheckoutProbe {
 }
 
 // probeCheckout 在远端工作目录上做一次只读 checkout 探测。
-func (r *acpRunner) probeCheckout(ctx context.Context, c workspaceSyncClient, dir string) sched.CheckoutProbe {
+func (r *acpRunner) probeCheckout(ctx context.Context, c workspaceSyncClient, dir string, cred checkoutCredential) sched.CheckoutProbe {
 	var out bytes.Buffer
 	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	argv := []string{"/bin/sh", "-c", checkoutProbeScript, "sh", dir}
+	if cred.file != "" {
+		argv = placementEnvArgv(cred.file, argv...)
+	}
 	code, err := c.Exec(pctx, client.ExecReq{
-		Argv: []string{"/bin/sh", "-c", checkoutProbeScript, "sh", dir},
+		Argv: argv,
 		Cwd:  "/tmp", TimeoutS: 15,
 	}, func(ev client.Event) {
 		if ev.T == "out" {
@@ -3264,7 +3268,15 @@ func (r *acpRunner) probeCheckout(ctx context.Context, c workspaceSyncClient, di
 	}
 	p := parseCheckoutProbe(out.String())
 	if p.Exists && p.GitDir && p.HeadOK && strings.TrimSpace(p.Origin) != "" {
-		p.OriginReachable = r.checkoutOriginReachable(ctx, c, dir)
+		if cred.file == "" {
+			p.OriginReachable = r.checkoutOriginReachable(ctx, c, dir)
+		} else if repo, ok := placementOriginRepo(cred.broker, p.Origin); !ok || repo != cred.repo {
+			p.Detail = "local origin differs from the locked task repository (origin was not contacted)"
+		} else {
+			p.OriginReachable, p.Detail = placementOriginReachable(ctx, c, dir, cred)
+		}
+	} else if cred.file != "" && !p.GitDir {
+		p.Detail = "workspace archive does not contain .git; the executor needs a prepared checkout"
 	}
 	return p
 }
@@ -3286,7 +3298,11 @@ func (r *acpRunner) checkoutOriginReachable(ctx context.Context, c workspaceSync
 // 则写隔离标记并返回 errCheckoutQuarantined。修复重推失败按普通推送失败
 // 返回（调用方阻断绑定并换端/终局）。
 func (r *acpRunner) ensureCheckoutReady(ctx context.Context, c workspaceSyncClient, backend, remoteCwd string) error {
-	probe := r.probeCheckout(ctx, c, remoteCwd)
+	return r.ensureCheckoutReadyFor(ctx, c, backend, remoteCwd, checkoutCredential{})
+}
+
+func (r *acpRunner) ensureCheckoutReadyFor(ctx context.Context, c workspaceSyncClient, backend, remoteCwd string, cred checkoutCredential) error {
+	probe := r.probeCheckout(ctx, c, remoteCwd, cred)
 	if sched.DecideCheckoutRepair(probe, false) == sched.CheckoutAllow {
 		r.clearCheckoutQuarantine(backend)
 		return nil
@@ -3311,7 +3327,7 @@ func (r *acpRunner) ensureCheckoutReady(ctx context.Context, c workspaceSyncClie
 		}
 	}
 
-	probe = r.probeCheckout(ctx, c, remoteCwd)
+	probe = r.probeCheckout(ctx, c, remoteCwd, cred)
 	if sched.DecideCheckoutRepair(probe, true) == sched.CheckoutAllow {
 		r.clearCheckoutQuarantine(backend)
 		return nil
@@ -3960,7 +3976,7 @@ func readExecutorPolicy(path string) (executorPolicy, error) {
 func buildArgv(ctx context.Context, c *client.Client, adapter string, adapterArgs, envPairs []string,
 	envFile bool, trace string) (argv []string, envPath string, err error) {
 	if envFile && hasSecretEnv(envPairs) {
-		remoteDir := "/tmp/.acp-env"
+		remoteDir := dispatchEnvDir
 		name := "acp-" + envFileTrace(trace) + ".env"
 		payload, rerr := renderEnvFile(envPairs)
 		if rerr != nil {

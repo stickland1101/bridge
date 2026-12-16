@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/sched"
 )
 
@@ -148,6 +150,85 @@ func TestCheckoutGateQuarantinesEmptyLease(t *testing.T) {
 }
 
 // origin 不可达同样隔离，且原因要能区分。
+// A signed placement's probe must name the private env file, not put the
+// token in argv or depend on the executor's maintenance credentials.
+func TestPlacementCheckoutUsesUploadedEnv(t *testing.T) {
+	ctx := context.Background()
+	const broker = "https://broker.example"
+	const token = "cbt_fixture_checkout_token"
+	repo := "owner/newapi.git"
+	remote := "/work/newapi"
+	fixture := &placementCheckoutFixture{t: t, token: token, checkoutGateClient: checkoutGateClient{
+		probeOut: "exists=1\ngitdir=1\nhead=1\norigin=https://github.com/owner/newapi.git\n",
+	}}
+	r := checkoutGateRunner(t, "/tmp", remote, checkoutGateState(t))
+	pairs := credbroker.DispatchEnv(token, broker, "lane", "cap-a", time.Now().Add(time.Minute), time.Now().Add(time.Hour), "lease-a")
+	file, err := uploadPlacementEnv(ctx, fixture, "cap-a", pairs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := checkoutCredential{file: file, repo: repo, broker: broker}
+	if err := r.ensureCheckoutReadyFor(ctx, fixture, "worker", remote, cred); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fixture.events, []string{"upload", "chmod", "checkout", "origin"}) || fixture.files[file] == nil {
+		t.Fatalf("checkout did not use the placement file in order; got %v", fixture.events)
+	}
+	fixture.probeOut = "exists=1\ngitdir=1\nhead=1\norigin=https://github.com/owner/bridge.git\n"
+	fixture.events = nil
+	if err := r.ensureCheckoutReadyFor(ctx, fixture, "worker", remote, cred); !errors.Is(err, errCheckoutQuarantined) {
+		t.Fatalf("different checkout was not refused: %v", err)
+	}
+	if slices.Contains(fixture.events, "origin") {
+		t.Fatal("probed a different repository")
+	}
+	if err := cleanupPlacementEnv(fixture, file); err != nil || fixture.files[file] != nil {
+		t.Fatalf("failed placement left env file: %v", err)
+	}
+}
+
+type placementCheckoutFixture struct {
+	checkoutGateClient
+	t      *testing.T
+	token  string
+	events []string
+}
+
+func (f *placementCheckoutFixture) PutFile(ctx context.Context, dir, name string, data []byte, mode int64) error {
+	if mode != 0o600 || !strings.Contains(string(data), f.token) {
+		f.t.Fatal("placement upload lacks private mode or credential")
+	}
+	f.events = append(f.events, "upload")
+	return f.checkoutGateClient.PutFile(ctx, dir, name, data, mode)
+}
+
+func (f *placementCheckoutFixture) Exec(ctx context.Context, req client.ExecReq, onEvent func(client.Event)) (int, error) {
+	if len(req.Argv) < 6 || req.Argv[3] != "acp-env" || f.files[req.Argv[4]] == nil || strings.Contains(strings.Join(req.Argv, " "), f.token) || req.Env[credbroker.EnvCredToken] != "" {
+		f.t.Fatal("probe is not using the private placement file")
+	}
+	switch req.Argv[5] {
+	case "/bin/chmod":
+		f.events = append(f.events, "chmod")
+	case "/bin/rm":
+		f.events = append(f.events, "remove")
+		delete(f.files, req.Argv[4])
+	case "/bin/sh":
+		req.Argv = req.Argv[5:]
+		switch req.Argv[2] {
+		case checkoutProbeScript:
+			f.events = append(f.events, "checkout")
+			return f.checkoutGateClient.Exec(ctx, req, onEvent)
+		case placementOriginProbeScript:
+			f.events = append(f.events, "origin")
+		default:
+			f.t.Fatal("unexpected checkout script")
+		}
+	default:
+		f.t.Fatal("unexpected placement command")
+	}
+	return 0, nil
+}
+
 func TestCheckoutGateQuarantinesUnreachableOrigin(t *testing.T) {
 	local := writeWorkspace(t, map[string]string{"go.mod": "module x\n"})
 	remote := "/work/unreachable"
