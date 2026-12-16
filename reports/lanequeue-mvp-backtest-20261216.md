@@ -184,5 +184,6 @@ CGO_ENABLED=0 go build -o /tmp/lane-lanequeue0925/bridge ./cmd/bridge
 ## 交付与远端复核
 
 - 仅推送分支 `fix/lanequeue-mvp-backtest-20261216`，未合入/推送 `beta`、未推 `main`，未部署、未重启服务、未改生产配置。
-- 推送后以 `git ls-remote <capability-url> refs/heads/fix/lanequeue-mvp-backtest-20261216` 复核远端头与本地 HEAD 一致；本报告提交位于代码/测试提交之上，最终远端头以 `ls-remote` 复核结果为准。
+- 代码/测试提交：`1310531aee67200ad66c565f70857f182ac3d41c`。推送后 `git ls-remote <capability-url> refs/heads/fix/lanequeue-mvp-backtest-20261216` 返回 `1310531aee67200ad66c565f70857f182ac3d41c`，与本地 HEAD 一致。
+- 本报告修订提交位于代码/测试提交之上，最终远端头以 `ls-remote` 复核结果为准。
 - 未执行 merge/branch cleanup；`beta` 保持在基线 `f8607c239a766ecbda765b0547366aa4c2efb828`。
