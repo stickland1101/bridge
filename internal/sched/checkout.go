@@ -5,12 +5,8 @@ import (
 	"time"
 )
 
-// CheckoutProbe 是对目标工作区结账（checkout）的一次只读探测结果。
-//
-// 2026-12-16 P0：workspace_sync 只推会话 HOME（/tmp），/work 下的仓库目录
-// 从未被推过，放置时也不校验目标目录是不是一个可用 checkout，导致 11 个
-// lane 共 23 次 blocked。这里把“目录在、是 git 仓库、HEAD 有效、有 origin、
-// origin 可达”收敛成一个可判定的快照：任一项不满足都不能把会话绑上去。
+// CheckoutProbe separates confirmed local defects from incomplete probes and
+// origin reachability. Only local defects can justify repair or quarantine.
 type CheckoutProbe struct {
 	Exists bool
 	GitDir bool
@@ -22,19 +18,18 @@ type CheckoutProbe struct {
 	// OriginReachable 表示一次短超时的 `git ls-remote --heads origin`
 	// 成功。网络/凭据问题都按不可达处理（保守：宁可换租约，不静默落空仓）。
 	OriginReachable bool
-	// Detail 是探测过程中的诊断信息（脚本错误、git 输出等），只用于日志。
+	// Detail describes an incomplete or failed probe, not a local defect.
 	Detail string
 }
 
-// Ready 报告该 checkout 是否可以直接承接会话。
-func (p CheckoutProbe) Ready() bool {
-	return p.Exists && p.GitDir && p.HeadOK &&
-		strings.TrimSpace(p.Origin) != "" && p.OriginReachable
-}
+// Ready includes reachability for callers that require a network check.
+func (p CheckoutProbe) Ready() bool { return p.NotReadyReason() == "" }
 
-// NotReadyReason 返回第一条不满足项的中文原因（Ready 时为 ""）。
-func (p CheckoutProbe) NotReadyReason() string {
+// StructuralNotReadyReason reports only confirmed local checkout defects.
+func (p CheckoutProbe) StructuralNotReadyReason() string {
 	switch {
+	case p.Detail != "":
+		return ""
 	case !p.Exists:
 		return "工作区目录不存在"
 	case !p.GitDir:
@@ -43,7 +38,19 @@ func (p CheckoutProbe) NotReadyReason() string {
 		return "HEAD 无效（空仓库或损坏）"
 	case strings.TrimSpace(p.Origin) == "":
 		return "缺 remote.origin"
-	case !p.OriginReachable:
+	}
+	return ""
+}
+
+// NotReadyReason includes inconclusive and legacy reachability failures.
+func (p CheckoutProbe) NotReadyReason() string {
+	if p.Detail != "" {
+		return p.Detail
+	}
+	if why := p.StructuralNotReadyReason(); why != "" {
+		return why
+	}
+	if !p.OriginReachable {
 		return "origin 不可达"
 	}
 	return ""
@@ -59,6 +66,8 @@ const (
 	CheckoutRepair
 	// CheckoutQuarantine：修复后仍未就绪，隔离该租约（不绑定）。
 	CheckoutQuarantine
+	// CheckoutRetry: the probe did not establish local readiness or a defect.
+	CheckoutRetry
 )
 
 func (a CheckoutAction) String() string {
@@ -69,16 +78,20 @@ func (a CheckoutAction) String() string {
 		return "repair"
 	case CheckoutQuarantine:
 		return "quarantine"
+	case CheckoutRetry:
+		return "retry"
 	default:
 		return "unknown"
 	}
 }
 
-// DecideCheckoutRepair 是就绪门的纯决策：就绪直接放行；未就绪时只给一次
-// 修复机会（重跑 workspace_sync），修复后仍坏才隔离。repairTried 由调用方
-// 在真正重推之后置 true 再判一次。
+// DecideCheckoutRepair only acts on structural evidence. Callers may check
+// reachability separately, but its failure never justifies a repair.
 func DecideCheckoutRepair(p CheckoutProbe, repairTried bool) CheckoutAction {
-	if p.Ready() {
+	if p.Detail != "" {
+		return CheckoutRetry
+	}
+	if p.StructuralNotReadyReason() == "" {
 		return CheckoutAllow
 	}
 	if !repairTried {

@@ -20,9 +20,16 @@ import (
 // 其余能力用最小实现。
 type checkoutGateClient struct {
 	probeOut  string
-	reachable bool
-	pushed    int
-	files     map[string][]byte
+	probeErr  error
+	probeCode int
+	// If set, the second local probe fails after the repair.
+	recheckErr error
+	probes     int
+	reachable  bool
+	originErr  error
+	originRuns int
+	pushed     int
+	files      map[string][]byte
 }
 
 func (f *checkoutGateClient) Stat(context.Context, string) (client.StatResp, error) {
@@ -58,11 +65,19 @@ func (f *checkoutGateClient) Exec(_ context.Context, req client.ExecReq, onEvent
 	}
 	switch script {
 	case checkoutProbeScript:
+		f.probes++
+		if f.probes > 1 && f.recheckErr != nil {
+			return -1, f.recheckErr
+		}
 		if onEvent != nil && f.probeOut != "" {
 			onEvent(client.Event{T: "out", D: base64.StdEncoding.EncodeToString([]byte(f.probeOut))})
 		}
-		return 0, nil
+		return f.probeCode, f.probeErr
 	case checkoutOriginReachableScript:
+		f.originRuns++
+		if f.originErr != nil {
+			return -1, f.originErr
+		}
 		if f.reachable {
 			return 0, nil
 		}
@@ -104,7 +119,7 @@ func TestCheckoutGateAllowsReadyLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	fc := &checkoutGateClient{
-		probeOut:  "exists=1\ngitdir=1\nhead=1\norigin=https://example.test/bridge.git\n",
+		probeOut:  "ready\n",
 		reachable: true,
 	}
 	r := checkoutGateRunner(t, local, remote, st)
@@ -125,7 +140,7 @@ func TestCheckoutGateQuarantinesEmptyLease(t *testing.T) {
 	local := writeWorkspace(t, map[string]string{"go.mod": "module x\n"})
 	remote := "/work/empty"
 	st := checkoutGateState(t)
-	fc := &checkoutGateClient{probeOut: "exists=1\n"}
+	fc := &checkoutGateClient{probeOut: "missing-git\n"}
 	r := checkoutGateRunner(t, local, remote, st)
 	err := r.ensureCheckoutReady(context.Background(), fc, "colab-a", remote)
 	if !errors.Is(err, errCheckoutQuarantined) {
@@ -147,21 +162,42 @@ func TestCheckoutGateQuarantinesEmptyLease(t *testing.T) {
 	}
 }
 
-// origin 不可达同样隔离，且原因要能区分。
-func TestCheckoutGateQuarantinesUnreachableOrigin(t *testing.T) {
-	local := writeWorkspace(t, map[string]string{"go.mod": "module x\n"})
-	remote := "/work/unreachable"
-	st := checkoutGateState(t)
-	fc := &checkoutGateClient{
-		probeOut:  "exists=1\ngitdir=1\nhead=1\norigin=https://example.test/bridge.git\n",
-		reachable: false,
+func TestCheckoutGateDoesNotQuarantineInconclusiveProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		client checkoutGateClient
+		pushes int
+	}{
+		{name: "legacy origin auth/network failure", client: checkoutGateClient{probeOut: "ready\n"}},
+		{name: "origin transport error", client: checkoutGateClient{probeOut: "ready\n", originErr: context.DeadlineExceeded}},
+		{name: "exec transport error", client: checkoutGateClient{probeErr: context.DeadlineExceeded}},
+		{name: "failed script", client: checkoutGateClient{probeCode: 3}},
+		{name: "empty probe", client: checkoutGateClient{}},
+		{name: "credential rejection", client: checkoutGateClient{probeErr: errors.New("503: cred_spawn_rejected: refresh_backoff")}},
+		{name: "inconclusive after repair", client: checkoutGateClient{probeOut: "missing-git\n", recheckErr: context.DeadlineExceeded}, pushes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := writeWorkspace(t, map[string]string{"go.mod": "module x\n"})
+			remote := "/work/checkout"
+			st := checkoutGateState(t)
+			r := checkoutGateRunner(t, local, remote, st)
+			err := r.ensureCheckoutReady(context.Background(), &tc.client, "colab-a", remote)
+			if err == nil || errors.Is(err, errCheckoutQuarantined) || tc.client.pushed != tc.pushes {
+				t.Fatalf("expected retry, not quarantine: err=%v pushes=%d", err, tc.client.pushed)
+			}
+			st.Reload()
+			if st.Health["colab-a"].CheckoutQuarantined {
+				t.Fatal("inconclusive probe persisted quarantine")
+			}
+		})
 	}
-	r := checkoutGateRunner(t, local, remote, st)
-	if err := r.ensureCheckoutReady(context.Background(), fc, "colab-a", remote); !errors.Is(err, errCheckoutQuarantined) {
-		t.Fatalf("origin 不可达应隔离，got %v", err)
-	}
-	st.Reload()
-	if h := st.Health["colab-a"]; !strings.Contains(h.CheckoutReason, "不可达") {
-		t.Fatalf("原因应说明 origin 不可达：%+v", h)
+}
+
+func TestCheckoutGateDoesNotProbePrivateOriginBeforeMint(t *testing.T) {
+	fc := &checkoutGateClient{probeOut: "ready\n"}
+	r := checkoutGateRunner(t, t.TempDir(), "/work/checkout", checkoutGateState(t))
+	r.credDispatch = &credDispatchIssuer{}
+	if err := r.ensureCheckoutReady(context.Background(), fc, "colab-a", "/work/checkout"); err != nil || fc.originRuns != 0 || fc.pushed != 0 {
+		t.Fatalf("structurally ready checkout must pass without network or repair: err=%v origin=%d pushes=%d", err, fc.originRuns, fc.pushed)
 	}
 }

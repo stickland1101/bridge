@@ -86,6 +86,16 @@ func TestDecideCheckoutRepair(t *testing.T) {
 	if got := DecideCheckoutRepair(bad, true); got != CheckoutQuarantine {
 		t.Fatalf("修复后仍坏应隔离，got %s", got)
 	}
+	ready.OriginReachable = false
+	bad.Detail = "remote exec timed out"
+	for _, tried := range []bool{false, true} {
+		if got := DecideCheckoutRepair(ready, tried); got != CheckoutAllow || ready.Ready() {
+			t.Fatalf("origin reachability is independent of repair: got %s", got)
+		}
+		if got := DecideCheckoutRepair(bad, tried); got != CheckoutRetry || bad.StructuralNotReadyReason() != "" {
+			t.Fatalf("incomplete probe cannot justify repair: got %s", got)
+		}
+	}
 }
 
 func checkoutTestCandidate(name string, now time.Time) Candidate {

@@ -2692,6 +2692,13 @@ var pushStep = stepSpec{
 	fatalFormat: "workspace push 失败: %v (backend=%s trace=%s)",
 }
 
+var checkoutProbeStep = stepSpec{
+	nextLabel:   "checkout 探测失败",
+	localReason: "checkout probe failed",
+	fatalFormat: "checkout 探测失败: %v (backend=%s trace=%s)",
+	adapterStep: true, // no evidence of a bad backend or damaged checkout
+}
+
 var argvStep = stepSpec{
 	nextLabel:   "环境下发失败",
 	localReason: "env upload failed",
@@ -2886,11 +2893,9 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			continue
 		}
 
-		// 放置前 checkout 就绪门（2026-12-16 P0）：工作区推上去不等于目标
-		// 目录是可用 checkout。空仓/缺 origin/HEAD 无效/origin 不可达时不
-		// 绑定，先重推一次修复；仍坏就隔离该租约并换下一个。推送失败仍走
-		// 上面的 handleStepError，绑定被阻断。
-		if err := r.ensureCheckoutReady(ctx, c, b.Name, r.cfg.remoteCwd); err != nil {
+		// Check the actual lease's local checkout, not the alias or an
+		// unauthenticated origin request made before credential dispatch.
+		if err := r.ensureCheckoutReady(ctx, c, firstNonEmpty(target.Lease.Backend, b.Name), r.cfg.remoteCwd); err != nil {
 			if errors.Is(err, errCheckoutQuarantined) {
 				r.logf("DISPATCH-CHECKOUT-NEXT trace=%s backend=%s reason=%s",
 					r.cfg.trace, b.Name, err)
@@ -2898,7 +2903,7 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 				r.inflight.releaseAll()
 				continue
 			}
-			if s := r.handleStepError(b.Name, err, "sync_failed", i, len(targets), pushStep); s.action != stepNext {
+			if s := r.handleStepError(b.Name, err, "checkout_probe_failed", i, len(targets), checkoutProbeStep); s.action != stepNext {
 				return s.code, s.fatal
 			}
 			continue
@@ -3188,16 +3193,24 @@ func verifyRemoteWorkspace(ctx context.Context, c workspaceSyncClient, remoteCwd
 // errCheckoutQuarantined 表示该租约的 checkout 修不好、已隔离，应换下一条。
 var errCheckoutQuarantined = errors.New("checkout 未就绪，租约已隔离")
 
-// checkoutProbeScript 只读探测目标目录，输出 key=value 行，永远 exit 0。
-// 不在此脚本里做网络操作：origin 可达性单独一次短超时 Exec，避免拖死基本探测。
+// The local probe returns one complete result, never a raw origin URL. An
+// inaccessible checkout, unavailable git, or failed command is inconclusive.
 const checkoutProbeScript = `dir=$1
-if [ ! -d "$dir" ]; then echo exists=0; exit 0; fi
-echo exists=1
-if [ -e "$dir/.git" ]; then echo gitdir=1; fi
-if git -C "$dir" rev-parse --verify HEAD >/dev/null 2>&1; then echo head=1; fi
+if [ ! -d "$dir" ]; then
+  parent=$(dirname -- "$dir")
+  while [ ! -d "$parent" ]; do parent=$(dirname -- "$parent"); done
+  [ -x "$parent" ] || exit 3
+  echo missing-dir; exit 0
+fi
+[ -x "$dir" ] || exit 3
+if [ ! -e "$dir/.git" ]; then echo missing-git; exit 0; fi
+command -v git >/dev/null 2>&1 || exit 3
+git -C "$dir" rev-parse --absolute-git-dir >/dev/null 2>&1 || exit 3
+git -C "$dir" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1
+case $? in 0) ;; 1) echo invalid-head; exit 0;; *) exit 3;; esac
 origin=$(git -C "$dir" config --local --get remote.origin.url 2>/dev/null)
-if [ -n "$origin" ]; then printf 'origin=%s\n' "$origin"; fi
-exit 0
+case $? in 0|1) ;; *) exit 3;; esac
+if [ -z "$origin" ]; then echo missing-origin; else echo ready; fi
 `
 
 // checkoutOriginReachableScript 用短超时探一次 origin；凭据/网络问题都算不可达。
@@ -3205,30 +3218,25 @@ const checkoutOriginReachableScript = `cd "$1" || exit 3
 git ls-remote --heads origin >/dev/null 2>&1
 `
 
-// parseCheckoutProbe 解析 checkoutProbeScript 的 key=value 输出。
 func parseCheckoutProbe(out string) sched.CheckoutProbe {
-	var p sched.CheckoutProbe
-	for _, line := range strings.Split(out, "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			continue
-		}
-		switch k {
-		case "exists":
-			p.Exists = v == "1"
-		case "gitdir":
-			p.GitDir = v == "1"
-		case "head":
-			p.HeadOK = v == "1"
-		case "origin":
-			p.Origin = v
-		}
+	switch strings.TrimSpace(out) {
+	case "missing-dir":
+		return sched.CheckoutProbe{}
+	case "missing-git":
+		return sched.CheckoutProbe{Exists: true}
+	case "invalid-head":
+		return sched.CheckoutProbe{Exists: true, GitDir: true}
+	case "missing-origin":
+		return sched.CheckoutProbe{Exists: true, GitDir: true, HeadOK: true}
+	case "ready":
+		return sched.CheckoutProbe{Exists: true, GitDir: true, HeadOK: true, Origin: "configured"}
+	default:
+		return sched.CheckoutProbe{Detail: "incomplete checkout probe"}
 	}
-	return p
 }
 
-// probeCheckout 在远端工作目录上做一次只读 checkout 探测。
-func (r *acpRunner) probeCheckout(ctx context.Context, c workspaceSyncClient, dir string) sched.CheckoutProbe {
+// probeCheckout distinguishes a completed local probe from an Exec failure.
+func (r *acpRunner) probeCheckout(ctx context.Context, c workspaceSyncClient, dir string) (sched.CheckoutProbe, error) {
 	var out bytes.Buffer
 	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -3241,20 +3249,16 @@ func (r *acpRunner) probeCheckout(ctx context.Context, c workspaceSyncClient, di
 		}
 	})
 	if err != nil {
-		return sched.CheckoutProbe{Detail: "探测执行失败: " + err.Error()}
+		return sched.CheckoutProbe{Detail: "checkout probe exec failed"}, err
 	}
 	if code != 0 {
-		return sched.CheckoutProbe{Detail: fmt.Sprintf("探测脚本 exit=%d", code)}
+		return sched.CheckoutProbe{Detail: fmt.Sprintf("checkout probe exit=%d", code)}, nil
 	}
-	p := parseCheckoutProbe(out.String())
-	if p.Exists && p.GitDir && p.HeadOK && strings.TrimSpace(p.Origin) != "" {
-		p.OriginReachable = r.checkoutOriginReachable(ctx, c, dir)
-	}
-	return p
+	return parseCheckoutProbe(out.String()), nil
 }
 
-// checkoutOriginReachable 短超时探 origin；失败/超时都返回 false。
-func (r *acpRunner) checkoutOriginReachable(ctx context.Context, c workspaceSyncClient, dir string) bool {
+// Legacy reachability remains an admission check, not proof of corruption.
+func (r *acpRunner) checkoutOriginReachable(ctx context.Context, c workspaceSyncClient, dir string) error {
 	pctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	code, err := c.Exec(pctx, client.ExecReq{
@@ -3263,22 +3267,39 @@ func (r *acpRunner) checkoutOriginReachable(ctx context.Context, c workspaceSync
 		TimeoutS: 10,
 		Env:      map[string]string{"GIT_TERMINAL_PROMPT": "0"},
 	}, nil)
-	return err == nil && code == 0
+	if err != nil {
+		return fmt.Errorf("checkout origin probe: %w", err)
+	}
+	if code != 0 {
+		return fmt.Errorf("origin 不可达 (exit=%d)", code)
+	}
+	return nil
 }
 
-// ensureCheckoutReady 是放置前门：就绪放行；未就绪先重推一次修复，仍坏
-// 则写隔离标记并返回 errCheckoutQuarantined。修复重推失败按普通推送失败
-// 返回（调用方阻断绑定并换端/终局）。
+// ensureCheckoutReady attempts one repair of a confirmed local defect. An
+// incomplete probe, including after repair, must never persist quarantine.
 func (r *acpRunner) ensureCheckoutReady(ctx context.Context, c workspaceSyncClient, backend, remoteCwd string) error {
-	probe := r.probeCheckout(ctx, c, remoteCwd)
-	if sched.DecideCheckoutRepair(probe, false) == sched.CheckoutAllow {
+	ready := func() error {
+		// A private origin cannot be probed before its capability is issued.
+		if r.credDispatch == nil && !r.credRefresh.Enabled {
+			if err := r.checkoutOriginReachable(ctx, c, remoteCwd); err != nil {
+				return err
+			}
+		}
 		r.clearCheckoutQuarantine(backend)
 		return nil
 	}
-	reason := probe.NotReadyReason()
-	if probe.Detail != "" {
-		reason += ": " + probe.Detail
+	probe, err := r.probeCheckout(ctx, c, remoteCwd)
+	if err != nil {
+		return fmt.Errorf("checkout probe: %w", err)
 	}
+	switch sched.DecideCheckoutRepair(probe, false) {
+	case sched.CheckoutAllow:
+		return ready()
+	case sched.CheckoutRetry:
+		return errors.New(probe.Detail)
+	}
+	reason := probe.StructuralNotReadyReason()
 	r.logf("DISPATCH-CHECKOUT-NOT-READY trace=%s backend=%s path=%s reason=%s",
 		r.cfg.trace, backend, remoteCwd, reason)
 
@@ -3295,15 +3316,17 @@ func (r *acpRunner) ensureCheckoutReady(ctx context.Context, c workspaceSyncClie
 		}
 	}
 
-	probe = r.probeCheckout(ctx, c, remoteCwd)
-	if sched.DecideCheckoutRepair(probe, true) == sched.CheckoutAllow {
-		r.clearCheckoutQuarantine(backend)
-		return nil
+	probe, err = r.probeCheckout(ctx, c, remoteCwd)
+	if err != nil {
+		return fmt.Errorf("checkout probe after repair: %w", err)
 	}
-	reason = probe.NotReadyReason()
-	if probe.Detail != "" {
-		reason += ": " + probe.Detail
+	switch sched.DecideCheckoutRepair(probe, true) {
+	case sched.CheckoutAllow:
+		return ready()
+	case sched.CheckoutRetry:
+		return errors.New(probe.Detail)
 	}
+	reason = probe.StructuralNotReadyReason()
 	if st := r.colabState(); st != nil {
 		if err := st.QuarantineCheckout(backend, remoteCwd, reason, time.Now()); err != nil {
 			r.logf("DISPATCH-CHECKOUT-QUARANTINE-WRITE-ERR trace=%s backend=%s err=%v",
