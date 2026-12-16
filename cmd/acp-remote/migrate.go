@@ -821,14 +821,10 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 // prepareMigrationLease 把新租约准备到「可以建会话」：目录、工作区、认证、
 // 环境下发。与 runTargets 的候选准备保持同一套动作，只是不重跑探针。
 func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.Target) (*client.Client, []string, string, error) {
-	b := target.Backend
-	if direct, ok := leaseDirectURL(r.f.cfgPath, target.Lease.Backend); ok && direct != b.URL {
-		b.URL = direct
-		b.FallbackURL = ""
+	c, err := r.placementClient(ctx, &target)
+	if err != nil {
+		return c, nil, "", fmt.Errorf("executor_affinity_failed: %w", err)
 	}
-	c := client.New(b)
-	c.StickyTrace = envFileTrace(r.cfg.trace)
-	r.activeClient.Store(c)
 	if err := ensureRemoteDir(ctx, c, r.cfg.remoteCwd); err != nil {
 		return c, nil, "", fmt.Errorf("mkdir remote cwd: %w", err)
 	}

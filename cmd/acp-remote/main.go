@@ -2662,6 +2662,13 @@ type stepSpec struct {
 	noLocalFallback bool
 }
 
+var placementStep = stepSpec{
+	nextLabel:   "租约身份校验失败",
+	localReason: "executor affinity failed",
+	fatalFormat: "executor affinity failed: %v (backend=%s trace=%s)",
+	adapterStep: true, // a different proxy sample need not mean the lease is unhealthy
+}
+
 var artifactStep = stepSpec{
 	nextLabel:   "工件准备失败",
 	localReason: "artifact ensure failed",
@@ -2816,28 +2823,13 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			fmt.Fprintf(os.Stderr, "[acp-remote] preflight trace=%s backend=%s reason=%s est_mb=%d\n",
 				r.cfg.trace, b.Name, target.Reason, r.cfg.estMB)
 		}
-		// 租约直连：准入已把本次运行绑定到具体租约（target.Lease.Backend，
-		// 如 colab-d），把它解析到该租约的 relay 直连端口，本次运行的
-		// 全部远端调用（env 文件下发、工作区推送、会话）都走这一个地址，
-		// 不再经 colab_proxy（:19000）按连接独立选路——否则 PUT 与
-		// session/new 可能落到不同租约，adapter 找不到 env 文件而 exit 2。
-		// 解析失败时退回代理行为（旧路径），只记日志，不阻塞建会话。
-		if direct, ok := leaseDirectURL(r.f.cfgPath, target.Lease.Backend); ok && direct != b.URL {
-			if f.verbose {
-				fmt.Fprintf(os.Stderr, "[acp-remote] trace=%s backend=%s 租约直连 %s -> %s\n",
-					r.cfg.trace, b.Name, target.Lease.Backend, direct)
+		c, err := r.placementClient(ctx, &target)
+		if err != nil {
+			if s := r.handleStepError(b.Name, err, "executor_affinity_failed", i, len(targets), placementStep); s.action != stepNext {
+				return s.code, s.fatal
 			}
-			b.URL = direct
-			// 直连已是确定租约：不再静默回退到共享的 19002（colab 与
-			// colab-a 共用该端口，回退会重新引入“PUT 与会话落不同租约”的分裂）。
-			b.FallbackURL = ""
+			continue
 		}
-		c := client.New(b)
-		// 粘性：同一派发的 env PUT 与 session/new 经 proxy 落同一租约。
-		// trace 即 env 文件名里的 acp-<trace>（envFileTrace 已清洗为
-		// 请求头安全字符）；代理以该头为键 pin 租约。直连时该头无用
-		// （直连本就是确定租约），但带上也无害。
-		c.StickyTrace = envFileTrace(r.cfg.trace)
 		r.activeClient.Store(c)
 
 		if f.ensure {

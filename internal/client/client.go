@@ -75,11 +75,8 @@ type Client struct {
 	B  Backend
 	hc *http.Client
 
-	// StickyTrace 是本次派发的粘性键（即 env 文件名里的 acp-<trace>，已清洗）。
-	// 非空时，PutTar 与 session/new 会带上 X-Bridge-Sticky 请求头，代理
-	// 把同一派发的两次调用 pin 到同一租约，消除 env 分裂。留空则不带头，
-	// 行为与旧版一致。签名只覆盖 method/path/query/bodyHash，不含该头，
-	// 因此加头不影响 HMAC。
+	// StickyTrace pins health, Exec, file and session requests to one upstream
+	// for a placement attempt. This header is not part of the HMAC.
 	StickyTrace string
 
 	noFileEndpoint atomic.Bool // 对端没有 /v1/fs/file（旧版执行端），之后直接走 tar
@@ -199,7 +196,14 @@ func (c *Client) signHeader(method, path, query, bodyHash string) (http.Header, 
 	hdr.Set(auth.HeaderTs, ts)
 	hdr.Set(auth.HeaderSig, sig)
 	hdr.Set(auth.HeaderAuth, "Bridge "+c.B.Name)
+	c.setSticky(hdr)
 	return hdr, nil
+}
+
+func (c *Client) setSticky(hdr http.Header) {
+	if c.StickyTrace != "" {
+		hdr.Set("X-Bridge-Sticky", c.StickyTrace)
+	}
 }
 
 // sign 为请求加上版本、nonce、时间戳与签名。
@@ -373,6 +377,7 @@ func (c *Client) Health(ctx context.Context) Health {
 	if err != nil {
 		return Health{ErrText: err.Error(), Failure: FailUnreachable}
 	}
+	c.setSticky(req.Header)
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return Health{ErrText: err.Error(), Failure: classifyConnFailure(err),
@@ -727,13 +732,6 @@ func (c *Client) sessionWithQuery(ctx context.Context, cwd string, argv []string
 	if err != nil {
 		return nil, err
 	}
-	// 粘性：同一派发的 session/new 与先行的 env PUT 带同一 trace 头，
-	// 代理把两次调用 pin 到同一租约。直连时该头无用（直连本就是确定
-	// 租约），但带上也无害。
-	if c.StickyTrace != "" {
-		hdr.Set("X-Bridge-Sticky", c.StickyTrace)
-	}
-
 	d := websocket.Dialer{
 		HandshakeTimeout: 20 * time.Second,
 		ReadBufferSize:   32 << 10,
@@ -775,11 +773,6 @@ func (c *Client) putTar(ctx context.Context, dest string, r io.Reader, size int6
 	req.Header.Set("Content-Type", "application/gzip")
 	if err := c.sign(req, ""); err != nil {
 		return err
-	}
-	// 粘性：与后续 session/new 带同一 trace 头，代理把两次调用 pin 到
-	// 同一租约，消除 env 分裂。签名不含该头，加头不影响 HMAC。
-	if c.StickyTrace != "" {
-		req.Header.Set("X-Bridge-Sticky", c.StickyTrace)
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
