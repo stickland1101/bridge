@@ -160,14 +160,14 @@ type cooldownProgress struct {
 //
 // exclude 是明确不再可能承接迁移的名字（源租约等）：它们的冷却与本次
 // 迁移无关，等它们只会把预算睡光（PI-110：attempts=0 却被无关冷却吃满）。
-func (r *acpRunner) migrationHealthCooldowns(now time.Time, exclude map[string]bool) []namedCooldown {
+func (r *acpRunner) migrationHealthCooldowns(now time.Time, exclude, eligible map[string]bool) []namedCooldown {
 	if r == nil || r.mgr == nil || r.mgr.Colab == nil {
 		return nil
 	}
 	r.mgr.Colab.Reload()
 	var out []namedCooldown
 	for name, h := range r.mgr.Colab.Health {
-		if exclude[name] {
+		if exclude[name] || (eligible != nil && !eligible[name]) {
 			continue
 		}
 		if h.CooldownUntil <= now.Unix() {
@@ -297,11 +297,13 @@ func leaseKey(t preflight.Target) string {
 	if t.Lease.ID != "" {
 		return "id:" + t.Lease.ID
 	}
-	if t.Health.RuntimeID != "" {
-		return "id:" + t.Health.RuntimeID
-	}
+	// Legacy recorded leases without an ID must compare the same before and
+	// after probing health. For unrecorded routes, the runtime ID is all we have.
 	if t.Lease.Backend != "" {
 		return "lease:" + t.Lease.Backend
+	}
+	if t.Health.RuntimeID != "" {
+		return "id:" + t.Health.RuntimeID
 	}
 	return "backend:" + t.Backend.Name
 }
@@ -348,14 +350,21 @@ func (t *migrationTried) mark(target preflight.Target) {
 	t.attempts[migrationLeaseGeneration(target)] = true
 }
 
-func (t *migrationTried) refresh(current map[leaseGeneration]bool) {
+func (t *migrationTried) refresh(current map[leaseGeneration]bool, complete bool) {
+	if !complete {
+		// Silence is not evidence of a removal or a health transition. Keep
+		// previously observed generations until a complete inventory arrives.
+		for lease, healthy := range t.previous {
+			if _, present := current[lease]; !present {
+				current[lease] = healthy
+			}
+		}
+	}
 	if t.previous != nil {
 		oldHealth, wasPresent := t.previous[t.source]
 		newHealth, isPresent := current[t.source]
 		if wasPresent && isPresent && oldHealth != newHealth {
 			t.source = leaseGeneration{}
-			// 源租约 generation 已翻新，同名后端可能是新的可迁移租约，
-			// 不再把它的冷却排除在等待之外。
 			t.excluded = nil
 		}
 		membershipChanged := len(t.previous) != len(current)
@@ -589,22 +598,78 @@ func (r *acpRunner) migrationTargetWithReason(deadline time.Time, tried *migrati
 // 额外的 *migrationLedger 用来把「冷却等待」计入账本，而不是算成一次失败尝试。
 // nil 时行为与旧签名完全一致（旧单测不受影响）。
 func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTried, recheck time.Duration, ledger *migrationLedger) (preflight.Target, bool, string) {
-	opts := r.opts
-	opts.Want = ""
 	lastWhy := ""
 	var coolProgress cooldownProgress
 	for {
-		if r.ctx.Err() != nil || !r.migrationOn() || !r.migrationNow().Before(deadline) {
+		now := r.migrationNow()
+		if r.ctx.Err() != nil || !r.migrationOn() || !now.Before(deadline) {
 			return preflight.Target{}, false, lastWhy
+		}
+		opts := r.opts
+		opts.Want = ""
+		opts.SkipLease = func(l sched.ColabLease) bool {
+			return tried.contains(brokerDispatchGeneration(l)) || (r.opts.SkipLease != nil && r.opts.SkipLease(l))
+		}
+		// Observe the inventory, not just the winning (already filtered) rows.
+		// Otherwise dropping a tried winner changes the apparent membership and
+		// clears its exclusion on the next pass.
+		observed := false
+		var eligible map[string]bool
+		var allDead []string
+		opts.ObserveLeases = func(leases []sched.ColabLease, complete bool) {
+			observed = true
+			health := make(map[leaseGeneration]bool, len(leases))
+			dead := make(map[string]string, len(leases))
+			for _, l := range leases {
+				why := r.migrationLeaseDead(preflight.Target{Lease: l}, now)
+				dead[l.Backend] = why
+				key := brokerDispatchGeneration(l)
+				health[key] = health[key] || why == ""
+			}
+			tried.refresh(health, complete)
+			canRecheck := false
+			if complete {
+				eligible = make(map[string]bool)
+			}
+			for _, l := range leases {
+				key := brokerDispatchGeneration(l)
+				if key != tried.source {
+					delete(tried.excluded, l.Backend) // same name, replacement generation
+				}
+				if why := dead[l.Backend]; why != "" {
+					allDead = append(allDead, l.Backend+": "+why)
+					canRecheck = canRecheck || tried.attempts[key]
+					continue
+				}
+				canRecheck = true
+				if eligible != nil && !opts.SkipLease(l) {
+					if ok, _ := sched.PinMatchesLease(opts.PinLease, l); opts.PinMode != sched.PinModeStrict || ok {
+						eligible[l.Backend] = true
+					}
+				}
+			}
+			if !complete || canRecheck {
+				allDead = nil
+			}
 		}
 		var targets []preflight.Target
 		rejected := ""
 		if r.admitFn != nil {
 			targets = r.admitFn(opts)
 		} else {
-			targets, rejected = remoteTargets(r.cfg.rt, r.ctx, "", opts, true, r.cfg.trace)
+			ctx, cancel := context.WithTimeout(r.ctx, deadline.Sub(now))
+			targets, rejected = remoteTargets(r.cfg.rt, ctx, "", opts, true, r.cfg.trace)
+			cancel()
 		}
-		now := r.migrationNow()
+		now = r.migrationNow()
+		if r.ctx.Err() != nil || !now.Before(deadline) {
+			releaseUnusedClaims(r.mgr, targets, nil)
+			return preflight.Target{}, false, lastWhy
+		}
+		if len(targets) == 0 && len(allDead) > 0 {
+			sort.Strings(allDead)
+			return preflight.Target{}, false, "全部候选不可用: " + strings.Join(allDead, "; ")
+		}
 		candidates := make(map[leaseGeneration]int, len(targets))
 		health := make(map[leaseGeneration]bool, len(targets))
 		dead := make([]string, len(targets))
@@ -624,7 +689,9 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 			candidates[lease] = i
 			health[lease] = dead[i] == ""
 		}
-		tried.refresh(health)
+		if !observed {
+			tried.refresh(health, r.admitFn != nil) // legacy hooks provide the entire candidate set
+		}
 		var coolWait time.Duration
 		var earliestCool time.Duration
 		earliestCoolName := ""
@@ -715,7 +782,7 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 			// 与本次迁移无关，等它只会吃满预算（PI-110 回归）。
 			var healthCool []namedCooldown
 			if len(targets) == 0 {
-				healthCool = r.migrationHealthCooldowns(now, tried.excluded)
+				healthCool = r.migrationHealthCooldowns(now, tried.excluded, eligible)
 			}
 			if len(targets) == 0 && len(healthCool) > 0 && !strings.Contains(lastWhy, "cooldown") {
 				parts := make([]string, len(healthCool))
@@ -1000,8 +1067,8 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		if err != nil {
 			r.logf("MIGRATE-PREPARE-ERR trace=%s to=%s err=%v", r.cfg.trace, tgtName, err)
 			r.migrateEvent("prepare", curName, tgtName, time.Since(step), err.Error(), true)
+			r.inflight.releaseAll()
 			ledger.bumpLease()
-			cur, curName = c, tgtName
 			continue
 		}
 		// 会话文件是迁移的核心：先把它落到新租约的 sessions 根下，

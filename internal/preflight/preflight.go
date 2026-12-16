@@ -42,6 +42,9 @@ type Options struct {
 	SkipLease   func(sched.ColabLease) bool
 	SkipBackend string
 	LeasedOnly  bool
+	// ObserveLeases sees the configured pools' inventory before exclusions or
+	// admission. Complete is false when a route may use an unlisted runtime.
+	ObserveLeases func(leases []sched.ColabLease, complete bool)
 	// NeedSession 为 true 时按会话槽位/能力准入；否则按 exec 槽位。
 	NeedSession bool
 	// Agent 用于能力声明与内存估算（pi / claude）。
@@ -223,6 +226,9 @@ func Choose(ctx context.Context, rt *router.Router, mgr *sched.Manager, opts Opt
 	req := router.Request{NeedSession: opts.NeedSession, Agent: opts.Agent, EstMB: opts.EstMB,
 		NeedRemote: opts.RemoteOnly, Routing: opts.Routing, AdapterPath: opts.AdapterPath}
 	now := opts.now()
+	if opts.ObserveLeases != nil && ctx.Err() == nil {
+		observeLeaseInventory(rows, mgr, opts, want)
+	}
 	// 一次 Choose 每类 leased-runtime 只做一次池准入（ROOTFIX-L3FIX2）：
 	// backends.json 里可以有 7 行 colab kind，改动前每行都各算一次池准入、
 	// 各记一笔在途预留。kaggle/modelscope 各自一份缓存，互不串用。
@@ -343,6 +349,10 @@ func Choose(ctx context.Context, rt *router.Router, mgr *sched.Manager, opts Opt
 			target.Lease = adm.Lease
 			target.RemainingS = adm.RemainingS
 			if !adm.Admitted {
+				if adm.Lease.Backend != "" && opts.SkipLease != nil && opts.SkipLease(adm.Lease) {
+					reject(b.Name, "lease generation already attempted", sched.WaitReasonBackendUnhealthy)
+					continue
+				}
 				reason, code := adm.Reason, adm.Code
 				// PIN-1：硬门不过时等待/失败原因仍带 pin 原因，便于排队与超时诊断。
 				if opts.pinActive() {
@@ -422,6 +432,48 @@ func Choose(ctx context.Context, rt *router.Router, mgr *sched.Manager, opts Opt
 		plan.Target = plan.Ordered[0]
 	}
 	return plan, nil
+}
+
+// Cooldown, death and exclusions must not look like pool membership changes.
+func observeLeaseInventory(rows []router.Row, mgr *sched.Manager, opts Options, want string) {
+	if mgr == nil || mgr.Colab == nil {
+		opts.ObserveLeases(nil, false)
+		return
+	}
+	kinds := map[string]bool{}
+	complete := true
+	for _, row := range rows {
+		b, h := row.Backend, row.Health
+		if (want != "" && b.Name != want) || b.Name == opts.SkipBackend {
+			continue
+		}
+		if _, ok := capabilityReason(b, h, opts); !ok {
+			continue
+		}
+		kind := leasedRuntimeKind(b, h)
+		if kind == "" {
+			complete = complete && opts.LeasedOnly
+			continue
+		}
+		kinds[kind] = false
+		if row.OK && h.RuntimeID != "" {
+			if l, ok := mgr.Colab.LeaseForKind(kind, b.Name, h.RuntimeID); !ok || l.ID != h.RuntimeID {
+				complete = false
+			}
+		}
+	}
+	var leases []sched.ColabLease
+	for _, l := range mgr.Colab.Leases {
+		kind := l.LeaseKind()
+		if _, ok := kinds[kind]; ok {
+			kinds[kind] = true
+			leases = append(leases, l)
+		}
+	}
+	for _, seen := range kinds {
+		complete = complete && seen
+	}
+	opts.ObserveLeases(leases, complete && len(leases) > 0)
 }
 
 // PreflightOne 是 Choose(Want=name) 的便捷形式。
