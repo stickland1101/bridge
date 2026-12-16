@@ -12,9 +12,9 @@ import (
 
 // TestEnvFileCredentialPlaneTriggersLeaseDerive reproduces the production
 // shape: credential-plane switches live only in the 0600 env file (with
-// `export`/quotes), the declaration carries allow_integration and a wildcard
-// repo, and the runner's lane differs from the lease lane so a real child
-// capability must be derived rather than shared.
+// `export`/quotes), the declaration carries allow_integration and an exact
+// single-repo binding, and the runner's lane differs from the lease lane so a
+// real child capability must be derived rather than shared.
 func TestEnvFileCredentialPlaneTriggersLeaseDerive(t *testing.T) {
 	_, sock, lc := stage7Broker(t)
 
@@ -23,7 +23,7 @@ func TestEnvFileCredentialPlaneTriggersLeaseDerive(t *testing.T) {
 	parentSpec.Session = "sess-cred-prod"
 	parentSpec.Lane = "lane-cred-prod"
 	parentSpec.Lease = "lease-cred-prod"
-	parentSpec.Repo = "stickland1101/*.git"
+	parentSpec.Repo = "stickland1101/bridge.git"
 	parentSpec.Grants[0].AllowIntegration = true
 	// Mirror the production declaration shape, which does not carry ref_deny.
 	parentSpec.Grants[0].RefDeny = nil
@@ -34,7 +34,7 @@ func TestEnvFileCredentialPlaneTriggersLeaseDerive(t *testing.T) {
 	tokenFile := writeLeaseTokenFile(t, parent.Token)
 
 	declPath := filepath.Join(t.TempDir(), "lease-dispatch.json")
-	decl := `{"repo":"stickland1101/*.git","grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/fix/*"],"allow_integration":true}]}`
+	decl := `{"repo":"stickland1101/bridge.git","grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/fix/*"],"allow_integration":true}]}`
 	if err := os.WriteFile(declPath, []byte(decl), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -125,9 +125,9 @@ func TestCredDispatchLeaseModeAcceptsIntegrationDeclaration(t *testing.T) {
 		return m
 	}
 
-	// Production declaration shape: allow_integration + wildcard repo + fix/*.
+	// Production declaration shape: allow_integration + exact single repo + fix/*.
 	m := base(credDispatchModeLease)
-	m[envCredDeclaration] = `{"repo":"stickland1101/*.git","grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/fix/*"],"allow_integration":true}]}`
+	m[envCredDeclaration] = `{"repo":"stickland1101/bridge.git","grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/fix/*"],"allow_integration":true}]}`
 	cfg, err := parseCredDispatchConfig(envMap(m))
 	if err != nil {
 		t.Fatalf("lease derivation rejected production declaration: %v", err)
@@ -182,5 +182,92 @@ func TestCredDispatchLeaseSkipLogsExplicitReason(t *testing.T) {
 	}
 	if len(logs) == 0 || !strings.Contains(strings.Join(logs, "\n"), "CRED-DISPATCH-LEASE-ERR") {
 		t.Fatalf("lease derive skip was silent: %v", logs)
+	}
+}
+
+// TestCredDispatchGenerationRejectsWildcardAndOutOfSubset pins the
+// generation-side fail-loud contract: wildcard repo bindings are rejected with
+// a readable exact-single-repo error in both modes, and when the lease
+// declaration is available the dispatch ref_allow/ref_deny set must be a
+// subset of it before any derive request reaches the broker.
+func TestCredDispatchGenerationRejectsWildcardAndOutOfSubset(t *testing.T) {
+	tok := writeLeaseTokenFile(t, "cbt_"+strings.Repeat("C", 40))
+	base := func(mode string) map[string]string {
+		m := map[string]string{
+			envCredDispatch:     "on",
+			envCredAdminSocket:  "/tmp/cred-derive.sock",
+			envCredBrokerURL:    "https://cred.example/v1",
+			envCredDispatchMode: mode,
+		}
+		if mode == credDispatchModeLease {
+			m[envCredLeaseTokenFile] = tok
+		}
+		return m
+	}
+	wildcardDecl := `{"repo":"stickland1101/*.git","grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/fix/*"]}]}`
+	for _, mode := range []string{credDispatchModeIssue, credDispatchModeLease} {
+		m := base(mode)
+		m[envCredDeclaration] = wildcardDecl
+		_, err := parseCredDispatchConfig(envMap(m))
+		if err == nil || !strings.Contains(err.Error(), "wildcard") || !strings.Contains(err.Error(), "exact single repo") {
+			t.Fatalf("%s wildcard declaration err = %v, want readable exact single repo error", mode, err)
+		}
+	}
+	// Empty-grant lease declarations still cannot smuggle a wildcard repo.
+	m := base(credDispatchModeLease)
+	m[envCredDeclaration] = `{"repo":"stickland1101/*.git"}`
+	if _, err := parseCredDispatchConfig(envMap(m)); err == nil || !strings.Contains(err.Error(), "exact single repo") {
+		t.Fatalf("lease inherit wildcard repo err = %v, want exact single repo", err)
+	}
+
+	// Lease declaration file used by both cred-lease and the local subset gate.
+	leaseSpecPath := filepath.Join(t.TempDir(), "cred-lease.json")
+	leaseSpec := `{"trace":"tr-prod","session":"sess-prod","lane":"lane-cred-prod","backend":"colab","lease":"lease-cred-prod","repo":"stickland1101/bridge.git","ttl_s":600,"max_ttl_s":1800,"renew_interval_s":60,"max_renews":3,"grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/fix/*","refs/heads/feat/*","refs/heads/beta","refs/heads/crawl/*"],"allow_integration":true}]}`
+	if err := os.WriteFile(leaseSpecPath, []byte(leaseSpec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	validDecl := `{"repo":"stickland1101/bridge.git","grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/fix/*","refs/heads/crawl/*","refs/heads/beta"],"allow_integration":true}]}`
+	m = base(credDispatchModeLease)
+	m[envCredDeclaration] = validDecl
+	m["BRIDGE_CRED_LEASE_SPEC"] = leaseSpecPath
+	if _, err := parseCredDispatchConfig(envMap(m)); err != nil {
+		t.Fatalf("valid exact/subset lease declaration rejected: %v", err)
+	}
+
+	outside := `{"repo":"stickland1101/bridge.git","grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/investigate/*"]}]}`
+	m = base(credDispatchModeLease)
+	m[envCredDeclaration] = outside
+	m["BRIDGE_CRED_LEASE_SPEC"] = leaseSpecPath
+	if _, err := parseCredDispatchConfig(envMap(m)); err == nil || !strings.Contains(err.Error(), "outside the lease scope") {
+		t.Fatalf("out-of-subset ref_allow err = %v, want outside the lease scope", err)
+	}
+
+	fullWildcard := `{"repo":"stickland1101/bridge.git","grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/*"]}]}`
+	m = base(credDispatchModeLease)
+	m[envCredDeclaration] = fullWildcard
+	m["BRIDGE_CRED_LEASE_SPEC"] = leaseSpecPath
+	if _, err := parseCredDispatchConfig(envMap(m)); err == nil || !strings.Contains(err.Error(), "full wildcard") {
+		t.Fatalf("full wildcard ref_allow err = %v, want full wildcard", err)
+	}
+
+	otherRepo := `{"repo":"stickland1101/colab-lab.git","grants":[{"entry":"git/test","ops":["fetch","push"],"ref_allow":["refs/heads/fix/*"]}]}`
+	m = base(credDispatchModeLease)
+	m[envCredDeclaration] = otherRepo
+	m["BRIDGE_CRED_LEASE_SPEC"] = leaseSpecPath
+	if _, err := parseCredDispatchConfig(envMap(m)); err == nil || !strings.Contains(err.Error(), "outside lease repo") {
+		t.Fatalf("other-repo declaration err = %v, want outside lease repo", err)
+	}
+
+	// A wildcard lease declaration itself fails readable at load time.
+	wildcardSpecPath := filepath.Join(t.TempDir(), "cred-lease-wild.json")
+	if err := os.WriteFile(wildcardSpecPath, []byte(strings.Replace(leaseSpec, "stickland1101/bridge.git", "stickland1101/*.git", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m = base(credDispatchModeLease)
+	m[envCredDeclaration] = validDecl
+	m["BRIDGE_CRED_LEASE_SPEC"] = wildcardSpecPath
+	if _, err := parseCredDispatchConfig(envMap(m)); err == nil || !strings.Contains(err.Error(), "exact single repo") {
+		t.Fatalf("wildcard lease spec err = %v, want exact single repo", err)
 	}
 }

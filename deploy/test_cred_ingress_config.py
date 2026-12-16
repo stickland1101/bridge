@@ -17,8 +17,10 @@ Checks (no nginx/docker daemon needed):
   4. the 1443 listener keeps ``ssl proxy_protocol`` and both blocks stay paired;
   5. ``deploy/acp-remote.env.example`` is default-off, and the production lease
      keys are present but commented; no ``cbt_`` value is in the template;
-  6. ``deploy/cred-lease.spec.example.json`` parses and respects the lease
-     bounds (ttl 1m..1h, max_ttl <= 8h, renew in [30s,ttl)).
+  6. ``deploy/cred-lease.spec.example.json`` parses, names exactly one repo
+     (never a wildcard), respects the lease bounds (ttl 1m..1h, max_ttl <= 8h,
+     renew in [30s,ttl)), and keeps ref_allow inside the fix/feat/beta/crawl
+     subset (beta requires allow_integration).
 """
 import json
 import re
@@ -139,11 +141,30 @@ def _spec_errors(text):
         errors.append("renew_interval_s must be in [30,ttl), got %r" % renew)
     if not spec.get("grants"):
         errors.append("spec needs at least one grant")
+    repo = spec.get("repo", "")
+    parts = repo.split("/") if isinstance(repo, str) else []
+    if (len(parts) != 2
+            or not all(re.fullmatch(r"[A-Za-z0-9._-]+", part) for part in parts)
+            or "*" in repo or "?" in repo):
+        errors.append("repo must be an exact single-repo binding owner/repo: %r" % (repo,))
+    topics = ("fix", "feat", "crawl")
     for grant in spec["grants"]:
         for ref in grant.get("ref_allow", []):
-            if not (ref.startswith("refs/heads/fix/") or ref.startswith("refs/heads/feat/")
-                    or ref.startswith("refs/heads/investigate/")):
-                errors.append("ref_allow outside fix/feat/investigate: %r" % ref)
+            if ref == "refs/heads/beta":
+                if not grant.get("allow_integration"):
+                    errors.append("beta ref_allow requires allow_integration: %r" % ref)
+                continue
+            if not any(ref == "refs/heads/" + topic or ref.startswith("refs/heads/" + topic + "/")
+                       for topic in topics):
+                errors.append("ref_allow outside fix/feat/beta/crawl subset: %r" % ref)
+                continue
+            pattern = ref[len("refs/heads/"):]
+            if pattern.endswith("/*"):
+                prefix = pattern[:-2]
+                if not prefix or "/" in prefix or "*" in prefix or "?" in prefix:
+                    errors.append("ref_allow must be exact ref or single-segment prefix wildcard: %r" % ref)
+            elif "*" in pattern or "?" in pattern:
+                errors.append("ref_allow wildcard must be a trailing /* prefix: %r" % ref)
     return errors
 
 
@@ -177,6 +198,18 @@ class CredIngressConfigTest(unittest.TestCase):
                 self.assertIn(old, self.canonical)
                 self.assertNotEqual([], _canonical_errors(self.canonical.replace(old, new, 1)),
                                     "static check missed mutation: %s" % label)
+
+    def test_lease_spec_mutations_are_detected(self):
+        text = _SPEC.read_text(encoding="utf-8")
+        for label, old, new in (
+            ("wildcard repo", '"owner/repo.git"', '"owner/*.git"'),
+            ("out of subset ref", '"refs/heads/crawl/*"', '"refs/heads/investigate/*"'),
+            ("beta without allow_integration", '"allow_integration": true', '"allow_integration": false'),
+        ):
+            with self.subTest(mutation=label):
+                self.assertIn(old, text)
+                self.assertNotEqual([], _spec_errors(text.replace(old, new, 1)),
+                                    "static check missed lease spec mutation: %s" % label)
 
     def test_env_mutations_are_detected(self):
         text = _ACP_ENV.read_text(encoding="utf-8")

@@ -162,10 +162,17 @@ profile `cred-lease`. It is **not** in the default `up -d`.
 Start from `deploy/cred-lease.spec.example.json`. `entry` must name the broker
 keystore entry (for GitHub that is the `key_ref` entry, not an env/file
 fallback). Bounds: `ttl_s` 60..3600, `max_ttl_s` <= 28800 (8h),
-`renew_interval_s` in `[30, ttl)`, `max_renews` <= 48, refs only
-`refs/heads/fix/*` / `refs/heads/feat/*` / `refs/heads/investigate/*`
-(the DefaultGrants lane-prefix trio; live keystore entry policies and
-installed declarations must name `investigate/*` explicitly — see
+`renew_interval_s` in `[30, ttl)`, `max_renews` <= 48.
+
+`repo` is a **single exact repository** (`owner/repo`, optional `.git`), never a
+wildcard. `cred-lease bootstrap` and `watch` now fail locally with
+`repo binding "owner/*.git" uses a wildcard; exact single repo binding owner/repo is required`
+before calling the broker; the same rule is enforced on lease derive and on
+`acp-remote` declarations. The production ref_allow subset is
+`refs/heads/fix/*`, `refs/heads/feat/*`, `refs/heads/crawl/*`; `refs/heads/beta`
+is allowed only together with `"allow_integration": true`. Deployments that
+still need `investigate/*` must name it explicitly, and live keystore entry
+policies must stay a superset of the installed declaration (see
 `reports/cred-investigate-refallow-20261216.md`).
 
 ```bash

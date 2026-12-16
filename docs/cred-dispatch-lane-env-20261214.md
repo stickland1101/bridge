@@ -105,6 +105,11 @@ doctor 与派发门禁仍会拦住。这样一条只拿到新 `bridge` 的租约
 | `BRIDGE_CRED_LANE` | 审计关联 | lane 标识 |
 | `BRIDGE_CRED_LEASE` | 续租/派生 | 所属租约 |
 
+可选：acp-remote 也读 `BRIDGE_CRED_LEASE_SPEC`（与 `cred-lease` 同一份声明）。
+设置后它在解析 dispatch 声明时本地校验 exact 单仓绑定和 `ref_allow`/`ref_deny`
+子集，通配 repo 或越界 ref 直接报可读错误，不会先发 derive 再被 broker 拒；
+不设置时仍由 broker 做最终子集校验。显式 lease 声明里的 `repo` 同样禁止通配。
+
 ## 4. 部署后 canary（主会话按 runbook 部署后执行）
 
 前置：`<VER>` = 分支 head 短 sha；`<BASE>` = broker 数据面根（如
