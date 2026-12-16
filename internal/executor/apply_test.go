@@ -372,8 +372,9 @@ func TestMultiAccountRejectsSharedBackendPort(t *testing.T) {
 	}
 }
 
-// 共用 relay 端口但密钥文件不同：一条 relay 只有一套验签密钥，必须拒。
-func TestMultiAccountRejectsSharedRelayWithDifferentSecret(t *testing.T) {
+// 共用 relay 端口但密钥文件不同：策略目录模式允许每台设备一把钥匙
+// （relay 按注册名取 token）；没有 -policy-dir 的静态 -backend 列表仍拒。
+func TestMultiAccountSharedRelayWithDifferentSecret(t *testing.T) {
 	p1, o := fixture(t, nil)
 	dir := t.TempDir()
 	other := filepath.Join(dir, "other.token")
@@ -384,7 +385,13 @@ func TestMultiAccountRejectsSharedRelayWithDifferentSecret(t *testing.T) {
 	p2.Name = "colab-b"
 	p2.Listen.Backend = 19003
 	p2.TokenFile = other
+	if _, err := Apply([]Policy{p1, p2}, o); err != nil {
+		t.Fatalf("策略目录模式应允许多设备各自 token，实际: %v", err)
+	}
+
+	// 没有策略目录可查时 relay 只能共用一套密钥，必须拦住。
+	p1.SourceDir, p2.SourceDir = "", ""
 	if _, err := Apply([]Policy{p1, p2}, o); err == nil || !strings.Contains(err.Error(), "token_file") {
-		t.Fatalf("共用 relay 端口但密钥不同应报错，实际: %v", err)
+		t.Fatalf("静态 -backend 模式共用 relay 端口但密钥不同应报错，实际: %v", err)
 	}
 }

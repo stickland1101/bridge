@@ -91,16 +91,6 @@ func newRelayGroupWithLocksTuned(pols []executor.Policy, dir string, maxConns in
 	}
 	port := pols[0].Listen.Relay
 	id := strconv.Itoa(port)
-	// 2026-12-14 起 relay.Server 支持按注册名取 token（TokenSourceFor）：
-	// 同一 group 内不再强制共用 token_file（设备 enrollment 每台一把钥匙）。
-	// 全组仍相同的时候保留旧路径，行为与日志逐字不变。
-	tokenFile := pols[0].TokenFile
-	sharedToken := true
-	for _, p := range pols {
-		if p.TokenFile != tokenFile {
-			sharedToken = false
-		}
-	}
 	names := make([]string, 0, len(pols))
 	for _, p := range pols {
 		if p.Listen.Relay != port {
@@ -144,26 +134,26 @@ func newRelayGroupWithLocksTuned(pols []executor.Policy, dir string, maxConns in
 			leaseFilesByName[p.Name] = append(leaseFilesByName[p.Name], p.LeaseFile)
 		}
 	}
+	// 策略目录模式一律按注册名取 token：enroll 会在运行期往同一 group 里
+	// 加新设备（各自 token_file），启动时“全组是否共用一个 token”的结论
+	// 不能固化，否则新设备要么被后端表按旧 token_file 过滤掉，要么验签
+	// 仍用旧密钥。没有策略目录（静态 -backend 模式）才退回共享 token 文件。
 	var tokenSource func() string
 	var tokenSourceFor func(string) string
-	backendTokenFile := tokenFile
-	if sharedToken {
-		tokenSource = relay.TokenSourceFromFile(tokenFile)
+	var backendsSource func() []relay.BackendSpec
+	if dir == "" {
+		tokenSource = relay.TokenSourceFromFile(pols[0].TokenFile)
 	} else {
-		if dir == "" {
-			return nil, fmt.Errorf("group %d 内 token_file 不一致且没有策略目录：无法按名取密钥", port)
-		}
-		// 每个名字查自己的策略 token 文件；relay 热加载新增/轮换都跟得住。
 		tokenSourceFor = policyTokenSource(dir, port)
-		backendTokenFile = ""
+		// 不再按 token_file 过滤：组内每台设备一把钥匙（enrollment），
+		// 新设备写进策略目录后下一轮 SyncBackends 就能挂上。
+		backendsSource = func() []relay.BackendSpec { return policyBackendsFor(dir, port, "") }
 	}
 	cfg := relay.Config{
-		TokenSource:    tokenSource,
-		TokenSourceFor: tokenSourceFor,
-		Backends:       names,
-		BackendsSource: func() []relay.BackendSpec {
-			return policyBackendsFor(dir, port, backendTokenFile)
-		},
+		TokenSource:      tokenSource,
+		TokenSourceFor:   tokenSourceFor,
+		Backends:         names,
+		BackendsSource:   backendsSource,
 		MaxConns:         maxConns,
 		Tunnel:           topt,
 		GroupKind:        groupKind,
@@ -372,6 +362,94 @@ func (g *relayGroup) close() {
 	_ = g.ln.Close()
 }
 
+// relayGroupSet 管一个 relay 进程里的全部 group，按 listen.relay 端口去重。
+// 策略目录是真相源：enroll 新设备会新增策略文件（可能带一个启动时不存在的
+// relay 端口），reconcile 在运行期补建对应 group，不再需要重启 relay。
+// 只在 runRelayGroups 主循环与单测里串行使用，不加锁。
+type relayGroupSet struct {
+	groups []*relayGroup
+	byPort map[int]*relayGroup
+	opt    relayGroupOptions
+	locks  *relay.AddrLocks
+	sink   relay.DeathSink
+}
+
+func newRelayGroupSet(pols []executor.Policy, opt relayGroupOptions, control *relayctl.ControlFile, locks *relay.AddrLocks, sink relay.DeathSink) (*relayGroupSet, error) {
+	s := &relayGroupSet{byPort: map[int]*relayGroup{}, opt: opt, locks: locks, sink: sink}
+	if _, err := s.add(pols, control); err != nil {
+		s.closeAll()
+		return nil, err
+	}
+	return s, nil
+}
+
+// add 为尚未存在的 relay 端口建 group；已存在的 group 保持原样（它自己的
+// refreshLoop 负责成员增删）。失败时已建好的 group 保留，由调用方决定是否
+// 整体回滚（启动路径 closeAll）。
+func (s *relayGroupSet) add(pols []executor.Policy, control *relayctl.ControlFile) ([]*relayGroup, error) {
+	var added []*relayGroup
+	for _, port := range executor.RelayPorts(pols) {
+		if _, ok := s.byPort[port]; ok {
+			continue
+		}
+		g, err := newRelayGroupWithLocksTuned(executor.RelayGroup(pols, port), s.opt.PolicyDir,
+			s.opt.MaxConns, s.opt.PolicyRefresh, control, s.opt.Tunnel, s.locks, s.sink)
+		if err != nil {
+			return added, err
+		}
+		s.groups = append(s.groups, g)
+		s.byPort[port] = g
+		added = append(added, g)
+	}
+	return added, nil
+}
+
+// reconcile 重读策略目录并补建新端口 group。读目录失败（半写/权限）时
+// 保持现状：绝不因为一次瞬时错误关掉正在服务的 group。
+// 返回是否真的新增了 group（调用方据此立即刷新状态文件）。
+func (s *relayGroupSet) reconcile(control *relayctl.ControlFile) bool {
+	if s.opt.PolicyDir == "" {
+		return false
+	}
+	pols, err := executor.LoadDir(s.opt.PolicyDir)
+	if err != nil {
+		log.Printf("relay 策略目录热加载失败（保持现有 group）：%v", err)
+		return false
+	}
+	added, err := s.add(pols, control)
+	for _, g := range added {
+		log.Printf("relay[%s] 新 group 已热加载（策略目录出现 listen.relay=%s，无需重启）", g.id, g.id)
+	}
+	if err != nil {
+		log.Printf("relay 新 group 启动失败（保持现有 group）：%v", err)
+	}
+	return len(added) > 0
+}
+
+func (s *relayGroupSet) setEnabled(control *relayctl.ControlFile) bool {
+	changed := false
+	for _, g := range s.groups {
+		if g.setEnabled(control.Enabled(g.id)) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (s *relayGroupSet) syncBackends() {
+	for _, g := range s.groups {
+		if added, removed := g.rs.SyncBackends(); len(added) > 0 || len(removed) > 0 {
+			log.Printf("relay[%s] SIGHUP 热加载: +%v -%v", g.id, added, removed)
+		}
+	}
+}
+
+func (s *relayGroupSet) closeAll() {
+	for _, g := range s.groups {
+		g.close()
+	}
+}
+
 // relayGroupOptions 是 runRelayGroups 的参数。
 type relayGroupOptions struct {
 	PolicyDir   string
@@ -443,23 +521,15 @@ func runRelayGroups(pols []executor.Policy, opt relayGroupOptions) {
 	if locks == nil {
 		locks = relay.NewAddrLocks()
 	}
-	groups := make([]*relayGroup, 0, len(ports))
-	for _, port := range ports {
-		g, err := newRelayGroupWithLocksTuned(executor.RelayGroup(pols, port), opt.PolicyDir,
-			opt.MaxConns, opt.PolicyRefresh, control, opt.Tunnel, locks, sink)
-		if err != nil {
-			// 注册端口起不来就整体失败：半套 relay 比没有更难查。
-			for _, started := range groups {
-				started.close()
-			}
-			log.Fatalf("启动 relay group 失败: %v", err)
-		}
-		groups = append(groups, g)
+	set, err := newRelayGroupSet(pols, opt, control, locks, sink)
+	if err != nil {
+		// 注册端口起不来就整体失败：半套 relay 比没有更难查。
+		log.Fatalf("启动 relay group 失败: %v", err)
 	}
 
 	writeStatus := func() {
 		st := &relayctl.StatusFile{PID: os.Getpid(), Updated: time.Now().Unix()}
-		for _, g := range groups {
+		for _, g := range set.groups {
 			st.Groups = append(st.Groups, g.status())
 		}
 		if err := relayctl.WriteStatus(opt.StatusPath, st); err != nil {
@@ -481,7 +551,9 @@ func runRelayGroups(pols []executor.Policy, opt relayGroupOptions) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	lastStatus := time.Now()
+	lastReconcile := time.Now()
 
+	currentControl := control
 	reload := func() {
 		ctl, err := relayctl.LoadControl(opt.ControlPath)
 		if err != nil {
@@ -490,13 +562,8 @@ func runRelayGroups(pols []executor.Policy, opt relayGroupOptions) {
 			log.Printf("relay 控制文件读取失败（保持当前状态）：%v", err)
 			return
 		}
-		changed := false
-		for _, g := range groups {
-			if g.setEnabled(ctl.Enabled(g.id)) {
-				changed = true
-			}
-		}
-		if changed {
+		currentControl = ctl
+		if set.setEnabled(ctl) {
 			writeStatus()
 			lastStatus = time.Now()
 		}
@@ -507,20 +574,27 @@ func runRelayGroups(pols []executor.Policy, opt relayGroupOptions) {
 		case s := <-sig:
 			if s == syscall.SIGHUP {
 				reload()
-				for _, g := range groups {
-					if added, removed := g.rs.SyncBackends(); len(added) > 0 || len(removed) > 0 {
-						log.Printf("relay[%s] SIGHUP 热加载: +%v -%v", g.id, added, removed)
-					}
+				if set.reconcile(currentControl) {
+					writeStatus()
+					lastStatus = time.Now()
 				}
+				set.syncBackends()
 				continue
 			}
 			log.Printf("relay 多 group 进程退出（%v）", s)
-			for _, g := range groups {
-				g.close()
-			}
+			set.closeAll()
 			return
 		case <-tick.C:
 			reload()
+			// 策略目录里新增 relay 端口（enroll 新设备）时补建 group；
+			// 读坏/半写只会保持现状，不会关掉在服务的 group。
+			if opt.PolicyRefresh > 0 && time.Since(lastReconcile) >= opt.PolicyRefresh {
+				if set.reconcile(currentControl) {
+					writeStatus()
+					lastStatus = time.Now()
+				}
+				lastReconcile = time.Now()
+			}
 			// 状态里包含 agent 数，按 5s 周期刷新即可，避免每秒写盘。
 			if time.Since(lastStatus) >= 5*time.Second {
 				writeStatus()

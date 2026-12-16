@@ -268,7 +268,9 @@ func checkPortConflicts(pols []Policy) error {
 			return fmt.Errorf("端口 %d 同时被 %s 用作后端转发口、%s 用作 relay 监听口", port, name, relayName)
 		}
 	}
-	// 共用 relay 端口还要求密钥一致：一条 relay 只有一套验签密钥。
+	// 共用 relay 端口时，策略目录模式允许每台设备一把钥匙（relay 按注册名
+	// 取 token，见 relay.Config.TokenSourceFor）；没有 SourceDir 的静态
+	// -backend 列表仍只有一套验签密钥。
 	groups := map[int]map[string]string{} // relayPort -> tokenFile -> name
 	for _, p := range pols {
 		if groups[p.Listen.Relay] == nil {
@@ -277,14 +279,19 @@ func checkPortConflicts(pols []Policy) error {
 		groups[p.Listen.Relay][p.TokenFile] = p.Name
 	}
 	for port, byToken := range groups {
-		if len(byToken) > 1 {
-			names := make([]string, 0, len(byToken))
-			for _, n := range byToken {
-				names = append(names, n)
+		if len(byToken) <= 1 {
+			continue
+		}
+		for _, p := range pols {
+			if p.Listen.Relay == port && p.SourceDir == "" {
+				names := make([]string, 0, len(byToken))
+				for _, n := range byToken {
+					names = append(names, n)
+				}
+				sort.Strings(names)
+				return fmt.Errorf("relay 端口 %d 被多个 token_file 不同的执行端共用（%s），且不是策略目录模式：静态 -backend 列表只有一套验签密钥",
+					port, strings.Join(names, ", "))
 			}
-			sort.Strings(names)
-			return fmt.Errorf("relay 端口 %d 被多个 token_file 不同的执行端共用（%s）：一条 relay 只有一套验签密钥",
-				port, strings.Join(names, ", "))
 		}
 	}
 	return nil

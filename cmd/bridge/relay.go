@@ -248,8 +248,8 @@ func policyBackends(dir string, relayPort int) []relay.BackendSpec {
 }
 
 // policyBackendsFor 与 policyBackends 相同，但可以额外按 token_file 过滤。
-// 多 group 进程用它保证“同一 group 只有一套密钥”的约束在运行期也成立：
-// 即使有人手工塞进一份同端口、不同 token 的策略，也不会被热加载进来。
+// 生产上的 relay group 不再过滤（同一 relay 端口内每台设备可以有各自的
+// token，relay 按注册名取密钥）；参数保留给旧调用与测试。
 func policyBackendsFor(dir string, relayPort int, tokenFile string) []relay.BackendSpec {
 	pols, err := executor.LoadDir(dir)
 	if err != nil {

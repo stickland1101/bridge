@@ -19,9 +19,15 @@ import (
 const relay4to1Token = "0123456789abcdefghijklmnopqrstuv"
 
 // writeNamedLeaseDoc 写一份指定文件名的租约文件，便于复刻生产文件布局。
+// 租约放策略目录的子目录：executor.LoadDir 会把策略目录里的每个 *.json
+// 都当策略解析，租约文档混进去会被判成“缺少 token_file”的坏策略。
 func writeNamedLeaseDoc(t *testing.T, dir, name, doc string) string {
 	t.Helper()
-	p := filepath.Join(dir, name)
+	leaseDir := filepath.Join(dir, "leases")
+	if err := os.MkdirAll(leaseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(leaseDir, name)
 	if err := os.WriteFile(p, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -33,8 +39,13 @@ func writeNamedLeaseDoc(t *testing.T, dir, name, doc string) string {
 func leasedGroupFixture(t *testing.T, pols []executor.Policy) (*relayGroup, string) {
 	t.Helper()
 	t.Setenv("BRIDGE_RELAY_LEASE_GRACE", "0")
-	// 空策略目录：不让 BackendsSource 抢后端端口；白名单仍来自 cfg.Backends。
-	g, err := newRelayGroup(pols, t.TempDir(), 0, 0, relayctl.NewControl())
+	// 用策略真实所在目录：relay 组按注册名从目录里的策略取各自 token；
+	// 随便给个空目录会让所有注册都验签失败。
+	dir := t.TempDir()
+	if len(pols) > 0 && pols[0].TokenFile != "" {
+		dir = filepath.Dir(pols[0].TokenFile)
+	}
+	g, err := newRelayGroup(pols, dir, 0, 0, relayctl.NewControl())
 	if err != nil {
 		t.Fatal(err)
 	}
