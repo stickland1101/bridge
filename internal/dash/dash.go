@@ -30,6 +30,7 @@ import (
 	"github.com/stickland1101/bridge/internal/credevents"
 	"github.com/stickland1101/bridge/internal/enroll"
 	"github.com/stickland1101/bridge/internal/keepersnap"
+	"github.com/stickland1101/bridge/internal/laneinbox"
 	"github.com/stickland1101/bridge/internal/lanequeue"
 	"github.com/stickland1101/bridge/internal/placement"
 	"github.com/stickland1101/bridge/internal/proto"
@@ -468,6 +469,11 @@ type Config struct {
 	// KeeperSnapshot 是只读复合快照的采集路径配置（nil 使用默认路径）。
 	// 每次 GET /api/keeper/snapshot 现场采集，不缓存、不写文件。
 	KeeperSnapshot *keepersnap.Config
+
+	// InboxWake 是 lane inbox 唤醒状态的只读查询配置（nil 时使用
+	// KeeperSnapshot.InboxPath 或默认状态目录）。GET /api/keeper/inbox-wake
+	// 每次现场 Peek，不写文件、不推进水位。
+	InboxWake *laneinbox.Config
 }
 
 // Collector 定时采集并保留环形历史。
@@ -1211,6 +1217,8 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 		raw := r.URL.Path
 		p := strings.TrimSuffix(raw, "/")
 		switch {
+		case strings.HasSuffix(p, "/api/keeper/inbox-wake"):
+			c.handleKeeperInboxWake(w, r)
 		case strings.HasSuffix(p, "/api/keeper/snapshot") || strings.HasSuffix(p, "/api/snapshot"):
 			c.handleKeeperSnapshot(w, r)
 		case strings.HasSuffix(p, "/api/state"):

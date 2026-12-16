@@ -20,6 +20,7 @@ import (
 	"github.com/stickland1101/bridge/internal/execstate"
 	"github.com/stickland1101/bridge/internal/executor"
 	"github.com/stickland1101/bridge/internal/keepersnap"
+	"github.com/stickland1101/bridge/internal/laneinbox"
 	"github.com/stickland1101/bridge/internal/lanequeue"
 	"github.com/stickland1101/bridge/internal/placement"
 	"github.com/stickland1101/bridge/internal/proto"
@@ -195,6 +196,7 @@ func cmdDash(args []string) {
 	}
 	col := dash.New(rt, dash.Config{
 		KeeperSnapshot:        &ksCfg,
+		InboxWake:             &laneinbox.Config{Root: ksCfg.InboxPath},
 		Placement:             placeStore,
 		History:               *hist,
 		ProcsLimit:            *procs,

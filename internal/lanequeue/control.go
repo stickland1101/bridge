@@ -38,6 +38,7 @@ const (
 	eventQueueResumed      = "queue_resumed"
 	eventRefillTriggered   = "refill_triggered"
 	eventRefillDeferred    = "refill_deferred"
+	eventInboxWakeRefill   = "inbox_wake_refill_requested"
 )
 
 // SlotPolicy describes the dispatch concurrency guardrail. Target is the
@@ -349,6 +350,37 @@ func (s *Store) ClaimRefillTrigger(ctx context.Context, now time.Time, rate time
 		return RefillDecision{}, fmt.Errorf("lanequeue: commit refill trigger: %w", err)
 	}
 	return dec, nil
+}
+
+// RequestRefill records a pending done-triggered refill without completing
+// any ticket. It is the seam for the lane-inbox wake watcher: a done/blocked
+// inbox event frees a slot exactly like a Complete does, so it marks the same
+// pending trigger (still subject to the refill rate guard in
+// ClaimRefillTrigger) and leaves an audit event. Like Complete, the trigger
+// enqueue is atomic with the event row. Requesting a refill while one is
+// already pending simply coalesces (same pending flag, refreshed request
+// time). Storage errors are returned; wake callers treat them as warnings.
+func (s *Store) RequestRefill(ctx context.Context, reason string) error {
+	reason = clip(strings.TrimSpace(reason), 300)
+	if reason == "" {
+		reason = "lane-inbox wake refill requested"
+	}
+	nowMS := s.nowMS()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("lanequeue: begin inbox-wake refill request: %w", err)
+	}
+	defer tx.Rollback()
+	if err := markRefillPendingTx(ctx, tx, nowMS); err != nil {
+		return err
+	}
+	if err := insertEventTx(ctx, tx, "", "", eventInboxWakeRefill, nowMS, reason); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("lanequeue: commit inbox-wake refill request: %w", err)
+	}
+	return nil
 }
 
 // markRefillPendingTx records a done event for Complete inside its existing

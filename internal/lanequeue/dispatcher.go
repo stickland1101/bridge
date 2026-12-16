@@ -23,6 +23,7 @@ import (
 
 	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/dispatch"
+	"github.com/stickland1101/bridge/internal/laneinbox"
 	"github.com/stickland1101/bridge/internal/router"
 )
 
@@ -489,6 +490,15 @@ type Engine struct {
 	MaxBatch      int
 	RefillRate    time.Duration
 	Now           func() time.Time
+	// InboxWake optionally polls the lane inbox each tick for done/blocked
+	// wake events (see internal/laneinbox). Polling is fail-open: watcher
+	// problems are surfaced in TickResult.Errors (once per distinct change)
+	// and never abort the tick. A woken batch marks a refill trigger via
+	// Store.RequestRefill, so both Tick and Refill treat an inbox completion
+	// like a ticket Complete. Nil disables the watcher.
+	InboxWake *laneinbox.Watcher
+
+	lastWakeErr string // joined watcher errors last reported to TickResult
 }
 
 // TickResult summarizes one dispatcher tick.
@@ -512,6 +522,9 @@ type TickResult struct {
 	ActiveSlots       int  `json:"active_slots,omitempty"`
 	RefillTriggered   bool `json:"refill_triggered,omitempty"`
 	RefillRateLimited bool `json:"refill_rate_limited,omitempty"`
+
+	InboxWakeEvents int      `json:"inbox_wake_events,omitempty"`
+	InboxWakeLanes  []string `json:"inbox_wake_lanes,omitempty"`
 }
 
 func (e *Engine) now() time.Time {
@@ -624,6 +637,11 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 		res.Paused = true
 		return res, nil
 	}
+
+	// Fail-open lane-inbox wake poll: a missing/corrupt inbox must never
+	// block dispatch (see pollInboxWake). Running it before the refill
+	// claim below lets a single Refill call act on a freshly woken batch.
+	e.pollInboxWake(ctx, &res)
 
 	disp := e.Dispatcher
 	if disp == nil {
@@ -893,6 +911,38 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 	return res, nil
 }
 
+// pollInboxWake runs one watcher Poll for this tick. It never fails the
+// tick: watcher status errors are reported once per distinct change
+// (a missing inbox dir would otherwise spam every tick), and a failure to
+// record the refill trigger is a warning in res.Errors. Dispatch proceeds
+// either way.
+func (e *Engine) pollInboxWake(ctx context.Context, res *TickResult) {
+	if e.InboxWake == nil {
+		return
+	}
+	batch, st := e.InboxWake.Poll()
+	if joined := strings.Join(st.Errors, "\n"); joined != e.lastWakeErr {
+		if joined != "" {
+			res.Errors = append(res.Errors, "inbox-wake: "+joined)
+		}
+		e.lastWakeErr = joined
+	}
+	if !batch.Woken {
+		return
+	}
+	res.InboxWakeEvents = len(batch.Events)
+	res.InboxWakeLanes = batch.Lanes
+	parts := make([]string, 0, len(batch.Events))
+	for _, ev := range batch.Events {
+		parts = append(parts, fmt.Sprintf("%s:%s#%d", ev.LaneID, ev.Kind, ev.Seq))
+	}
+	detail := clip(fmt.Sprintf("lane-inbox wake events=%d lanes=%s [%s]",
+		len(batch.Events), strings.Join(batch.Lanes, ","), strings.Join(parts, " ")), 300)
+	if err := e.Store.RequestRefill(ctx, detail); err != nil {
+		res.Errors = append(res.Errors, "inbox-wake refill request: "+err.Error())
+	}
+}
+
 // pickSlot rotates through the eligible backends so one tick does not keep
 // selecting eligible[0] (the ROOTFIX-L3FIX5 batch-sharding failure).
 func pickSlot(eligible []Slot, cursor int) (Slot, int) {
@@ -923,6 +973,10 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration, logf func(stri
 			for _, msg := range res.Errors {
 				logf("laneq tick: %s", msg)
 			}
+		}
+		if res.InboxWakeEvents > 0 {
+			logf("laneq tick: inbox-wake events=%d lanes=%s refill_triggered=%v refill_rate_limited=%v",
+				res.InboxWakeEvents, strings.Join(res.InboxWakeLanes, ","), res.RefillTriggered, res.RefillRateLimited)
 		}
 		if len(res.Dispatched) > 0 || res.Expired > 0 || res.Recovered > 0 {
 			logf("laneq tick: dispatched=%d expired=%d recovered=%d requeued=%d failed=%d free_slots=%d",

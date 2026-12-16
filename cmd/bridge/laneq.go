@@ -17,6 +17,7 @@ import (
 	"github.com/stickland1101/bridge/internal/dispatch"
 	"github.com/stickland1101/bridge/internal/envsep"
 	"github.com/stickland1101/bridge/internal/fslock"
+	"github.com/stickland1101/bridge/internal/laneinbox"
 	"github.com/stickland1101/bridge/internal/lanequeue"
 	"github.com/stickland1101/bridge/internal/sched"
 )
@@ -48,6 +49,7 @@ func (f *dependsOnFlag) Set(v string) error {
 //	bridge laneq cancel <ticket|dispatch_id> [-reason TEXT]
 //	bridge laneq complete <ticket|dispatch_id> [-detail TEXT]
 //	bridge laneq serve [-once] [-interval 3s] [-dispatch-url URL]
+//	bridge laneq inbox-wake [-poll] [-json]  # lane inbox 唤醒状态（只读 Peek / 一次 Poll）
 //
 // 队列只保存任务规格；会话由 Dispatcher 在派发时创建。serve 默认
 // fail-closed：没配置 -dispatch-url/token 时拒绝启动，不会静默改成别的派发方式。
@@ -96,8 +98,12 @@ func cmdLaneq(args []string) {
 	maxBatch := fs.Int("max-batch", 64, "serve: 单 tick 最多派发多少票")
 	dispatchedTTL := fs.Duration("dispatched-ttl", lanequeue.DefaultDispatchedTTL, "serve: dispatched 无回执超时后转 unknown")
 	configPath := fs.String("config", defaultConfigPath(), "serve: backends.json 路径（router 健康探测）")
+	inboxRoot := fs.String("inbox-root", laneinbox.DefaultRoot(), "serve/inbox-wake: lane inbox 目录（空=关闭 serve 的 inbox 唤醒轮询）")
+	inboxWatermark := fs.String("inbox-watermark", "", "serve/inbox-wake: 水位文件（空=<inbox 同级>/lane-inbox-wake.json）")
+	inboxDebounce := fs.Duration("inbox-debounce", laneinbox.DefaultDebounce, "serve/inbox-wake: done/blocked 唤醒防抖 quiet 窗口")
+	inboxPoll := fs.Bool("poll", false, "inbox-wake: 执行一次 Poll 并落盘水位（默认只读 Peek，不消费唤醒）")
 
-	flagArgs, rest := splitFlags(args, "json", "quiet", "once")
+	flagArgs, rest := splitFlags(args, "json", "quiet", "once", "poll")
 	fs.Parse(flagArgs)
 	sub := "help"
 	if len(rest) > 0 {
@@ -122,7 +128,10 @@ func cmdLaneq(args []string) {
 	case "serve":
 		laneqServe(*dbPath, *ledgerPath, *maxDepth, *maxBacktestDepth, *maxAttempts, *unifiedDB, *interval, *once,
 			*dispatchURL, *tokenEnv, *dispatchTimeout, *grantLease, *dispatchedTTL,
-			*retryBackoff, *maxBatch, *configPath, *jsonOut, *quiet)
+			*retryBackoff, *maxBatch, *configPath, *jsonOut, *quiet,
+			*inboxRoot, *inboxWatermark, *inboxDebounce)
+	case "inbox-wake":
+		laneqInboxWake(rest, *inboxRoot, *inboxWatermark, *inboxDebounce, *inboxPoll, *jsonOut)
 	case "help", "-h", "--help":
 		laneqUsage(os.Stdout)
 	default:
@@ -147,6 +156,9 @@ resume   [-resume-reason TEXT] [-json]
 serve    [-once] [-interval 3s] [-dispatch-url URL] [-dispatch-token-env ENV]
          [-config backends.json] [-max-depth 26] [-max-backtest-depth 4]
          [-max-batch 64] [-dispatched-ttl 45m] [-json] [-quiet]
+         [-inbox-root DIR] [-inbox-watermark FILE] [-inbox-debounce 60s]
+inbox-wake [-poll] [-json] [-inbox-root DIR] [-inbox-watermark FILE] [-inbox-debounce 60s]
+         只读查看 lane inbox 唤醒状态（水位/最近事件/待唤醒）；-poll 执行一次轮询并落盘水位
 
 默认文件: `+lanequeue.DefaultPath()+`
 派发 token 只从环境变量读取，不落盘、不打印。serve 默认 fail-closed：
@@ -413,7 +425,8 @@ func laneqPause(rest []string, dbPath, ledgerPath string, maxDepth int, unifiedD
 
 func laneqServe(dbPath, ledgerPath string, maxDepth, maxBacktestDepth, maxAttempts int, unifiedDB string, interval time.Duration, once bool,
 	dispatchURL, tokenEnv string, dispatchTimeout, grantLease, dispatchedTTL, retryBackoff time.Duration,
-	maxBatch int, configPath string, jsonOut, quiet bool) {
+	maxBatch int, configPath string, jsonOut, quiet bool,
+	inboxRoot, inboxWatermark string, inboxDebounce time.Duration) {
 	logf := laneqLogf(quiet)
 	store, err := lanequeue.Open(lanequeue.Options{
 		Path: dbPath, MaxDepth: maxDepth, MaxBacktestDepth: maxBacktestDepth,
@@ -463,6 +476,9 @@ func laneqServe(dbPath, ledgerPath string, maxDepth, maxBacktestDepth, maxAttemp
 		Capacity: &lanequeue.RouterCapacity{Router: rt, Inflight: sched.LoadColabRuntimeState()},
 		LeaseTTL: grantLease, DispatchedTTL: dispatchedTTL, RetryBackoff: retryBackoff,
 		MaxAttempts: maxAttempts, MaxBatch: maxBatch,
+		// Fail-open lane-inbox wake: done/blocked lane events mark a refill
+		// trigger in Tick; a missing inbox dir only surfaces in tick errors.
+		InboxWake: laneqInboxWatcher(inboxRoot, inboxWatermark, inboxDebounce),
 	}
 	if !quiet {
 		fmt.Fprintf(os.Stderr, "%s laneq: db=%s config=%s dispatch=%s interval=%s\n",
@@ -491,6 +507,70 @@ func laneqServe(dbPath, ledgerPath string, maxDepth, maxBacktestDepth, maxAttemp
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	engine.Run(ctx, interval, logf)
+}
+
+// laneqInboxWatcher builds the serve-loop inbox watcher, or nil when the
+// inbox root is explicitly empty (opt-out).
+func laneqInboxWatcher(root, watermark string, debounce time.Duration) *laneinbox.Watcher {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	return laneinbox.New(laneinbox.Config{Root: root, WatermarkPath: watermark, Debounce: debounce})
+}
+
+// laneqInboxWake is the keeper-facing inbox-wake status query. The default
+// (no -poll) is a read-only Peek: it never advances the persisted watermark,
+// so polling status cannot consume a wake the serve loop has not emitted.
+// Directory missing / watermark corrupt are reported in status.errors with
+// exit code 0 (fail-open), mirroring bridge snapshot's degraded-sources rule.
+// With -poll it runs one Poll (persisting watermark + pending debounce
+// state), so repeated one-shot invocations still emit the wake once the
+// quiet window measured from first discovery has elapsed.
+func laneqInboxWake(rest []string, root, watermark string, debounce time.Duration, poll, jsonOut bool) {
+	if len(rest) > 0 {
+		fmt.Fprintln(os.Stderr, "用法: bridge laneq inbox-wake [-poll] [-json] [-inbox-root DIR]")
+		os.Exit(2)
+	}
+	w := laneinbox.New(laneinbox.Config{Root: root, WatermarkPath: watermark, Debounce: debounce})
+	if poll {
+		batch, st := w.Poll()
+		if jsonOut {
+			writeJSON(os.Stdout, map[string]any{"ok": true, "poll": true, "batch": batch, "status": st})
+			return
+		}
+		fmt.Printf("woken=%v events=%d lanes=%s\n", batch.Woken, len(batch.Events), dashOr(strings.Join(batch.Lanes, ",")))
+		for _, ev := range batch.Events {
+			fmt.Printf("  wake: %s seq=%d kind=%s summary=%s\n", ev.LaneID, ev.Seq, ev.Kind, dashOr(ev.Summary))
+		}
+		laneqPrintInboxWakeStatus(st)
+		return
+	}
+	st := w.Peek()
+	if jsonOut {
+		writeJSON(os.Stdout, map[string]any{"ok": true, "poll": false, "status": st})
+		return
+	}
+	laneqPrintInboxWakeStatus(st)
+}
+
+func laneqPrintInboxWakeStatus(st laneinbox.Status) {
+	fmt.Printf("inbox_root: %s available=%v baseline=%v debounce_ms=%d\n", st.Root, st.Available, st.Baseline, st.DebounceMS)
+	fmt.Printf("watermark_path: %s last_poll_at_ms=%d last_wake_at_ms=%d\n", st.WatermarkPath, st.LastPollAtMS, st.LastWakeAtMS)
+	for _, lane := range st.Lanes {
+		fmt.Printf("lane %-24s max_seq=%d watermark=%d pending_wakes=%d\n", lane.LaneID, lane.MaxSeq, lane.Watermark, lane.PendingWakes)
+	}
+	if len(st.Lanes) == 0 {
+		fmt.Println("lanes: (none)")
+	}
+	for _, ev := range st.Pending {
+		fmt.Printf("pending: %s seq=%d kind=%s summary=%s\n", ev.LaneID, ev.Seq, ev.Kind, dashOr(ev.Summary))
+	}
+	for _, ev := range st.Recent {
+		fmt.Printf("recent:  %s seq=%d kind=%s summary=%s\n", ev.LaneID, ev.Seq, ev.Kind, dashOr(ev.Summary))
+	}
+	for _, msg := range st.Errors {
+		fmt.Printf("error: %s\n", msg)
+	}
 }
 
 func laneqUnifiedWritePath(path string) string {
