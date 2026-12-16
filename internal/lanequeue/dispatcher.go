@@ -470,8 +470,14 @@ type Engine struct {
 	Dispatcher Dispatcher
 	Capacity   Capacity
 	// Reserver optionally overrides capacity-provided in-flight reservation.
-	Reserver      InflightReserver
-	LeaseTTL      time.Duration
+	Reserver InflightReserver
+	// LeaseTTL is the lease/liveness heartbeat window. Liveness expiry alone
+	// never releases a claim.
+	LeaseTTL time.Duration
+	// ProgressTTL is the lane progress heartbeat window. Progress expiry
+	// releases the claim (back to queued, or unknown if the ledger already
+	// recorded a started dispatch).
+	ProgressTTL   time.Duration
 	DispatchedTTL time.Duration
 	RetryBackoff  time.Duration
 	MaxAttempts   int
@@ -482,16 +488,19 @@ type Engine struct {
 
 // TickResult summarizes one dispatcher tick.
 type TickResult struct {
-	TS         int64    `json:"ts_ms"`
-	Expired    int      `json:"expired"`
-	Reclaimed  int      `json:"reclaimed"`
-	Recovered  int      `json:"recovered"`
-	FreeSlots  int      `json:"free_slots"`
-	Attempted  int      `json:"attempted"`
-	Dispatched []Ticket `json:"dispatched,omitempty"`
-	Requeued   int      `json:"requeued"`
-	Failed     int      `json:"failed"`
-	Errors     []string `json:"errors,omitempty"`
+	TS        int64 `json:"ts_ms"`
+	Expired   int   `json:"expired"`
+	Reclaimed int   `json:"reclaimed"`
+	Recovered int   `json:"recovered"`
+	// LivenessExpiredOnly counts active claims whose liveness heartbeat lapsed
+	// while progress stayed fresh; they were intentionally NOT released.
+	LivenessExpiredOnly int      `json:"liveness_expired_only,omitempty"`
+	FreeSlots           int      `json:"free_slots"`
+	Attempted           int      `json:"attempted"`
+	Dispatched          []Ticket `json:"dispatched,omitempty"`
+	Requeued            int      `json:"requeued"`
+	Failed              int      `json:"failed"`
+	Errors              []string `json:"errors,omitempty"`
 
 	Paused            bool `json:"paused,omitempty"`
 	SlotLimit         int  `json:"slot_limit,omitempty"`
@@ -512,6 +521,13 @@ func (e *Engine) leaseTTL() time.Duration {
 		return e.LeaseTTL
 	}
 	return DefaultGrantLease
+}
+
+func (e *Engine) progressTTL() time.Duration {
+	if e.ProgressTTL > 0 {
+		return e.ProgressTTL
+	}
+	return DefaultProgressHeartbeatTTL
 }
 
 func (e *Engine) dispatchedTTL() time.Duration {
@@ -588,11 +604,12 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 		return res, err
 	}
 	res.Reclaimed = len(reclaimed)
-	rec, err := e.Store.RecoverStale(ctx, e.leaseTTL())
+	rec, err := e.Store.RecoverStaleClaims(ctx, e.leaseTTL(), e.progressTTL())
 	if err != nil {
 		return res, err
 	}
-	res.Recovered = rec
+	res.Recovered = rec.Released
+	res.LivenessExpiredOnly = rec.LivenessExpiredOnly
 
 	pause, err := e.Store.Paused(ctx)
 	if err != nil {
@@ -734,7 +751,7 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 		// Claim the exact ticket whose capacity we just checked. ClaimNext
 		// could hand us a different ticket after PeekNext, making the slot
 		// decision describe the wrong agent/estimation.
-		t, err := e.Store.ClaimTicket(ctx, next.TicketID)
+		t, err := e.Store.ClaimTicketWithTTLs(ctx, next.TicketID, e.leaseTTL(), e.progressTTL())
 		if err != nil {
 			return res, err
 		}
@@ -753,7 +770,10 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 		}
 		slot, nextCursor := pickSlot(eligible, cursor)
 		cursor = nextCursor
-		token := randomToken()
+		token := t.ClaimToken
+		if token == "" {
+			token = randomToken()
+		}
 		claimRes, claimErr := dispatch.Claim(ledger, dispatch.ClaimRequest{
 			DispatchID: t.DispatchID, ClaimToken: token, Agent: t.AgentType,
 			WorkingDir: t.WorkingDir, Backend: slot.Backend,

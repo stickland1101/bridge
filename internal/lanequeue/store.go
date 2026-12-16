@@ -9,6 +9,7 @@ package lanequeue
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -50,6 +51,10 @@ const (
 	DefaultHardMaxBacktestDepth = 64
 	DefaultTTL                  = 45 * time.Minute
 	DefaultGrantLease           = 2 * time.Minute
+	// DefaultProgressHeartbeatTTL is the lane-progress window. Expiry of the
+	// progress heartbeat releases the claim; lease/liveness expiry alone does
+	// not. Kept separate from DefaultGrantLease on purpose.
+	DefaultProgressHeartbeatTTL = 2 * time.Minute
 	// DefaultDispatchedTTL bounds how long a ticket may sit in dispatched
 	// without a completion receipt before it is marked unknown for manual
 	// verification. It is deliberately not an automatic retry window.
@@ -75,6 +80,9 @@ var (
 	// fenced the ticket (spot/preempted lease has no warning; resource-side
 	// epoch validation is the authority).
 	ErrStaleEpoch = errors.New("lanequeue: stale attempt epoch")
+	// ErrClaimConflict means the claim token/epoch no longer match an active
+	// claim (expired, released, completed, or superseded).
+	ErrClaimConflict = errors.New("lanequeue: claim conflict")
 )
 
 // QueueFullError carries backpressure details (429 semantics at the CLI/API edge).
@@ -180,15 +188,29 @@ type Ticket struct {
 	ExternalID       string `json:"external_id,omitempty"`
 	Attempts         int    `json:"attempts"`
 	Epoch            int64  `json:"epoch,omitempty"`
-	EnqueuedAtMS     int64  `json:"enqueued_at_ms"`
-	DeadlineMS       int64  `json:"deadline_ms"`
-	GrantedAtMS      int64  `json:"granted_at_ms,omitempty"`
-	DispatchedAtMS   int64  `json:"dispatched_at_ms,omitempty"`
-	FinishedAtMS     int64  `json:"finished_at_ms,omitempty"`
-	NextAttemptAtMS  int64  `json:"next_attempt_at_ms,omitempty"`
-	LastError        string `json:"last_error,omitempty"`
-	UpdatedAtMS      int64  `json:"updated_at_ms"`
+	// ClaimToken is returned once at claim time and is never persisted raw;
+	// the database stores only its SHA-256 hash.
+	ClaimToken            string              `json:"claim_token,omitempty"`
+	LeaseHeartbeatAtMS    LeaseHeartbeatMS    `json:"lease_heartbeat_at_ms,omitempty"`
+	LeaseExpiresAtMS      int64               `json:"lease_expires_at_ms,omitempty"`
+	ProgressHeartbeatAtMS ProgressHeartbeatMS `json:"progress_heartbeat_at_ms,omitempty"`
+	ProgressExpiresAtMS   int64               `json:"progress_expires_at_ms,omitempty"`
+	EnqueuedAtMS          int64               `json:"enqueued_at_ms"`
+	DeadlineMS            int64               `json:"deadline_ms"`
+	GrantedAtMS           int64               `json:"granted_at_ms,omitempty"`
+	DispatchedAtMS        int64               `json:"dispatched_at_ms,omitempty"`
+	FinishedAtMS          int64               `json:"finished_at_ms,omitempty"`
+	NextAttemptAtMS       int64               `json:"next_attempt_at_ms,omitempty"`
+	LastError             string              `json:"last_error,omitempty"`
+	UpdatedAtMS           int64               `json:"updated_at_ms"`
 }
+
+// LeaseHeartbeatMS is a lease/liveness heartbeat timestamp. Distinct from
+// ProgressHeartbeatMS so the two heartbeat domains cannot be mixed silently.
+type LeaseHeartbeatMS int64
+
+// ProgressHeartbeatMS is a lane-progress heartbeat timestamp.
+type ProgressHeartbeatMS int64
 
 // Event is an append-only audit row in the queue DB.
 type Event struct {
@@ -343,6 +365,11 @@ CREATE TABLE IF NOT EXISTS tickets (
 	enqueued_at_ms INTEGER NOT NULL,
 	deadline_ms INTEGER NOT NULL,
 	granted_at_ms INTEGER NOT NULL DEFAULT 0,
+	claim_token_hash TEXT NOT NULL DEFAULT '',
+	lease_heartbeat_at_ms INTEGER NOT NULL DEFAULT 0,
+	lease_expires_at_ms INTEGER NOT NULL DEFAULT 0,
+	progress_heartbeat_at_ms INTEGER NOT NULL DEFAULT 0,
+	progress_expires_at_ms INTEGER NOT NULL DEFAULT 0,
 	dispatched_at_ms INTEGER NOT NULL DEFAULT 0,
 	finished_at_ms INTEGER NOT NULL DEFAULT 0,
 	next_attempt_at_ms INTEGER NOT NULL DEFAULT 0,
@@ -518,6 +545,13 @@ func (s *Store) migrateTicketColumns(ctx context.Context) error {
 		// so beta columns (env_tier etc.) and future heartbeat columns are
 		// never overwritten by the fencing migration.
 		{"epoch", `ALTER TABLE tickets ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0`},
+		// Double-heartbeat separation: claim token hash plus independent
+		// liveness and progress deadlines. Additive; old rows keep 0/''.
+		{"claim_token_hash", `ALTER TABLE tickets ADD COLUMN claim_token_hash TEXT NOT NULL DEFAULT ''`},
+		{"lease_heartbeat_at_ms", `ALTER TABLE tickets ADD COLUMN lease_heartbeat_at_ms INTEGER NOT NULL DEFAULT 0`},
+		{"lease_expires_at_ms", `ALTER TABLE tickets ADD COLUMN lease_expires_at_ms INTEGER NOT NULL DEFAULT 0`},
+		{"progress_heartbeat_at_ms", `ALTER TABLE tickets ADD COLUMN progress_heartbeat_at_ms INTEGER NOT NULL DEFAULT 0`},
+		{"progress_expires_at_ms", `ALTER TABLE tickets ADD COLUMN progress_expires_at_ms INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, c := range cols {
 		if have[c.name] {
@@ -761,16 +795,23 @@ const ticketCols = `ticket_id, dispatch_id, agent_type, env_tier, lane_id, worki
 	session_tmp, max_mem_mb, max_cpu_pct, max_disk_mb, max_runtime_s,
 	prompt_ref, prompt, model,
 	priority, est_mb, requested_backend, state, backend, external_id, attempts, epoch,
-	enqueued_at_ms, deadline_ms, granted_at_ms, dispatched_at_ms, finished_at_ms,
+	enqueued_at_ms, deadline_ms, granted_at_ms, claim_token_hash, lease_heartbeat_at_ms, lease_expires_at_ms, progress_heartbeat_at_ms, progress_expires_at_ms, dispatched_at_ms, finished_at_ms,
 	next_attempt_at_ms, last_error, updated_at_ms`
 
-// legacyTicketCols lets read-only dash open a pre-fencing database before its
-// owner migrates it, presenting epoch=0 instead of failing on a missing column.
-func ticketColumns(hasEpoch bool) string {
-	if hasEpoch {
-		return ticketCols
+// ticketColumns lets read-only dash open older databases before their owner
+// migrates them: missing fencing/heartbeat columns are projected as zero
+// values instead of failing the query.
+func ticketColumns(hasEpoch, hasHeartbeat bool) string {
+	cols := ticketCols
+	if !hasEpoch {
+		cols = strings.Replace(cols, "attempts, epoch,", "attempts, 0 AS epoch,", 1)
 	}
-	return strings.Replace(ticketCols, "attempts, epoch,", "attempts, 0 AS epoch,", 1)
+	if !hasHeartbeat {
+		cols = strings.Replace(cols,
+			"claim_token_hash, lease_heartbeat_at_ms, lease_expires_at_ms, progress_heartbeat_at_ms, progress_expires_at_ms,",
+			"'' AS claim_token_hash, 0 AS lease_heartbeat_at_ms, 0 AS lease_expires_at_ms, 0 AS progress_heartbeat_at_ms, 0 AS progress_expires_at_ms,", 1)
+	}
+	return cols
 }
 
 type rowScanner interface {
@@ -779,15 +820,32 @@ type rowScanner interface {
 
 func scanTicket(sc rowScanner) (Ticket, error) {
 	var t Ticket
+	var claimHash string
 	err := sc.Scan(
 		&t.TicketID, &t.DispatchID, &t.AgentType, &t.EnvTier, &t.LaneID, &t.WorkingDir,
 		&t.SessionTmp, &t.MaxMemMB, &t.MaxCPUPct, &t.MaxDiskMB, &t.MaxRuntimeS,
 		&t.PromptRef, &t.Prompt, &t.Model, &t.Priority, &t.EstMB, &t.RequestedBackend,
 		&t.State, &t.Backend, &t.ExternalID, &t.Attempts, &t.Epoch, &t.EnqueuedAtMS, &t.DeadlineMS,
-		&t.GrantedAtMS, &t.DispatchedAtMS, &t.FinishedAtMS, &t.NextAttemptAtMS,
-		&t.LastError, &t.UpdatedAtMS,
+		&t.GrantedAtMS, &claimHash, &t.LeaseHeartbeatAtMS, &t.LeaseExpiresAtMS,
+		&t.ProgressHeartbeatAtMS, &t.ProgressExpiresAtMS, &t.DispatchedAtMS,
+		&t.FinishedAtMS, &t.NextAttemptAtMS, &t.LastError, &t.UpdatedAtMS,
 	)
 	return t, err
+}
+
+func claimTokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func normalizeHeartbeatTTLs(leaseTTL, progressTTL time.Duration) (time.Duration, time.Duration) {
+	if leaseTTL <= 0 {
+		leaseTTL = DefaultGrantLease
+	}
+	if progressTTL <= 0 {
+		progressTTL = DefaultProgressHeartbeatTTL
+	}
+	return leaseTTL, progressTTL
 }
 
 func getTicketTx(ctx context.Context, tx *sql.Tx, ticketID string) (Ticket, error) {
@@ -1032,6 +1090,13 @@ func (s *Store) PeekNextExcluding(ctx context.Context, excluded map[string]bool)
 // ClaimNext atomically moves the next eligible queued ticket to granted.
 // Returns (nil, nil) when the queue has no eligible ticket.
 func (s *Store) ClaimNext(ctx context.Context) (*Ticket, error) {
+	return s.ClaimNextWithTTLs(ctx, DefaultGrantLease, DefaultProgressHeartbeatTTL)
+}
+
+// ClaimNextWithTTLs claims the next eligible ticket with independent
+// lease/liveness and progress deadlines.
+func (s *Store) ClaimNextWithTTLs(ctx context.Context, leaseTTL, progressTTL time.Duration) (*Ticket, error) {
+	leaseTTL, progressTTL = normalizeHeartbeatTTLs(leaseTTL, progressTTL)
 	now := s.nowMS()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1049,15 +1114,21 @@ func (s *Store) ClaimNext(ctx context.Context) (*Ticket, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lanequeue: select next: %w", err)
 	}
+	token := randomToken()
 	if _, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=?, next_attempt_at_ms=0,
-		attempts=attempts+1, epoch=epoch+1, updated_at_ms=?, last_error='' WHERE ticket_id=? AND state=?`,
-		StateGranted, now, now, id, StateQueued); err != nil {
+		attempts=attempts+1, epoch=epoch+1, claim_token_hash=?,
+		lease_heartbeat_at_ms=?, lease_expires_at_ms=?,
+		progress_heartbeat_at_ms=?, progress_expires_at_ms=?,
+		updated_at_ms=?, last_error='' WHERE ticket_id=? AND state=?`,
+		StateGranted, now, claimTokenHash(token), now, now+leaseTTL.Milliseconds(),
+		now, now+progressTTL.Milliseconds(), now, id, StateQueued); err != nil {
 		return nil, fmt.Errorf("lanequeue: grant: %w", err)
 	}
 	t, err := getTicketTx(ctx, tx, id)
 	if err != nil {
 		return nil, err
 	}
+	t.ClaimToken = token
 	if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, "granted", now,
 		fmt.Sprintf("attempt=%d epoch=%d", t.Attempts, t.Epoch)); err != nil {
 		return nil, err
@@ -1065,7 +1136,6 @@ func (s *Store) ClaimNext(ctx context.Context) (*Ticket, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("lanequeue: commit claim: %w", err)
 	}
-	s.mirrorTicket(ctx, t)
 	return &t, nil
 }
 
@@ -1075,20 +1145,32 @@ func (s *Store) ClaimNext(ctx context.Context) (*Ticket, error) {
 // a concurrent claimer cannot substitute a different agent/EstMB/WorkingDir.
 // Returns (nil, nil) when the ticket is no longer eligible.
 func (s *Store) ClaimTicket(ctx context.Context, ticketID string) (*Ticket, error) {
+	return s.ClaimTicketWithTTLs(ctx, ticketID, DefaultGrantLease, DefaultProgressHeartbeatTTL)
+}
+
+// ClaimTicketWithTTLs is ClaimTicket with independent lease/liveness and
+// progress deadlines.
+func (s *Store) ClaimTicketWithTTLs(ctx context.Context, ticketID string, leaseTTL, progressTTL time.Duration) (*Ticket, error) {
 	ticketID = strings.TrimSpace(ticketID)
 	if ticketID == "" {
 		return nil, nil
 	}
+	leaseTTL, progressTTL = normalizeHeartbeatTTLs(leaseTTL, progressTTL)
 	now := s.nowMS()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("lanequeue: begin claim ticket: %w", err)
 	}
 	defer tx.Rollback()
+	token := randomToken()
 	res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=?, next_attempt_at_ms=0,
-		attempts=attempts+1, epoch=epoch+1, updated_at_ms=?, last_error='' WHERE ticket_id=? AND state=? AND deadline_ms > ?
+		attempts=attempts+1, epoch=epoch+1, claim_token_hash=?,
+		lease_heartbeat_at_ms=?, lease_expires_at_ms=?,
+		progress_heartbeat_at_ms=?, progress_expires_at_ms=?,
+		updated_at_ms=?, last_error='' WHERE ticket_id=? AND state=? AND deadline_ms > ?
 		AND (next_attempt_at_ms = 0 OR next_attempt_at_ms <= ?)`,
-		StateGranted, now, now, ticketID, StateQueued, now, now)
+		StateGranted, now, claimTokenHash(token), now, now+leaseTTL.Milliseconds(),
+		now, now+progressTTL.Milliseconds(), now, ticketID, StateQueued, now, now)
 	if err != nil {
 		return nil, fmt.Errorf("lanequeue: grant ticket: %w", err)
 	}
@@ -1103,6 +1185,7 @@ func (s *Store) ClaimTicket(ctx context.Context, ticketID string) (*Ticket, erro
 	if err != nil {
 		return nil, err
 	}
+	t.ClaimToken = token
 	if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, "granted", now,
 		fmt.Sprintf("attempt=%d epoch=%d exact", t.Attempts, t.Epoch)); err != nil {
 		return nil, err
@@ -1110,8 +1193,61 @@ func (s *Store) ClaimTicket(ctx context.Context, ticketID string) (*Ticket, erro
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("lanequeue: commit claim ticket: %w", err)
 	}
-	s.mirrorTicket(ctx, t)
 	return &t, nil
+}
+
+// HeartbeatLease records a lease/liveness heartbeat for an active claim. It
+// extends only the lease deadline, and only while progress is still fresh:
+// a lapsed lease must not be revived after the claim is gone.
+func (s *Store) HeartbeatLease(ctx context.Context, ticketID, claimToken string, ttl time.Duration) error {
+	if ttl <= 0 {
+		ttl = DefaultGrantLease
+	}
+	now := s.nowMS()
+	res, err := s.db.ExecContext(ctx, `UPDATE tickets SET lease_heartbeat_at_ms=?,
+		lease_expires_at_ms=?, updated_at_ms=?
+		WHERE ticket_id=? AND claim_token_hash=? AND state IN (?,?)
+		  AND (progress_expires_at_ms=0 OR progress_expires_at_ms>?)`,
+		now, now+ttl.Milliseconds(), now, ticketID, claimTokenHash(claimToken),
+		StateGranted, StateDispatched, now)
+	if err != nil {
+		return fmt.Errorf("lanequeue: heartbeat lease: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrClaimConflict
+	}
+	if t, err := s.Get(ctx, ticketID); err == nil {
+		s.mirrorTicket(ctx, t)
+	}
+	return nil
+}
+
+// HeartbeatProgress records a lane progress heartbeat for an active claim and
+// extends only the progress deadline. It works even when the lease/liveness
+// deadline has lapsed, because progress is the authority for holding a claim.
+func (s *Store) HeartbeatProgress(ctx context.Context, ticketID, claimToken string, ttl time.Duration) error {
+	if ttl <= 0 {
+		ttl = DefaultProgressHeartbeatTTL
+	}
+	now := s.nowMS()
+	res, err := s.db.ExecContext(ctx, `UPDATE tickets SET progress_heartbeat_at_ms=?,
+		progress_expires_at_ms=?, updated_at_ms=?
+		WHERE ticket_id=? AND claim_token_hash=? AND state IN (?,?)
+		  AND (progress_expires_at_ms=0 OR progress_expires_at_ms>?)`,
+		now, now+ttl.Milliseconds(), now, ticketID, claimTokenHash(claimToken),
+		StateGranted, StateDispatched, now)
+	if err != nil {
+		return fmt.Errorf("lanequeue: heartbeat progress: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrClaimConflict
+	}
+	if t, err := s.Get(ctx, ticketID); err == nil {
+		s.mirrorTicket(ctx, t)
+	}
+	return nil
 }
 
 // ValidateAttemptEpoch is the phase-1 resource-side fencing check. A write
@@ -1219,6 +1355,8 @@ func (s *Store) RequeueFenced(ctx context.Context, ticketID string, epoch int64,
 			state = StateUnknown
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=0, finished_at_ms=?,
+			claim_token_hash='', lease_heartbeat_at_ms=0, lease_expires_at_ms=0,
+			progress_heartbeat_at_ms=0, progress_expires_at_ms=0,
 			updated_at_ms=?, last_error=? WHERE ticket_id=? AND epoch=?`, state, nowMS, nowMS, reason, ticketID, epoch)
 		if err != nil {
 			return Ticket{}, fmt.Errorf("lanequeue: mark failed: %w", err)
@@ -1236,6 +1374,8 @@ func (s *Store) RequeueFenced(ctx context.Context, ticketID string, epoch int64,
 		}
 		next := now.Add(backoff).UnixMilli()
 		res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=0,
+			claim_token_hash='', lease_heartbeat_at_ms=0, lease_expires_at_ms=0,
+			progress_heartbeat_at_ms=0, progress_expires_at_ms=0,
 			next_attempt_at_ms=?, updated_at_ms=?, last_error=? WHERE ticket_id=? AND epoch=?`,
 			StateQueued, next, nowMS, reason, ticketID, epoch)
 		if err != nil {
@@ -1299,7 +1439,9 @@ func (s *Store) CompleteFenced(ctx context.Context, ref string, epoch int64, det
 	if err := ValidateAttemptEpoch(t.Epoch, epoch); err != nil {
 		return Ticket{}, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, finished_at_ms=?, updated_at_ms=? WHERE ticket_id=? AND epoch=?`,
+	res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, finished_at_ms=?, updated_at_ms=?,
+		claim_token_hash='', lease_heartbeat_at_ms=0, lease_expires_at_ms=0,
+		progress_heartbeat_at_ms=0, progress_expires_at_ms=0 WHERE ticket_id=? AND epoch=?`,
 		StateCompleted, nowMS, nowMS, id, epoch)
 	if err != nil {
 		return Ticket{}, fmt.Errorf("lanequeue: complete: %w", err)
@@ -1357,6 +1499,8 @@ func (s *Store) Cancel(ctx context.Context, ref, reason string) (Ticket, error) 
 		return Ticket{}, fmt.Errorf("%w: ticket %s state=%s", ErrNotCancellable, id, t.State)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, finished_at_ms=?, updated_at_ms=?,
+		claim_token_hash='', lease_heartbeat_at_ms=0, lease_expires_at_ms=0,
+		progress_heartbeat_at_ms=0, progress_expires_at_ms=0,
 		last_error=? WHERE ticket_id=?`, StateCancelled, nowMS, nowMS, clip(reason, maxErrorDetailBytes), id); err != nil {
 		return Ticket{}, fmt.Errorf("lanequeue: cancel: %w", err)
 	}
@@ -1410,6 +1554,8 @@ func (s *Store) Expire(ctx context.Context) ([]Ticket, error) {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, finished_at_ms=?, updated_at_ms=?,
+			claim_token_hash='', lease_heartbeat_at_ms=0, lease_expires_at_ms=0,
+			progress_heartbeat_at_ms=0, progress_expires_at_ms=0,
 			last_error='ttl expired' WHERE ticket_id=?`, StateExpired, nowMS, nowMS, id); err != nil {
 			return nil, fmt.Errorf("lanequeue: expire ticket: %w", err)
 		}
@@ -1436,86 +1582,124 @@ func (s *Store) Expire(ctx context.Context) ([]Ticket, error) {
 // If the ledger has a started row for the dispatch (regardless of PID), the
 // outcome is unknown and the ticket is marked unknown rather than re-dispatched.
 // Otherwise the ticket returns to queued.
+// StaleClaimsResult separates progress-expiry claim releases from tickets
+// whose liveness heartbeat alone lapsed while progress remained fresh.
+type StaleClaimsResult struct {
+	Released            int `json:"released"`
+	LivenessExpiredOnly int `json:"liveness_expired_only"`
+}
+
+// RecoverStale keeps the legacy single-window signature: it treats lease as
+// the progress heartbeat window (progress expiry releases the claim).
 func (s *Store) RecoverStale(ctx context.Context, lease time.Duration) (int, error) {
-	if lease <= 0 {
-		lease = DefaultGrantLease
+	r, err := s.RecoverStaleClaims(ctx, lease, lease)
+	return r.Released, err
+}
+
+// RecoverStaleClaims enforces double-heartbeat expiry semantics:
+//   - progress heartbeat expired -> release the claim (requeue, or unknown if
+//     the ledger already has a started row; unknown is never auto-retried)
+//   - lease/liveness heartbeat expired while progress is still fresh -> do
+//     not release the claim; only count it in LivenessExpiredOnly
+//
+// The argument order matches Claim*WithTTLs: leaseTTL (liveness) first, then
+// progressTTL.
+func (s *Store) RecoverStaleClaims(ctx context.Context, leaseTTL, progressTTL time.Duration) (StaleClaimsResult, error) {
+	var result StaleClaimsResult
+	if progressTTL <= 0 {
+		progressTTL = DefaultProgressHeartbeatTTL
+	}
+	if leaseTTL <= 0 {
+		leaseTTL = DefaultGrantLease
 	}
 	nowMS := s.nowMS()
-	cutoff := nowMS - lease.Milliseconds()
+	progressCutoff := nowMS - progressTTL.Milliseconds()
+	leaseCutoff := nowMS - leaseTTL.Milliseconds()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("lanequeue: begin recover: %w", err)
+		return result, fmt.Errorf("lanequeue: begin recover: %w", err)
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT ticket_id FROM tickets WHERE state=? AND granted_at_ms > 0 AND granted_at_ms <= ?`,
-		StateGranted, cutoff)
+	rows, err := tx.QueryContext(ctx, `SELECT ticket_id, dispatch_id, granted_at_ms,
+		lease_heartbeat_at_ms, progress_heartbeat_at_ms
+		FROM tickets WHERE state=? AND granted_at_ms > 0 ORDER BY granted_at_ms ASC, ticket_id ASC`,
+		StateGranted)
 	if err != nil {
-		return 0, fmt.Errorf("lanequeue: select stale grants: %w", err)
+		return result, fmt.Errorf("lanequeue: select stale claims: %w", err)
 	}
-	var ids []string
+	type candidate struct {
+		id, dispatchID                 string
+		grantedAt, leaseHB, progressHB int64
+	}
+	var candidates []candidate
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.dispatchID, &c.grantedAt, &c.leaseHB, &c.progressHB); err != nil {
 			rows.Close()
-			return 0, fmt.Errorf("lanequeue: scan stale: %w", err)
+			return result, fmt.Errorf("lanequeue: scan stale claim: %w", err)
 		}
-		ids = append(ids, id)
+		candidates = append(candidates, c)
 	}
 	if err := rows.Close(); err != nil {
-		return 0, err
+		return result, err
 	}
 	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("lanequeue: stale rows: %w", err)
+		return result, fmt.Errorf("lanequeue: stale claim rows: %w", err)
 	}
-	n := 0
-	updated := make([]Ticket, 0, len(ids))
-	for _, id := range ids {
-		t, err := getTicketTx(ctx, tx, id)
-		if err != nil {
-			return 0, err
+	for _, c := range candidates {
+		progressTS := c.progressHB
+		if progressTS <= 0 {
+			progressTS = c.grantedAt
 		}
-		started := ledgerHasStarted(s.opts.LedgerPath, t.DispatchID)
-		if started {
-			const reason = "unknown: grant lease expired with started ledger row; verify before retry"
+		leaseTS := c.leaseHB
+		if leaseTS <= 0 {
+			leaseTS = c.grantedAt
+		}
+		progressExpired := progressTS <= progressCutoff
+		livenessExpired := leaseTS <= leaseCutoff
+		if !progressExpired {
+			if livenessExpired {
+				result.LivenessExpiredOnly++
+			}
+			continue
+		}
+		t, err := getTicketTx(ctx, tx, c.id)
+		if err != nil {
+			return result, err
+		}
+		if ledgerHasStarted(s.opts.LedgerPath, t.DispatchID) {
 			if _, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, finished_at_ms=?, updated_at_ms=?,
-				last_error=? WHERE ticket_id=?`,
-				StateUnknown, nowMS, nowMS, reason, id); err != nil {
-				return 0, fmt.Errorf("lanequeue: mark unknown: %w", err)
+				claim_token_hash='', lease_heartbeat_at_ms=0, lease_expires_at_ms=0,
+				progress_heartbeat_at_ms=0, progress_expires_at_ms=0,
+				last_error=? WHERE ticket_id=? AND state=?`,
+				StateUnknown, nowMS, nowMS,
+				"unknown: progress heartbeat expired with started ledger row; verify before retry",
+				c.id, StateGranted); err != nil {
+				return result, fmt.Errorf("lanequeue: mark unknown: %w", err)
 			}
 			if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, "unknown", nowMS,
-				"grant lease expired with unfinished ledger started"); err != nil {
-				return 0, err
+				"progress heartbeat expired with unfinished ledger started"); err != nil {
+				return result, err
 			}
-			t.State = StateUnknown
-			t.FinishedAtMS = nowMS
-			t.UpdatedAtMS = nowMS
-			t.LastError = reason
 		} else {
-			const reason = "grant lease expired; requeued"
 			if _, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=0, updated_at_ms=?,
-				last_error=? WHERE ticket_id=?`,
-				StateQueued, nowMS, reason, id); err != nil {
-				return 0, fmt.Errorf("lanequeue: requeue stale: %w", err)
+				claim_token_hash='', lease_heartbeat_at_ms=0, lease_expires_at_ms=0,
+				progress_heartbeat_at_ms=0, progress_expires_at_ms=0,
+				last_error=? WHERE ticket_id=? AND state=?`,
+				StateQueued, nowMS, "progress heartbeat expired; claim released", c.id, StateGranted); err != nil {
+				return result, fmt.Errorf("lanequeue: release stale claim: %w", err)
 			}
 			if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, "requeued", nowMS,
-				"grant lease expired"); err != nil {
-				return 0, err
+				"progress heartbeat expired; claim released"); err != nil {
+				return result, err
 			}
-			t.State = StateQueued
-			t.GrantedAtMS = 0
-			t.UpdatedAtMS = nowMS
-			t.LastError = reason
 		}
-		updated = append(updated, t)
-		n++
+		result.Released++
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("lanequeue: commit recover: %w", err)
+		return result, fmt.Errorf("lanequeue: commit recover: %w", err)
 	}
-	for _, t := range updated {
-		s.mirrorTicket(ctx, t)
-	}
-	return n, nil
+	return result, nil
 }
 
 // RecoverStaleDispatched marks dispatched tickets whose dispatch receipt has
@@ -1563,6 +1747,8 @@ func (s *Store) RecoverStaleDispatched(ctx context.Context, ttl time.Duration) (
 			return nil, err
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, finished_at_ms=?, updated_at_ms=?,
+			claim_token_hash='', lease_heartbeat_at_ms=0, lease_expires_at_ms=0,
+			progress_heartbeat_at_ms=0, progress_expires_at_ms=0,
 			last_error=? WHERE ticket_id=? AND state=?`,
 			StateUnknown, nowMS, nowMS, reason, id, StateDispatched)
 		if err != nil {
@@ -1749,7 +1935,11 @@ func ReadView(path string, limit int) (*View, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read lane queue schema: %w", err)
 	}
-	trows, err := db.Query(`SELECT `+ticketColumns(hasEpoch)+` FROM tickets ORDER BY CASE state
+	hasHeartbeat, err := tableHasColumn(context.Background(), db, "tickets", "lease_heartbeat_at_ms")
+	if err != nil {
+		return nil, fmt.Errorf("read lane queue heartbeat schema: %w", err)
+	}
+	trows, err := db.Query(`SELECT `+ticketColumns(hasEpoch, hasHeartbeat)+` FROM tickets ORDER BY CASE state
 		WHEN 'queued' THEN 0 WHEN 'granted' THEN 1 WHEN 'dispatched' THEN 2
 		WHEN 'unknown' THEN 3 ELSE 4 END, priority DESC, enqueued_at_ms ASC, ticket_id ASC LIMIT ?`, limit)
 	if err != nil {

@@ -51,8 +51,13 @@ func ticketToUnified(t Ticket) bridgedb.LaneTicket {
 		Backend: t.Backend, Attempts: t.Attempts, Epoch: t.Epoch, MaxAttempts: maxAttempts,
 		EnqueuedAt: t.EnqueuedAtMS, UpdatedAt: t.UpdatedAtMS,
 		NotBeforeAt: t.NextAttemptAtMS, ExpiresAt: t.DeadlineMS,
-		GrantedAt: t.GrantedAtMS, DispatchedAt: t.DispatchedAtMS,
-		FinishedAt: t.FinishedAtMS, LastError: t.LastError,
+		GrantedAt:           t.GrantedAtMS,
+		LeaseHeartbeatAt:    bridgedb.LeaseHeartbeat(t.LeaseHeartbeatAtMS),
+		LeaseExpiresAt:      t.LeaseExpiresAtMS,
+		ProgressHeartbeatAt: bridgedb.ProgressHeartbeat(t.ProgressHeartbeatAtMS),
+		ProgressExpiresAt:   t.ProgressExpiresAtMS,
+		DispatchedAt:        t.DispatchedAtMS,
+		FinishedAt:          t.FinishedAtMS, LastError: t.LastError,
 	}
 }
 
@@ -68,7 +73,11 @@ func unifiedToTicket(u bridgedb.LaneTicket) Ticket {
 		Backend: u.Backend, ExternalID: p.ExternalID,
 		Attempts: u.Attempts, Epoch: u.Epoch, EnqueuedAtMS: u.EnqueuedAt,
 		DeadlineMS: u.ExpiresAt, GrantedAtMS: u.GrantedAt,
-		DispatchedAtMS: u.DispatchedAt, FinishedAtMS: u.FinishedAt,
+		LeaseHeartbeatAtMS:    LeaseHeartbeatMS(u.LeaseHeartbeatAt),
+		LeaseExpiresAtMS:      u.LeaseExpiresAt,
+		ProgressHeartbeatAtMS: ProgressHeartbeatMS(u.ProgressHeartbeatAt),
+		ProgressExpiresAtMS:   u.ProgressExpiresAt,
+		DispatchedAtMS:        u.DispatchedAt, FinishedAtMS: u.FinishedAt,
 		NextAttemptAtMS: u.NotBeforeAt, LastError: u.LastError,
 		UpdatedAtMS: u.UpdatedAt,
 	}

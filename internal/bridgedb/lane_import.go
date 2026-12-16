@@ -80,8 +80,8 @@ func (s *Store) UpsertLaneTicket(ctx context.Context, in LaneTicket) (LaneTicket
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO lane_queue(ticket_id,dispatch_id,lane_id,agent_type,working_dir,prompt_ref,payload_json,priority,est_mb,state,backend,owner_instance_id,claim_token_hash,attempts,epoch,max_attempts,enqueued_at,updated_at,not_before_at,expires_at,granted_at,lease_expires_at,dispatched_at,finished_at,last_error)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO lane_queue(ticket_id,dispatch_id,lane_id,agent_type,working_dir,prompt_ref,payload_json,priority,est_mb,state,backend,owner_instance_id,claim_token_hash,attempts,epoch,max_attempts,enqueued_at,updated_at,not_before_at,expires_at,granted_at,lease_heartbeat_at,lease_expires_at,progress_heartbeat_at,progress_expires_at,dispatched_at,finished_at,last_error)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(ticket_id) DO UPDATE SET
 			dispatch_id=excluded.dispatch_id,
 			lane_id=excluded.lane_id,
@@ -105,7 +105,10 @@ func (s *Store) UpsertLaneTicket(ctx context.Context, in LaneTicket) (LaneTicket
 			not_before_at=excluded.not_before_at,
 			expires_at=excluded.expires_at,
 			granted_at=excluded.granted_at,
+			lease_heartbeat_at=excluded.lease_heartbeat_at,
 			lease_expires_at=excluded.lease_expires_at,
+			progress_heartbeat_at=excluded.progress_heartbeat_at,
+			progress_expires_at=excluded.progress_expires_at,
 			dispatched_at=excluded.dispatched_at,
 			finished_at=excluded.finished_at,
 			last_error=excluded.last_error
@@ -114,7 +117,8 @@ func (s *Store) UpsertLaneTicket(ctx context.Context, in LaneTicket) (LaneTicket
 		in.PromptRef, payload, in.Priority, in.EstMB, in.State, in.Backend,
 		in.OwnerInstanceID, claimHash, in.Attempts, in.Epoch, in.MaxAttempts,
 		in.EnqueuedAt, in.UpdatedAt, in.NotBeforeAt, in.ExpiresAt,
-		in.GrantedAt, in.LeaseExpiresAt, in.DispatchedAt, in.FinishedAt,
+		in.GrantedAt, in.LeaseHeartbeatAt, in.LeaseExpiresAt,
+		in.ProgressHeartbeatAt, in.ProgressExpiresAt, in.DispatchedAt, in.FinishedAt,
 		in.LastError)
 	if err != nil {
 		return LaneTicket{}, fmt.Errorf("bridgedb: upsert lane ticket: %w", err)
