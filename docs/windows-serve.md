@@ -192,6 +192,36 @@ Copy-Item .\deploy\windows\uninstall-bridge.ps1 $u
 token（以及可选的二进制/日志/安装目录）。设备本身仍需在 dash UI 删除以
 吊销 token；按验收清单确认删除后执行端**不再重连**。
 
+### 7.1 设备删除后的自卸载（新执行端 + 新 relay）
+
+relay 在“策略/后端被删”或“注册签名不匹配（token 已吊销/轮换）”时，会在
+关闭注册 WS 前回一行机器可读的 `ERR deregistered` / `ERR unauthorized`。
+新 `bridge.exe` 收到后不再进入退避重连，而是：
+
+1. 停止并注销 `bridge-serve` 计划任务（若历史/自建同名 SCM 服务存在，也执行
+   `sc.exe stop/delete`）；
+2. 删除 `bridge.token`、`install.json`、`serve.cmd` 以及 `bridge enroll`
+   产生的 `.env`/enroll 元数据（只删仍属于本进程 token 的文件）；
+3. 启动一个 detached PowerShell 收尾进程，等 `bridge.exe` 退出后删除自身、
+   wrapper 与注册文件；**保留 `serve.log`，不递归删除安装目录**；
+4. 同时登记 `MoveFileEx(MOVEFILE_DELAY_UNTIL_REBOOT)` 兜底，确保最迟重启后
+   二进制消失；
+5. 以退出码 0 结束，不再重连。
+
+网络错误、5xx、relay 暂时读不到策略真相源、网关/代理 HTTP 401/410 仍是
+**瞬时故障**，继续按原指数退避重连，绝不触发卸载。只有 relay 明确回
+`ERR deregistered` / `ERR unauthorized` 才清理。时钟偏差/重放也不会被当成
+token 吊销。
+
+要求 relay 与 `bridge.exe` 都升级到包含本特性的版本：旧 relay 只会直接关闭
+WS，新执行端无法区分“网络抖动”和“设备删除”，会保持原有重连行为。手工
+`bridge.exe serve`（不在 `C:\ProgramData\bridge`、没有 `install.json`）只会
+清理 token/注册元数据，不会去动计划任务或删除任意路径的二进制。
+
+Windows 不允许运行中的 exe 同步删除自己。正常路径由 detached helper 在退出
+后删除；若 Job Object/权限策略阻止 helper，任务与 token 已删除、自启不会
+复活，`bridge.exe` 最迟在重启时由系统删除。
+
 ## 8. 常见故障
 
 | 现象 | 排查 |
@@ -293,8 +323,13 @@ WSL2/Docker。`fix/dash-enroll-windows-command-20261214` 把下面的集成做�
 4. 通过 dash 发起一个会话，执行 `cmd /c echo bridge-windows-ok`，确认
    输出回传、无孤儿进程（任务管理器检查 `pi.exe`/`node.exe`）。
 5. 结束会话后确认子进程树被回收（Job Object）；再启动一次仍正常。
-6. 在 dash UI 删除该设备，观察执行端日志：应在重连退避后停止重连，
-   而不是无限重试；必要时运行卸载脚本并确认 token 已删除。
-7. 运行卸载脚本，确认计划任务消失、`bridge.token` 不存在、端口/进程无残留。
+6. 在 dash UI 删除该设备，观察 `serve.log`：应出现
+   `registration permanently rejected`，随后进程退出、不再重连；等待约 3 秒后
+   `Get-ScheduledTask bridge-serve` 报不存在，`C:\ProgramData\bridge` 下的
+   `bridge.token`/`install.json`/`serve.cmd`/`bridge.exe` 消失，
+   **`serve.log` 仍在**（日志保留作为验收证据）。若 exe 仍被占用，重启一次
+   确认 `MoveFileEx` 兜底已删除。重新生成注册码再次安装应能正常上线。
+7. 手工运行 `deploy/windows/uninstall-bridge.ps1`，确认计划任务消失、
+   `bridge.token` 不存在、端口/进程无残留。
 8. 记录 Windows 版本、PowerShell 版本、Node/pi 版本、代理/防火墙设置，
    回填到发布记录。

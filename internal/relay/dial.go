@@ -36,6 +36,14 @@ type Identity struct {
 // （或命中幂等键去重）。调用方应保留现有隧道，不要为这条 WS 建新的 listener。
 var ErrRegisterNoop = errors.New("register noop: healthy tunnel already registered")
 
+// 永久拒绝错误：控制面已经删除设备/策略，或设备 token 已被吊销/轮换。
+// 执行端收到这两类错误后不应继续按网络故障重连，而应退出并清理本地注册态。
+// 5xx/网络/旧 relay 的无应答关闭仍按瞬时故障处理（错误链里没有这两个 sentinel）。
+var (
+	ErrRegisterDeregistered = errors.New("register deregistered: device removed from control plane")
+	ErrRegisterUnauthorized = errors.New("register unauthorized: device token revoked or rotated")
+)
+
 // DialWithLease 与 Dial 相同，但多带一个租约标识 lease。colab 执行端把它由
 // bootstrap 注入（BRIDGE_LEASE_ID / -lease-id），relay 的 colab 组据此校验
 // 注册是否对应一条活跃租约。lease 为空时行为与 Dial 完全一致（旧执行端兼容）。
@@ -58,6 +66,8 @@ func dial(ctx context.Context, registerURL, name, token, lease string, id Identi
 	ws, resp, err := d.DialContext(ctx, registerURL, nil)
 	if err != nil {
 		if resp != nil {
+			// HTTP 4xx（代理/网关鉴权、错误路径等）不是协议内永久拒绝：
+			// 只有 WS 明确回 ERR deregistered/unauthorized 才允许触发自卸载。
 			return nil, fmt.Errorf("dial %s: %w (http %d)", registerURL, err, resp.StatusCode)
 		}
 		return nil, err
@@ -93,8 +103,20 @@ func dial(ctx context.Context, registerURL, name, token, lease string, id Identi
 	ack := string(data)
 	if mt != websocket.TextMessage || !strings.HasPrefix(ack, "OK") {
 		ws.Close()
+		// 新 relay 在策略被删/设备 token 被吊销时回一行 ERR <code> 再关闭。
+		// 老 relay 仍直接关闭（ack 为空），调用方按瞬时故障重试。
+		var permanent error
+		switch registerErrCode(ack) {
+		case "deregistered":
+			permanent = ErrRegisterDeregistered
+		case "unauthorized":
+			permanent = ErrRegisterUnauthorized
+		}
 		if len(ack) > 200 {
 			ack = ack[:200] + "..."
+		}
+		if permanent != nil {
+			return nil, fmt.Errorf("%w: %s", permanent, ack)
 		}
 		return nil, fmt.Errorf("register rejected: %s", ack)
 	}
@@ -117,4 +139,14 @@ func dial(ctx context.Context, registerURL, name, token, lease string, id Identi
 		return nil, fmt.Errorf("%w: %s", ErrRegisterNoop, ack)
 	}
 	return tunnel.NewWithOptions(ws, true, opt), nil // 执行端侧 Accept 流
+}
+
+// registerErrCode 从 relay 的 ERR 应答里取拒绝码。格式固定为 "ERR <code>"；
+// 旧 relay 不会发这行，解析为空即按瞬时故障处理。
+func registerErrCode(ack string) string {
+	f := strings.Fields(ack)
+	if len(f) < 2 || f[0] != "ERR" {
+		return ""
+	}
+	return f[1]
 }

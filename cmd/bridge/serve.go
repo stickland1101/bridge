@@ -22,6 +22,7 @@ import (
 	"github.com/stickland1101/bridge/internal/credtools"
 	"github.com/stickland1101/bridge/internal/logx"
 	"github.com/stickland1101/bridge/internal/relay"
+	"github.com/stickland1101/bridge/internal/selfuninstall"
 	"github.com/stickland1101/bridge/internal/server"
 	"github.com/stickland1101/bridge/internal/tunnel"
 )
@@ -243,7 +244,19 @@ func cmdServe(args []string) {
 	} else {
 		log.Printf("session capacity: fixed max_sessions=%d（设置 BRIDGE_SESSION_MEM_MB 可改为动态）", cfg.MaxSessions)
 	}
-	code := runReverse(registerURL, *name, token, strings.TrimSpace(*leaseID), handler, *reconnectDelay, *watchdog, sig, srv.LiveSessions, tunnelFlags.options())
+	// 设备被控制面删除/吊销后，relay 会明确回答 ERR deregistered/unauthorized。
+	// 此时清掉本地 token/注册元数据/Windows 计划任务并退出，不再无限重连；
+	// 网络/5xx 仍走 runReverse 原有的退避重连（cleanup 不会被调用）。
+	cleanup := func() error {
+		return selfuninstall.Cleanup(selfuninstall.Options{
+			Name:      *name,
+			Token:     token,
+			TokenFile: *tokenFile,
+			ConfigDir: bridgeConfigDir(),
+			Logf:      log.Printf,
+		})
+	}
+	code := runReverseWithCleanup(registerURL, *name, token, strings.TrimSpace(*leaseID), handler, *reconnectDelay, *watchdog, sig, srv.LiveSessions, cleanup, tunnelFlags.options())
 	if code != 0 {
 		// watchdog 主动退出：先把会话进程组收掉，再让 systemd 重启我们。
 		srv.Close()
@@ -344,6 +357,13 @@ func backoffAfterSession(delay, uptime time.Duration) (time.Duration, bool) {
 // 从未连上过（relay 还没发布、DNS 没起来）只告警不退出：重启既解决不了
 // 配置错，还会把 systemd 打进 start-limit 失败态，反而更难自愈。
 func runReverse(registerURL, name, token, lease string, handler http.Handler, baseDelay, watchdog time.Duration, sig <-chan os.Signal, liveSessions func() int, tunnelOpt ...tunnel.Options) int {
+	return runReverseWithCleanup(registerURL, name, token, lease, handler, baseDelay, watchdog, sig, liveSessions, nil, tunnelOpt...)
+}
+
+// runReverseWithCleanup 与 runReverse 相同，但允许在“控制面永久拒绝注册”
+// （设备删除/策略消失/token 吊销）时调用 cleanup 一次，然后返回 0 停止重连。
+// cleanup 为 nil 供旧单测使用；临时网络/5xx 失败绝不会调用它。
+func runReverseWithCleanup(registerURL, name, token, lease string, handler http.Handler, baseDelay, watchdog time.Duration, sig <-chan os.Signal, liveSessions func() int, cleanup func() error, tunnelOpt ...tunnel.Options) int {
 	if baseDelay < reconnectMinDelay {
 		baseDelay = reconnectMinDelay
 	}
@@ -424,6 +444,15 @@ func runReverse(registerURL, name, token, lease string, handler http.Handler, ba
 			relay.Identity{RunID: runID, IDKey: idKey}, topt)
 		dcancel()
 		if err != nil {
+			if errors.Is(err, relay.ErrRegisterDeregistered) || errors.Is(err, relay.ErrRegisterUnauthorized) {
+				log.Printf("reverse: registration permanently rejected (%v); stop reconnecting and clean local registration", err)
+				if cleanup != nil {
+					if cerr := cleanup(); cerr != nil {
+						log.Printf("reverse: local cleanup incomplete: %v", cerr)
+					}
+				}
+				return 0
+			}
 			log.Printf("reverse: register failed: %v", err)
 			consecFail++
 			// 从未连上过不算失联：地址/token 写错要靠告警显形，不是靠重启。
