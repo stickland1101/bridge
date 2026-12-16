@@ -77,7 +77,11 @@ func LiveSessionsAt(events []Event, now time.Time, alive func(id string) (bool, 
 		}
 		a, ok := byKey[key]
 		if !ok {
-			a = &acc{s: LiveSession{Key: key, State: "running"}}
+			// 事件窗口可能从会话中段截断（START 已滚出 ReadTail 窗口）：
+			// 首个可见事件若是 HEARTBEAT，说明这条连接此前处于活跃态，
+			// 需要按 running 参与后续 StaleAfter + alive 检查；若首事件是
+			// DISCONNECT/RETRY/MIGRATE/END，下面的状态机会立刻改成 stale/ended。
+			a = &acc{s: LiveSession{Key: key, State: "running"}, live: true}
 			byKey[key] = a
 			order = append(order, key)
 		}
@@ -156,6 +160,7 @@ func LiveSessionsAt(events []Event, now time.Time, alive func(id string) (bool, 
 		if a.live {
 			a.s.State = "running"
 		}
+		a.s.ID = a.startID
 		out = append(out, a.s)
 	}
 	return out

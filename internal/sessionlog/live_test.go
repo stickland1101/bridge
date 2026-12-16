@@ -71,3 +71,47 @@ func TestBuildSessionsMarksStaleUntilResume(t *testing.T) {
 		t.Fatalf("CONNECT 后应恢复 running: %+v", s)
 	}
 }
+
+func TestLiveSessionsAtHeartbeatOnlyUsesAliveCheck(t *testing.T) {
+	now := time.Unix(1000, 0)
+	events := []Event{
+		// START/CONNECT 已滚出 ReadTail 窗口，窗口里只剩旧心跳。没有
+		// START 时也必须按最后活跃时间触发 alive 检查，不能默认算 running。
+		{TS: 800, ID: "1000000000000-10", Kind: KindHeartbeat, Backend: "colab-a", SID: "sid-old", Trace: "tr-old"},
+		// 窗口内新会话：心跳仍在 StaleAfter 内，即使 alive 返回 false 也不应因
+		// 时间阈值被淘汰（alive 检查只在超过 StaleAfter 后触发）。
+		{TS: 995, ID: "1000000000000-11", Kind: KindHeartbeat, Backend: "colab-a", SID: "sid-new", Trace: "tr-new"},
+	}
+	var checked []string
+	got := LiveSessionsAt(events, now, func(id string) (bool, bool) {
+		checked = append(checked, id)
+		return false, true
+	})
+	bySID := map[string]LiveSession{}
+	for _, s := range got {
+		bySID[s.SID] = s
+	}
+	if s := bySID["sid-old"]; s.State != "lost" {
+		t.Fatalf("旧心跳无 START 时应按 alive=false 标 lost，实际 %+v", s)
+	}
+	if s := bySID["sid-new"]; s.State != "running" {
+		t.Fatalf("窗口内新心跳应保持 running，实际 %+v", s)
+	}
+	if len(checked) != 1 || checked[0] != "1000000000000-10" {
+		t.Fatalf("alive 检查参数 = %v，只应检查超时的旧会话 START/事件 ID", checked)
+	}
+	if s := bySID["sid-old"]; s.ID != "1000000000000-10" {
+		t.Fatalf("LiveSession.ID 应记录 shim 事件 ID，实际 %q", s.ID)
+	}
+}
+
+func TestLiveSessionsAtHeartbeatOnlyAliveStaysRunning(t *testing.T) {
+	now := time.Unix(1000, 0)
+	events := []Event{
+		{TS: 800, ID: "1000000000000-10", Kind: KindHeartbeat, Backend: "colab-a", SID: "sid-old", Trace: "tr-old"},
+	}
+	got := LiveSessionsAt(events, now, func(id string) (bool, bool) { return true, true })
+	if len(got) != 1 || got[0].State != "running" {
+		t.Fatalf("旧心跳但 shim 仍存活时应保持 running: %+v", got)
+	}
+}
