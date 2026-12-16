@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/envsep"
 	"github.com/stickland1101/bridge/internal/sched"
 )
 
@@ -84,6 +85,9 @@ type Request struct {
 	// Routing 为空时等价于零值 RoutingPolicy（priority、无 Order，
 	// 行为与改动前完全一致）。
 	Routing *sched.RoutingPolicy
+	// EnvTier 是请求的环境分级（空=prod）。执行端只匹配同分级，backtest
+	// 后端因此不会进入普通 lane 的候选集，反之亦然。
+	EnvTier string
 }
 
 type cached struct {
@@ -624,8 +628,16 @@ func (r *Router) CandidatesFor(ctx context.Context, req Request) []client.Backen
 	}
 	rp := routingOf(req)
 	balance := rp.IsBalance()
+	reqTier, err := envsep.ParseTier(req.EnvTier)
+	if err != nil {
+		return nil // 非法分级 fail-closed，不匹配任何后端
+	}
 	var eligible []client.Backend
 	for _, b := range r.ordered() {
+		bTier, err := envsep.ParseTier(b.EnvTier)
+		if err != nil || bTier != reqTier {
+			continue // 环境分级隔离：普通 lane 与回测执行端互不串用
+		}
 		if req.NeedSession && !b.Session {
 			continue
 		}

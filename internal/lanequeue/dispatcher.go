@@ -40,17 +40,24 @@ var (
 
 // Request is what a Dispatcher receives for one granted ticket.
 type Request struct {
-	TicketID   string `json:"ticket_id"`
-	DispatchID string `json:"dispatch_id"`
-	ClaimToken string `json:"claim_token"`
-	AgentType  string `json:"agent_type"`
-	WorkingDir string `json:"working_dir"`
-	PromptRef  string `json:"prompt_ref,omitempty"`
-	Prompt     string `json:"prompt,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Backend    string `json:"backend"`
-	Priority   int    `json:"priority"`
-	EstMB      int64  `json:"est_mb,omitempty"`
+	TicketID    string `json:"ticket_id"`
+	DispatchID  string `json:"dispatch_id"`
+	ClaimToken  string `json:"claim_token"`
+	AgentType   string `json:"agent_type"`
+	EnvTier     string `json:"env_tier,omitempty"`
+	LaneID      string `json:"lane_id,omitempty"`
+	WorkingDir  string `json:"working_dir"`
+	SessionTmp  string `json:"session_tmp,omitempty"`
+	MaxMemMB    int64  `json:"max_mem_mb,omitempty"`
+	MaxCPUPct   int    `json:"max_cpu_pct,omitempty"`
+	MaxDiskMB   int64  `json:"max_disk_mb,omitempty"`
+	MaxRuntimeS int    `json:"max_runtime_s,omitempty"`
+	PromptRef   string `json:"prompt_ref,omitempty"`
+	Prompt      string `json:"prompt,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Backend     string `json:"backend"`
+	Priority    int    `json:"priority"`
+	EstMB       int64  `json:"est_mb,omitempty"`
 }
 
 // Result is returned by a successful Dispatcher call.
@@ -169,17 +176,24 @@ func (d *HTTPDispatcher) Check() error {
 }
 
 type dispatchPayload struct {
-	TicketID   string `json:"ticket_id"`
-	DispatchID string `json:"dispatch_id"`
-	ClaimToken string `json:"claim_token"`
-	AgentType  string `json:"agent_type"`
-	WorkingDir string `json:"working_dir"`
-	PromptRef  string `json:"prompt_ref,omitempty"`
-	Prompt     string `json:"prompt,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Backend    string `json:"backend"`
-	Priority   int    `json:"priority"`
-	EstMB      int64  `json:"est_mb,omitempty"`
+	TicketID    string `json:"ticket_id"`
+	DispatchID  string `json:"dispatch_id"`
+	ClaimToken  string `json:"claim_token"`
+	AgentType   string `json:"agent_type"`
+	EnvTier     string `json:"env_tier,omitempty"`
+	LaneID      string `json:"lane_id,omitempty"`
+	WorkingDir  string `json:"working_dir"`
+	SessionTmp  string `json:"session_tmp,omitempty"`
+	MaxMemMB    int64  `json:"max_mem_mb,omitempty"`
+	MaxCPUPct   int    `json:"max_cpu_pct,omitempty"`
+	MaxDiskMB   int64  `json:"max_disk_mb,omitempty"`
+	MaxRuntimeS int    `json:"max_runtime_s,omitempty"`
+	PromptRef   string `json:"prompt_ref,omitempty"`
+	Prompt      string `json:"prompt,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Backend     string `json:"backend"`
+	Priority    int    `json:"priority"`
+	EstMB       int64  `json:"est_mb,omitempty"`
 }
 
 type dispatchResponse struct {
@@ -197,8 +211,11 @@ func (d *HTTPDispatcher) Dispatch(ctx context.Context, r Request) (Result, error
 	}
 	payload := dispatchPayload{
 		TicketID: r.TicketID, DispatchID: r.DispatchID, ClaimToken: r.ClaimToken,
-		AgentType: r.AgentType, WorkingDir: r.WorkingDir, PromptRef: r.PromptRef,
-		Prompt: r.Prompt, Model: r.Model, Backend: r.Backend,
+		AgentType: r.AgentType, EnvTier: r.EnvTier, LaneID: r.LaneID,
+		WorkingDir: r.WorkingDir, SessionTmp: r.SessionTmp,
+		MaxMemMB: r.MaxMemMB, MaxCPUPct: r.MaxCPUPct,
+		MaxDiskMB: r.MaxDiskMB, MaxRuntimeS: r.MaxRuntimeS,
+		PromptRef: r.PromptRef, Prompt: r.Prompt, Model: r.Model, Backend: r.Backend,
 		Priority: r.Priority, EstMB: r.EstMB,
 	}
 	body, err := json.Marshal(payload)
@@ -335,6 +352,8 @@ type InflightReserver interface {
 // CapacityRequest describes the ticket whose capacity is being queried.
 type CapacityRequest struct {
 	AgentType        string
+	EnvTier          string
+	LaneID           string
 	WorkingDir       string
 	Priority         int
 	EstMB            int64
@@ -404,6 +423,7 @@ func (c *RouterCapacity) FreeSlots(ctx context.Context, req CapacityRequest) ([]
 	}
 	cands := c.Router.CandidatesFor(ctx, router.Request{
 		NeedSession: true, Agent: req.AgentType, EstMB: req.EstMB,
+		EnvTier: req.EnvTier,
 	})
 	out := make([]Slot, 0, len(cands))
 	for _, b := range cands {
@@ -578,12 +598,13 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 	// take the smaller value instead of double-counting it.
 	remaining := map[string]int{}
 	seen := map[string]bool{}
+	blockedTiers := map[string]bool{}
 	cursor := 0
 	for attempted := 0; attempted < e.maxBatch(); attempted++ {
 		if ctx.Err() != nil {
 			break
 		}
-		next, err := e.Store.PeekNext(ctx)
+		next, err := e.Store.PeekNextExcluding(ctx, blockedTiers)
 		if err != nil {
 			return res, err
 		}
@@ -591,8 +612,9 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 			break
 		}
 		slots, err := e.Capacity.FreeSlots(ctx, CapacityRequest{
-			AgentType: next.AgentType, WorkingDir: next.WorkingDir,
-			Priority: next.Priority, EstMB: next.EstMB,
+			AgentType: next.AgentType, EnvTier: next.EnvTier, LaneID: next.LaneID,
+			WorkingDir: next.WorkingDir,
+			Priority:   next.Priority, EstMB: next.EstMB,
 			RequestedBackend: next.RequestedBackend,
 		})
 		if err != nil {
@@ -626,7 +648,11 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 			res.FreeSlots = freeTotal
 		}
 		if len(eligible) == 0 {
-			break
+			// This tier has no capacity in this tick; skip it and let other
+			// tiers (e.g. prod lanes while backtest has no dedicated backend)
+			// continue instead of head-of-line blocking.
+			blockedTiers[next.EnvTier] = true
+			continue
 		}
 		// Claim the exact ticket whose capacity we just checked. ClaimNext
 		// could hand us a different ticket after PeekNext, making the slot
@@ -640,6 +666,7 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 		}
 		res.Attempted++
 		if t.AgentType != next.AgentType || t.WorkingDir != next.WorkingDir ||
+			t.EnvTier != next.EnvTier || t.LaneID != next.LaneID ||
 			t.EstMB != next.EstMB || t.RequestedBackend != next.RequestedBackend {
 			if _, err := e.Store.Requeue(ctx, t.TicketID, "ticket changed after claim; requeued", 0, false); err != nil {
 				return res, err
@@ -680,8 +707,11 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 
 		result, derr := disp.Dispatch(ctx, Request{
 			TicketID: t.TicketID, DispatchID: t.DispatchID, ClaimToken: token,
-			AgentType: t.AgentType, WorkingDir: t.WorkingDir, PromptRef: t.PromptRef,
-			Prompt: t.Prompt, Model: t.Model, Backend: slot.Backend,
+			AgentType: t.AgentType, EnvTier: t.EnvTier, LaneID: t.LaneID,
+			WorkingDir: t.WorkingDir, SessionTmp: t.SessionTmp,
+			MaxMemMB: t.MaxMemMB, MaxCPUPct: t.MaxCPUPct,
+			MaxDiskMB: t.MaxDiskMB, MaxRuntimeS: t.MaxRuntimeS,
+			PromptRef: t.PromptRef, Prompt: t.Prompt, Model: t.Model, Backend: slot.Backend,
 			Priority: t.Priority, EstMB: t.EstMB,
 		})
 		if derr != nil {
