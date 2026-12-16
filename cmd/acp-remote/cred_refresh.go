@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/credgate"
@@ -20,6 +18,8 @@ const (
 	envCredRefresh         = "BRIDGE_CRED_REFRESH"
 	envCredRefreshDisabled = credgate.EnvRefreshDisabled
 	envCredStagedDir       = "BRIDGE_CRED_STAGED_DIR"
+	// Not a credential key: forced spawn gating still requires real lease credentials.
+	envRefreshBrokerHint = "BRIDGE_CRED_REFRESH_BROKER_URL"
 )
 
 // credRefreshConfig controls dispatch-time lease refresh. Default: enabled
@@ -33,8 +33,7 @@ type credRefreshConfig struct {
 	BridgeSHA256    string
 	RequiredVersion string
 	StagedDir       string
-	LeaseEnvFile    string
-	EnvFileDir      string
+	BrokerURL       string
 }
 
 func parseCredRefreshConfig(getenv func(string) string) credRefreshConfig {
@@ -45,8 +44,7 @@ func parseCredRefreshConfig(getenv func(string) string) credRefreshConfig {
 		BridgeSHA256:    strings.TrimSpace(getenv(credgate.EnvBridgeSHA256)),
 		RequiredVersion: strings.TrimSpace(getenv(credgate.EnvRequiredVersion)),
 		StagedDir:       firstNonEmpty(getenv(envCredStagedDir), "/work/gitcred-stage"),
-		LeaseEnvFile:    strings.TrimSpace(getenv(credgate.EnvLaneEnvFile)),
-		EnvFileDir:      firstNonEmpty(getenv("BRIDGE_CRED_ENV_FILE_DIR"), credgate.DefaultEnvFileDir),
+		BrokerURL:       strings.TrimSpace(getenv(envCredBrokerURL)),
 	}
 	if cfg.InstallDir == "" {
 		cfg.InstallDir = filepath.Dir(cfg.BridgePath)
@@ -94,22 +92,25 @@ func firstNonEmpty(vals ...string) string {
 // credRefreshReport is the secret-free JSON contract printed by the remote
 // `bridge cred refresh-lane -json` command (or the shell fail-closed path).
 type credRefreshReport struct {
-	OK              *bool  `json:"ok"`
-	Result          string `json:"result"`
-	ErrorClass      string `json:"error_class"`
-	OldRunning      string `json:"old_running_version"`
-	DiskVersion     string `json:"disk_version"`
-	RequiredVersion string `json:"required_version"`
-	RefreshAction   string `json:"refresh_action"`
-	ShimsInstalled  int    `json:"shims_installed"`
-	ShimsOK         bool   `json:"shims_ok"`
-	StagedScrubbed  int    `json:"staged_scrubbed"`
-	StagedClean     bool   `json:"staged_clean"`
-	GitConfigOK     bool   `json:"gitconfig_ok"`
-	UpdateMode      string `json:"update_mode"`
-	ServeRestart    string `json:"serve_restart"`
-	InFlight        bool   `json:"in_flight_preserved"`
-	RC              int    `json:"rc"`
+	OK                 *bool  `json:"ok"`
+	Result             string `json:"result"`
+	ErrorClass         string `json:"error_class"`
+	OldRunning         string `json:"old_running_version"`
+	DiskVersion        string `json:"disk_version"`
+	RequiredVersion    string `json:"required_version"`
+	RefreshAction      string `json:"refresh_action"`
+	ShimsInstalled     int    `json:"shims_installed"`
+	ShimsOK            bool   `json:"shims_ok"`
+	StagedScrubbed     int    `json:"staged_scrubbed"`
+	StagedClean        bool   `json:"staged_clean"`
+	GitConfigOK        bool   `json:"gitconfig_ok"`
+	GitRemoteRewrite   int    `json:"git_remote_rewrite"`
+	GitRemoteRewriteOK bool   `json:"git_remote_rewrite_ok"`
+	GitRewriteProof    string `json:"git_rewrite_proof"`
+	UpdateMode         string `json:"update_mode"`
+	ServeRestart       string `json:"serve_restart"`
+	InFlight           bool   `json:"in_flight_preserved"`
+	RC                 int    `json:"rc"`
 }
 
 func (r credRefreshReport) ok() bool {
@@ -156,12 +157,10 @@ if [ "$need_update" = 1 ]; then
   cur="$(ver)"
   if [ -n "$req" ] && [ "$cur" != "$req" ]; then fail version_mismatch_after_update; fi
 fi
-if "$bp" cred refresh-lane -json -bridge-path "$bp" -install-dir "$dir" -staged-dir "$staged" -required-version "$req" 2>/dev/null; then
-  exit 0
-fi
-rc=$?
-printf '{"ok":false,"error_class":"refresh_lane_failed","rc":%d}\n' "$rc"
-exit "$rc"`
+broker="${BRIDGE_CRED_REFRESH_BROKER_URL:-}"
+unset BRIDGE_CRED_REFRESH_BROKER_URL
+if [ -n "$broker" ]; then export BRIDGE_CRED_URL="$broker"; fi
+exec "$bp" cred refresh-lane -json -bridge-path "$bp" -install-dir "$dir" -staged-dir "$staged" -required-version "$req" 2>/dev/null`
 
 type credExecFunc func(ctx context.Context, c *client.Client, req client.ExecReq, onEvent func(client.Event)) (int, error)
 
@@ -174,16 +173,27 @@ func defaultCredExec(ctx context.Context, c *client.Client, req client.ExecReq, 
 // kills/restarts a serving bridge and never touches an in-flight pi: it
 // updates the binary atomically and installs shims; the running process
 // finishes naturally while new spawns/helpers use the replaced binary.
-func (r *acpRunner) refreshLaneForDispatch(ctx context.Context, c *client.Client, target preflight.Target) (credRefreshReport, error) {
-	return runLaneRefresh(ctx, c, target, r.credRefresh, defaultCredExec)
+func (r *acpRunner) refreshLaneForDispatch(ctx context.Context, c *client.Client) (credRefreshReport, error) {
+	cfg := r.credRefresh
+	if r.credDispatch != nil {
+		if !cfg.Enabled {
+			return credRefreshReport{ErrorClass: "cred_refresh_disabled"}, fmt.Errorf("credential dispatch requires lane refresh")
+		}
+		cfg.BrokerURL = r.credDispatch.cfg.BrokerURL
+		if cfg.BrokerURL == "" {
+			return credRefreshReport{ErrorClass: "cred_url_missing"}, fmt.Errorf("credential dispatch requires a broker URL for lane refresh")
+		}
+	}
+	return runLaneRefresh(ctx, c, cfg, defaultCredExec)
 }
 
-func runLaneRefresh(ctx context.Context, c *client.Client, target preflight.Target, cfg credRefreshConfig, execFn credExecFunc) (credRefreshReport, error) {
+func runLaneRefresh(ctx context.Context, c *client.Client, cfg credRefreshConfig, execFn credExecFunc) (credRefreshReport, error) {
 	if !cfg.Enabled {
 		return credRefreshReport{}, nil
 	}
-	if cfg.RequiredVersion == "" {
-		cfg.RequiredVersion = strings.TrimSpace(cfg.RequiredVersion)
+	proof := credgate.BrokerRewriteProof(cfg.BrokerURL)
+	if cfg.BrokerURL != "" && proof == "" {
+		return credRefreshReport{ErrorClass: "cred_url_invalid"}, fmt.Errorf("lane refresh failed: cred_url_invalid")
 	}
 	env := map[string]string{
 		credgate.EnvBridgePath:      cfg.BridgePath,
@@ -192,6 +202,7 @@ func runLaneRefresh(ctx context.Context, c *client.Client, target preflight.Targ
 		envCredStagedDir:            cfg.StagedDir,
 		"BRIDGE_CRED_BRIDGE_URL":    cfg.BridgeURL,
 		"BRIDGE_CRED_BRIDGE_SHA256": cfg.BridgeSHA256,
+		envRefreshBrokerHint:        cfg.BrokerURL,
 	}
 	req := client.ExecReq{
 		Argv:     []string{"/bin/sh", "-c", refreshScript},
@@ -221,7 +232,35 @@ func runLaneRefresh(ctx context.Context, c *client.Client, target preflight.Targ
 		}
 		return rep, fmt.Errorf("lane refresh failed: %s", reason)
 	}
+	if proof != "" && (!rep.GitConfigOK || !rep.GitRemoteRewriteOK || rep.GitRemoteRewrite <= 0 || rep.GitRewriteProof != proof) {
+		rep.OK = boolPtr(false)
+		rep.ErrorClass = "gitremote_rewrite_unverified"
+		return rep, fmt.Errorf("lane refresh failed: %s", rep.ErrorClass)
+	}
 	return rep, nil
+}
+
+// refreshBeforeDispatch is shared by initial/deferred dispatch and migration.
+// Neither may contact the issuer unless this attempt verified readiness.
+func (r *acpRunner) refreshBeforeDispatch(ctx context.Context, c *client.Client, target *preflight.Target) (string, error) {
+	if !r.credRefresh.Enabled && r.credDispatch == nil {
+		return "", nil
+	}
+	running := target.Health.BridgeVersion
+	rep, err := r.refreshLaneForDispatch(ctx, c)
+	if err != nil {
+		r.logCredRefresh(*target, rep, running, err)
+		return "cred_refresh_failed", err
+	}
+	if !applyRefreshedLaneHealth(target, rep, r.credRefresh.RequiredVersion) {
+		rep.ErrorClass = "lane_readiness_unverified"
+		err = fmt.Errorf("credential refresh did not verify lane readiness (disk_version=%q required=%q shims_ok=%t staged_clean=%t)",
+			rep.DiskVersion, r.credRefresh.RequiredVersion, rep.ShimsOK, rep.StagedClean)
+		r.logCredRefresh(*target, rep, running, err)
+		return "cred_refresh_unverified", err
+	}
+	r.logCredRefresh(*target, rep, running, nil)
+	return "", nil
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -276,11 +315,8 @@ func (r *acpRunner) logCredRefresh(target preflight.Target, rep credRefreshRepor
 			r.cfg.trace, target.Backend.Name, target.Lease.ID, runningVersion, rep.RequiredVersion, rep.ErrorClass, err)
 		return
 	}
-	r.logf("CRED-DISPATCH-REFRESH trace=%s backend=%s lease=%s running_lane_version=%q disk_version=%q required=%q action=%s shims_ok=%t staged_clean=%t gitconfig_ok=%t update_mode=%s serve_restart=%s in_flight_preserved=%t",
+	r.logf("CRED-DISPATCH-REFRESH trace=%s backend=%s lease=%s running_lane_version=%q disk_version=%q required=%q action=%s shims_ok=%t staged_clean=%t gitconfig_ok=%t git_remote_rewrite_ok=%t git_remote_rewrite=%d update_mode=%s serve_restart=%s in_flight_preserved=%t",
 		r.cfg.trace, target.Backend.Name, target.Lease.ID, runningVersion, rep.DiskVersion,
 		rep.RequiredVersion, rep.RefreshAction, rep.ShimsOK, rep.StagedClean, rep.GitConfigOK,
-		rep.UpdateMode, rep.ServeRestart, rep.InFlight)
+		rep.GitRemoteRewriteOK, rep.GitRemoteRewrite, rep.UpdateMode, rep.ServeRestart, rep.InFlight)
 }
-
-var _ = os.Getenv
-var _ = time.Second

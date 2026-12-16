@@ -2914,28 +2914,12 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 		// Real dispatch-path refresh: verify/repair the lease credential
 		// plane before building/uploading the per-lane env file. Failure is
 		// fail-closed (never falls back to a staged PAT).
-		if r.credRefresh.Enabled {
-			runningVer := target.Health.BridgeVersion
-			rep, rerr := r.refreshLaneForDispatch(ctx, c, target)
-			r.logCredRefresh(target, rep, runningVer, rerr)
-			if rerr != nil {
-				r.revokeDispatchCred("cred-refresh-failed", false)
-				// 不再裸 return 1：单租约凭据面坏先换租约（旧二进制/无 updater
-				// 是租约局部的），全部用完才显式终局（任务记录 + 回给 codeg
-				// 的可诊断错误）；延迟绑定模式回排队等预算耗尽显式收场。
-				if s := r.handleStepError(b.Name, rerr, "cred_refresh_failed", i, len(targets), credRefreshStep); s.action != stepNext {
-					return s.code, s.fatal
-				}
-				continue
+		if errCode, err := r.refreshBeforeDispatch(ctx, c, &target); err != nil {
+			r.revokeDispatchCred("cred-refresh-failed", false)
+			if s := r.handleStepError(b.Name, err, errCode, i, len(targets), credRefreshStep); s.action != stepNext {
+				return s.code, s.fatal
 			}
-			if !applyRefreshedLaneHealth(&target, rep, r.credRefresh.RequiredVersion) {
-				r.revokeDispatchCred("cred-refresh-unverified", false)
-				uerr := fmt.Errorf("credential refresh did not verify lane readiness (disk_version=%q required=%q shims_ok=%t staged_clean=%t)", rep.DiskVersion, r.credRefresh.RequiredVersion, rep.ShimsOK, rep.StagedClean)
-				if s := r.handleStepError(b.Name, uerr, "cred_refresh_unverified", i, len(targets), credRefreshStep); s.action != stepNext {
-					return s.code, s.fatal
-				}
-				continue
-			}
+			continue
 		}
 		envPairs := r.envPairsForSessionTmp(ctx, c, target.Health)
 		// Stage4: issue right before the env file is uploaded. The token only

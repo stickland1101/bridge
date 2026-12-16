@@ -2,14 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/credgate"
 	"github.com/stickland1101/bridge/internal/preflight"
 	"github.com/stickland1101/bridge/internal/sched"
 )
+
+const testRefreshBrokerURL = "https://broker.example.invalid/v1/cred"
 
 func TestParseCredRefreshConfig(t *testing.T) {
 	empty := func(string) string { return "" }
@@ -43,7 +50,7 @@ func TestRunLaneRefreshSuccessAndFailClosed(t *testing.T) {
 		Lease:   sched.ColabLease{ID: "lease-b"},
 		Health:  client.Health{BridgeVersion: "old-serve"},
 	}
-	cfg := credRefreshConfig{Enabled: true, BridgePath: "/usr/local/bin/bridge", InstallDir: "/usr/local/bin", RequiredVersion: "newver", StagedDir: "/work/gitcred-stage"}
+	cfg := credRefreshConfig{Enabled: true, BridgePath: "/usr/local/bin/bridge", InstallDir: "/usr/local/bin", RequiredVersion: "newver", StagedDir: "/work/gitcred-stage", BrokerURL: testRefreshBrokerURL}
 	called := 0
 	execOK := func(ctx context.Context, c *client.Client, req client.ExecReq, on func(client.Event)) (int, error) {
 		called++
@@ -55,11 +62,13 @@ func TestRunLaneRefreshSuccessAndFailClosed(t *testing.T) {
 				t.Fatalf("credential-like value leaked into refresh env")
 			}
 		}
-		out := `{"event":"cred_spawn_audit","result":"ok","disk_version":"newver","required_version":"newver","refresh_action":"updated","shims_installed":2,"shims_ok":true,"staged_scrubbed":1,"staged_clean":true,"gitconfig_ok":true,"update_mode":"atomic_replace_no_restart","serve_restart":"skipped","in_flight_preserved":true}` + "\n"
-		on(client.Event{T: "out", D: b64(out)})
+		if req.Env[envRefreshBrokerHint] != cfg.BrokerURL || req.Env[envCredBrokerURL] != "" || strings.Contains(strings.Join(req.Argv, " "), cfg.BrokerURL) {
+			t.Fatal("expected broker URL only in the non-credential refresh hint")
+		}
+		on(client.Event{T: "out", D: b64(refreshAuditJSON(cfg.BrokerURL))})
 		return 0, nil
 	}
-	rep, err := runLaneRefresh(context.Background(), nil, target, cfg, execOK)
+	rep, err := runLaneRefresh(context.Background(), nil, cfg, execOK)
 	if err != nil || called != 1 || !rep.ok() || rep.DiskVersion != "newver" || rep.ServeRestart != "skipped" {
 		t.Fatalf("success refresh wrong: rep=%+v err=%v", rep, err)
 	}
@@ -77,7 +86,7 @@ func TestRunLaneRefreshSuccessAndFailClosed(t *testing.T) {
 	}
 	badTarget := target
 	badTarget.Health = client.Health{BridgeVersion: "old-serve"}
-	rep2, err2 := runLaneRefresh(context.Background(), nil, badTarget, cfg, execFail)
+	rep2, err2 := runLaneRefresh(context.Background(), nil, cfg, execFail)
 	if err2 == nil || rep2.ErrorClass != "version_stale_no_updater" || !strings.Contains(err2.Error(), "version_stale_no_updater") {
 		t.Fatalf("expected fail-closed error: rep=%+v err=%v", rep2, err2)
 	}
@@ -89,7 +98,7 @@ func TestRunLaneRefreshSuccessAndFailClosed(t *testing.T) {
 	execErr := func(ctx context.Context, c *client.Client, req client.ExecReq, on func(client.Event)) (int, error) {
 		return 0, errors.New("dial refused")
 	}
-	if _, err := runLaneRefresh(context.Background(), nil, target, cfg, execErr); err == nil {
+	if _, err := runLaneRefresh(context.Background(), nil, cfg, execErr); err == nil {
 		t.Fatal("exec transport error must reject")
 	}
 
@@ -97,8 +106,81 @@ func TestRunLaneRefreshSuccessAndFailClosed(t *testing.T) {
 	execEmpty := func(ctx context.Context, c *client.Client, req client.ExecReq, on func(client.Event)) (int, error) {
 		return 0, nil
 	}
-	if _, err := runLaneRefresh(context.Background(), nil, target, cfg, execEmpty); err == nil {
+	if _, err := runLaneRefresh(context.Background(), nil, cfg, execEmpty); err == nil {
 		t.Fatal("empty report must reject")
+	}
+}
+
+func refreshAuditJSON(broker string) string {
+	data, _ := json.Marshal(credRefreshReport{
+		Result: "ok", DiskVersion: "newver", ShimsOK: true, StagedClean: true, ServeRestart: "skipped",
+		GitConfigOK: true, GitRemoteRewriteOK: true, GitRemoteRewrite: 1, GitRewriteProof: credgate.BrokerRewriteProof(broker),
+	})
+	return string(data) + "\n"
+}
+
+func TestRunLaneRefreshRejectsUnverifiedRewrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, json string
+	}{
+		{"legacy", `{"result":"ok","gitconfig_ok":true,"git_remote_rewrite_ok":true,"git_remote_rewrite":1}`},
+		{"zero-count", strings.Replace(refreshAuditJSON(testRefreshBrokerURL), `"git_remote_rewrite":1`, `"git_remote_rewrite":0`, 1)},
+		{"unverified", strings.Replace(refreshAuditJSON(testRefreshBrokerURL), `"git_remote_rewrite_ok":true`, `"git_remote_rewrite_ok":false`, 1)},
+		{"wrong-broker", refreshAuditJSON("https://other.example.invalid/v1/cred")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep, err := runLaneRefresh(context.Background(), nil, credRefreshConfig{Enabled: true, BrokerURL: testRefreshBrokerURL},
+				func(_ context.Context, _ *client.Client, _ client.ExecReq, on func(client.Event)) (int, error) {
+					on(client.Event{T: "out", D: b64(tc.json)})
+					return 0, nil
+				})
+			if err == nil || rep.ok() || rep.ErrorClass != "gitremote_rewrite_unverified" {
+				t.Fatalf("unverified audit accepted: rep=%+v err=%v", rep, err)
+			}
+		})
+	}
+}
+
+func TestDispatchCannotSkipLaneRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		enabled       bool
+		broker, class string
+	}{
+		{false, testRefreshBrokerURL, "cred_refresh_disabled"},
+		{true, "", "cred_url_missing"},
+		{true, testRefreshBrokerURL + "?", "cred_url_invalid"},
+	} {
+		t.Run(tc.class, func(t *testing.T) {
+			r := acpRunner{credDispatch: &credDispatchIssuer{cfg: credDispatchConfig{BrokerURL: tc.broker}}, credRefresh: credRefreshConfig{Enabled: tc.enabled, BrokerURL: testRefreshBrokerURL}}
+			// A nil client also ensures no remote call happens for invalid input.
+			rep, err := r.refreshLaneForDispatch(context.Background(), nil)
+			if err == nil || rep.ErrorClass != tc.class {
+				t.Fatalf("invalid refresh accepted: rep=%+v err=%v", rep, err)
+			}
+		})
+	}
+}
+
+func TestRefreshScriptPassesBrokerHintAndPreservesExit(t *testing.T) {
+	t.Setenv(envCredBrokerURL, "https://stale.example.invalid")
+	t.Setenv(envRefreshBrokerHint, testRefreshBrokerURL)
+	path := filepath.Join(t.TempDir(), "bridge")
+	t.Setenv(credgate.EnvBridgePath, path)
+	t.Setenv(credgate.EnvRequiredVersion, "newver")
+	if err := os.WriteFile(path, []byte(`#!/bin/sh
+if [ "$1" = --version ]; then echo 'bridge newver'; exit 0; fi
+if [ "$3" = -h ]; then exit 0; fi
+[ -z "${BRIDGE_CRED_REFRESH_BROKER_URL+x}" ] || exit 21
+[ "$BRIDGE_CRED_URL" = 'https://broker.example.invalid/v1/cred' ] || exit 22
+printf '{"result":"reject","error_class":"gitremote_rewrite_failed"}\n'
+exit 7
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("/bin/sh", "-c", refreshScript).Output()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 7 || !strings.Contains(string(out), "gitremote_rewrite_failed") {
+		t.Fatalf("shell did not preserve child exit/audit: %v %q", err, out)
 	}
 }
 

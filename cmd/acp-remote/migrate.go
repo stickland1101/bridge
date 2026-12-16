@@ -855,16 +855,8 @@ func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.
 	if r.cfg.rt != nil && r.cfg.rt.Config().SyncPiAuth && sched.Class(r.cfg.agent) == "pi" {
 		piauth.SyncAll(ctx, c, piauth.RemoteAgentDir(target.Health), "", r.logf)
 	}
-	if r.credRefresh.Enabled {
-		runningVer := target.Health.BridgeVersion
-		rep, rerr := r.refreshLaneForDispatch(ctx, c, target)
-		r.logCredRefresh(target, rep, runningVer, rerr)
-		if rerr != nil {
-			return c, nil, "", fmt.Errorf("cred refresh: %w", rerr)
-		}
-		if !applyRefreshedLaneHealth(&target, rep, r.credRefresh.RequiredVersion) {
-			return c, nil, "", fmt.Errorf("cred refresh did not verify lane readiness")
-		}
+	if errCode, err := r.refreshBeforeDispatch(ctx, c, &target); err != nil {
+		return c, nil, "", fmt.Errorf("%s: %w", errCode, err)
 	}
 	envPairs := r.envPairsForSessionTmp(ctx, c, target.Health)
 	// Stage4: a migration is a new lease, so it needs its own capability

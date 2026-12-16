@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -151,9 +150,8 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 	if brokerURL == "" {
 		return credDispatchConfig{}, fmt.Errorf("%s=on but %s is empty", envCredDispatch, envCredBrokerURL)
 	}
-	u, err := url.Parse(brokerURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return credDispatchConfig{}, fmt.Errorf("%s must be an http(s) URL", envCredBrokerURL)
+	if _, ok := credtools.BrokerRemotePrefix(brokerURL); !ok {
+		return credDispatchConfig{}, fmt.Errorf("%s must be an http(s) broker base URL without userinfo, query or fragment", envCredBrokerURL)
 	}
 
 	var decl dispatchDeclaration

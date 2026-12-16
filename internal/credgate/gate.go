@@ -146,6 +146,7 @@ type Audit struct {
 	GitConfigOK        bool     `json:"gitconfig_ok,omitempty"`
 	GitRemoteRewrite   int      `json:"git_remote_rewrite,omitempty"`
 	GitRemoteRewriteOK bool     `json:"git_remote_rewrite_ok,omitempty"`
+	GitRewriteProof    string   `json:"git_rewrite_proof,omitempty"` // digest of the verified broker replacement prefix
 	UpdateMode         string   `json:"update_mode,omitempty"`
 	ServeRestart       string   `json:"serve_restart,omitempty"`
 	InFlightPreserved  bool     `json:"in_flight_preserved,omitempty"`
@@ -548,6 +549,16 @@ func minInt(a, b int) int {
 	return b
 }
 
+// BrokerRewriteProof identifies the verified replacement prefix without
+// logging the URL. Older refresh-lane builds counted unverified writes.
+func BrokerRewriteProof(brokerURL string) string {
+	prefix, ok := credtools.BrokerRemotePrefix(brokerURL)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(prefix)))
+}
+
 // refreshLeaseLocked performs the actual lease-side repair. It is idempotent:
 // when tools/config/version are already current it records no changes.
 func (g *Gate) refreshLeaseLocked(ctx context.Context, audit *Audit, brokerURL string) (string, error) {
@@ -630,6 +641,9 @@ func (g *Gate) refreshLeaseLocked(ctx context.Context, audit *Audit, brokerURL s
 		audit.GitConfigScrubbed++
 	}
 	audit.GitConfigOK = audit.GitConfigScrubbed > 0
+	if audit.GitConfigOK && audit.GitRemoteRewriteOK {
+		audit.GitRewriteProof = BrokerRewriteProof(brokerURL)
+	}
 	changed = changed || audit.GitConfigOK || audit.GitRemoteRewriteOK
 
 	// 4) Version contract: probe the binary on disk. Never restart or signal
