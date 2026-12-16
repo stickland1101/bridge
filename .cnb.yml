@@ -14,6 +14,44 @@
 #   - lock 精确语义：用 CNB pipeline lock + cancel-in-progress 近似 GitHub concurrency，未核实等价。
 #   - 从 CNB Runner 向 ghcr.io/stickland1101/* 推镜像是否可行：依赖 GHCR_PAT 与网络策略，未核实。
 
+# 第二部署候选：只同步 GitHub 上同名分支的已评审 SHA 到 CNB；不推 main/v*，
+# 不覆盖 latest/sha-*。以本次 CNB 成功回执中的 digest 为准，不能只看 tag。
+"feat/second-deploy-gpt62sol-20261216":
+  push:
+    - name: second-deploy-candidate-images
+      imports:
+        - https://cnb.cool/stickland.top/cnb-keys/-/blob/main/envs.yaml
+      runner:
+        cpus: 2
+      services:
+        - docker
+      docker:
+        image: docker:27-cli
+      stages:
+        - name: publish digest-pinned candidates to GHCR
+          timeout: 90m
+          script: |
+            set -eu
+            apk add --no-cache git jq
+            REV=$(git rev-parse HEAD)
+            SHORT7=$(printf '%s' "$REV" | cut -c1-7)
+            test "$SHORT7" = "$(printf '%s' "$CNB_COMMIT_SHORT" | cut -c1-7)"
+            printf '%s' "$GHCR_PAT" | docker login ghcr.io -u stickland1101 --password-stdin
+            META=$(mktemp)
+            trap 'rm -f "$META"' EXIT
+            for target in control relay executor; do
+              IMAGE="ghcr.io/stickland1101/bridge-${target}"
+              docker buildx build --file deploy/docker/Dockerfile --target "$target" \
+                --build-arg "VERSION=$SHORT7" \
+                --label "org.opencontainers.image.revision=$REV" \
+                --label 'org.opencontainers.image.source=https://github.com/stickland1101/bridge' \
+                --tag "$IMAGE:candidate-$REV" \
+                --cache-from 'type=registry,ref=ghcr.io/stickland1101/bridge-control:buildcache' \
+                --metadata-file "$META" --push .
+              DIGEST=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$META")
+              printf 'CANDIDATE revision=%s image=%s@%s\n' "$REV" "$IMAGE" "$DIGEST"
+            done
+
 # ---------------------------------------------------------------------------
 # docker.yml：main push / v* tag_push 构建并推 GHCR；PR 只构建不推。
 # 3 个目标 control/relay/executor（CNB 无 matrix，control 优先发布，再循环构建其余 --target）。

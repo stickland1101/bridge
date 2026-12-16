@@ -42,10 +42,10 @@ fail() {
 }
 
 echo "== create network =="
-docker network create "$NET" >/dev/null
+docker network create --internal "$NET" >/dev/null
 
 echo "== start relay ($RELAY_IMAGE) =="
-docker run -d --init --name "$RELAY" --network "$NET" \
+docker run -d --pull=never --memory=128m --init --name "$RELAY" --network "$NET" \
   -e RELAY_TOKEN="$TOKEN" \
   -e RELAY_LISTEN=:8780 \
   -e RELAY_BACKENDS=agent=:19001 \
@@ -61,7 +61,7 @@ docker exec "$RELAY" wget -q -T 2 -O /dev/null http://127.0.0.1:8780/v1/health \
   || fail "relay /v1/health not reachable"
 
 echo "== start executor ($EXECUTOR_IMAGE) =="
-docker run -d --init --name "$EXEC" --network "$NET" \
+docker run -d --pull=never --memory=256m --init --name "$EXEC" --network "$NET" \
   -e BRIDGE_TOKEN="$TOKEN" \
   -e BRIDGE_CONNECT="ws://$RELAY:8780/v1/tunnel/register" \
   -e BRIDGE_NAME=agent \

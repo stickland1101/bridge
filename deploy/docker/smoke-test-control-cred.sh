@@ -6,7 +6,7 @@
 # 用法：
 #   CONTROL_IMAGE=bridge-control:local bash deploy/docker/smoke-test-control-cred.sh
 #
-# 前置：可访问 Docker daemon 的宿主机；镜像已构建（make docker-control）。
+# 前置：可访问 Docker daemon 的宿主机；候选镜像已按 digest 拉取。
 # 只创建临时容器，退出时清理；只生成一次性 32 字节 master key 到容器 tmpfs，
 # 不读、不打印任何真实凭据或宿主上的 key。
 set -euo pipefail
@@ -14,6 +14,10 @@ set -euo pipefail
 CONTROL_IMAGE="${CONTROL_IMAGE:-bridge-control:local}"
 SUFFIX="$$"
 CTR="bridge-control-cred-smoke-$SUFFIX"
+
+run_candidate() {
+  docker run --rm --pull=never --network none --memory=256m --name "$CTR" "$@"
+}
 
 cleanup() { docker rm -f "$CTR" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -26,13 +30,13 @@ fail() {
 
 echo "== image =="
 docker image inspect "$CONTROL_IMAGE" >/dev/null 2>&1 \
-  || fail "image $CONTROL_IMAGE not found (build it with: make docker-control)"
+  || fail "image $CONTROL_IMAGE not found in local cache"
 
 IMG_SIZE="$(docker image inspect -f '{{.Size}}' "$CONTROL_IMAGE")"
 echo "image=$CONTROL_IMAGE size=$((IMG_SIZE / 1024 / 1024))MiB (${IMG_SIZE}B)"
 
 echo "== 1. control binaries present + executable, lane helper absent =="
-docker run --rm --name "$CTR" --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
+run_candidate --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
   set -e
   for b in cred-key cred-broker cred-lease acp-remote; do
     p="/usr/local/bin/$b"
@@ -46,23 +50,23 @@ docker run --rm --name "$CTR" --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
 ' || fail "control binaries are missing or lane-only binaries leaked into control"
 
 echo "== 2. cred-key --help =="
-docker run --rm --name "$CTR" --entrypoint /usr/local/bin/cred-key \
+run_candidate --entrypoint /usr/local/bin/cred-key \
   "$CONTROL_IMAGE" --help >/dev/null 2>&1 \
   || fail "cred-key --help exited non-zero"
 
 echo "== 3. cred-broker --help =="
-docker run --rm --name "$CTR" --entrypoint /usr/local/bin/cred-broker \
+run_candidate --entrypoint /usr/local/bin/cred-broker \
   "$CONTROL_IMAGE" --help >/dev/null 2>&1 \
   || fail "cred-broker --help exited non-zero"
 
 echo "== 4. cred-lease --help =="
-docker run --rm --name "$CTR" --entrypoint /usr/local/bin/cred-lease \
+run_candidate --entrypoint /usr/local/bin/cred-lease \
   "$CONTROL_IMAGE" --help >/dev/null 2>&1 \
   || fail "cred-lease --help exited non-zero"
 
 echo "== 5. cred-broker refuses to start without -config =="
 set +e
-OUT="$(docker run --rm --name "$CTR" --entrypoint /usr/local/bin/cred-broker \
+OUT="$(run_candidate --entrypoint /usr/local/bin/cred-broker \
         "$CONTROL_IMAGE" 2>&1)"
 RC=$?
 set -e
@@ -71,7 +75,7 @@ echo "$OUT" | grep -q -- "-config is required" \
   || fail "cred-broker did not name the missing -config flag: $OUT"
 
 echo "== 6. cred-key init-key writes a 32-byte 0600 key =="
-docker run --rm --name "$CTR" --user 1000:1000 --tmpfs /tmp \
+run_candidate --user 1000:1000 --tmpfs /tmp \
   --entrypoint sh "$CONTROL_IMAGE" -c '
   set -e
   umask 077
@@ -85,7 +89,7 @@ ENV_JSON="$(docker image inspect -f '{{json .Config.Env}}' "$CONTROL_IMAGE")"
 if printf '%s' "$ENV_JSON" | grep -q 'BRIDGE_CRED_'; then
   fail "image bakes a BRIDGE_CRED_* env: $ENV_JSON"
 fi
-docker run --rm --name "$CTR" --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
+run_candidate --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
   set -e
   if find / -xdev \( -name ".git-credentials" -o -name "git-credentials" \
        -o -name "master.key" -o -name "cred-broker.json" \) 2>/dev/null | grep -q .; then
@@ -99,7 +103,7 @@ docker run --rm --name "$CTR" --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c '
 ' || fail "image bakes a credential file, key, broker config or helper"
 
 echo "== 8. sizes =="
-docker run --rm --name "$CTR" --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c \
+run_candidate --user 0:0 --entrypoint sh "$CONTROL_IMAGE" -c \
   'du -h /usr/local/bin/cred-key /usr/local/bin/cred-broker /usr/local/bin/cred-lease /usr/local/bin/acp-remote' \
   || fail "could not record binary sizes"
 

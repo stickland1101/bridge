@@ -1,6 +1,7 @@
 {
   "schema": "bridge-relay-rebuild-spec/v1",
   "container": "bridge-relay",
+  "env_file": "/home/collin/.config/bridge/relay.env",
   "image": {
     "source": "ghcr",
     "reference": "ghcr.io/stickland1101/bridge-relay:latest",
@@ -20,6 +21,7 @@
     "cap_drop": ["ALL"],
     "security_opt": ["no-new-privileges:true"],
     "pids_limit": 256,
+    "memory_bytes": 536870912,
     "stop_timeout": 15,
     "healthcheck": {
       "cmd": "/usr/local/bin/healthcheck",
@@ -31,6 +33,10 @@
   },
   "env": {
     "HOME": "/home/bridge",
+    "BRIDGE_BIN": "/usr/local/bin/bridge",
+    "RELAY_POLICY_DIR": "/home/bridge/.config/bridge/executors",
+    "RELAY_CONTROL": "/home/bridge/.local/state/bridge/relay-control.json",
+    "RELAY_STATUS": "/home/bridge/.local/state/bridge/relay-status.json",
     "RELAY_HEALTH_PORTS": "18880,18881,18882"
   },
   "notes": [

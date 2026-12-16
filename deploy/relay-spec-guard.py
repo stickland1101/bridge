@@ -4,7 +4,8 @@
 Single canonical rebuild entry.  Every rebuild decision is derived from the
 golden JSON spec in deploy/watchdog/canonical/relay-rebuild-spec.json.
 
-No timed waits, no repeated attempts, no omitted assertions, no relaxed comparisons.
+The live probe samples each declared port once. Rebuilds first boot the
+locally pulled digest in a private network with no writable production mounts.
 """
 
 from __future__ import annotations
@@ -13,9 +14,12 @@ import argparse
 import datetime as _dt
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +29,17 @@ DEFAULT_EVIDENCE = REPO_ROOT / "reports" / "relay-spec-guard-20261211-evidence"
 
 DOCKER = os.environ.get("RELAY_SPEC_GUARD_DOCKER", "docker")
 CURL = os.environ.get("RELAY_SPEC_GUARD_CURL", "curl")
+ENV_FILE = "/home/collin/.config/bridge/relay.env"
+RELAY_REPO = "ghcr.io/stickland1101/bridge-relay"
+CONFIG = "/home/bridge/.config/bridge"
+STATE = "/home/bridge/.local/state/bridge"
+PINNED_ENV = {
+    "HOME": "/home/bridge",
+    "BRIDGE_BIN": "/usr/local/bin/bridge",
+    "RELAY_POLICY_DIR": f"{CONFIG}/executors",
+    "RELAY_CONTROL": f"{STATE}/relay-control.json",
+    "RELAY_STATUS": f"{STATE}/relay-status.json",
+}
 
 # 控制面 bridge-relay 单进程托管的 relay 组端口 → 组名。18880(agent) 与
 # 18881(colab) 是常驻组；18882 是 leased 运行时组 B（kaggle/modelscope/
@@ -79,8 +94,11 @@ def err(msg: str = "") -> None:
 
 
 def run(cmd: list[str]) -> tuple[int, str, str]:
-    proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
-    return proc.returncode, proc.stdout, proc.stderr
+    try:
+        proc = subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=60)
+        return proc.returncode, proc.stdout, proc.stderr
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, "", f"{cmd[0]} unavailable or timed out: {type(exc).__name__}"
 
 
 def load_spec(path: Path) -> dict[str, Any]:
@@ -105,14 +123,19 @@ def expected_field_diffs(spec: dict[str, Any]) -> list[str]:
           "schema", "bridge-relay-rebuild-spec/v1", spec.get("schema"))
     check(spec.get("container") == "bridge-relay",
           "container", "bridge-relay", spec.get("container"))
+    check(spec.get("env_file") == ENV_FILE, "env_file", ENV_FILE, spec.get("env_file"))
 
     image = spec.get("image") if isinstance(spec.get("image"), dict) else {}
     check(image.get("source") == "ghcr", "image.source", "ghcr", image.get("source"))
-    check(bool(image.get("forbid_local_build")), "image.forbid_local_build", True,
+    check(image.get("forbid_local_build") is True, "image.forbid_local_build", True,
           image.get("forbid_local_build"))
+    check(image.get("env_override") == "BRIDGE_RELAY_IMAGE",
+          "image.env_override", "BRIDGE_RELAY_IMAGE", image.get("env_override"))
+    check(image.get("required_prefix") == "ghcr.io/stickland1101/",
+          "image.required_prefix", "ghcr.io/stickland1101/", image.get("required_prefix"))
     check(isinstance(image.get("reference"), str)
-          and image["reference"].startswith(str(image.get("required_prefix", ""))),
-          "image.reference", "ghcr.io/stickland1101/...", image.get("reference"))
+          and image["reference"].startswith((RELAY_REPO + ":", RELAY_REPO + "@")),
+          "image.reference", RELAY_REPO + ":<tag> or @<digest>", image.get("reference"))
 
     runtime = spec.get("runtime") if isinstance(spec.get("runtime"), dict) else {}
     check(runtime.get("network") == "host", "runtime.network", "host", runtime.get("network"))
@@ -126,6 +149,8 @@ def expected_field_diffs(spec: dict[str, Any]) -> list[str]:
     check(runtime.get("security_opt") == ["no-new-privileges:true"],
           "runtime.security_opt", ["no-new-privileges:true"], runtime.get("security_opt"))
     check(runtime.get("pids_limit") == 256, "runtime.pids_limit", 256, runtime.get("pids_limit"))
+    check(runtime.get("memory_bytes") == 536870912, "runtime.memory_bytes", 536870912,
+          runtime.get("memory_bytes"))
     check(runtime.get("stop_timeout") == 15, "runtime.stop_timeout", 15, runtime.get("stop_timeout"))
     health = runtime.get("healthcheck") if isinstance(runtime.get("healthcheck"), dict) else {}
     check(health.get("cmd") == "/usr/local/bin/healthcheck",
@@ -137,7 +162,10 @@ def expected_field_diffs(spec: dict[str, Any]) -> list[str]:
           health.get("start_period"))
 
     env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
-    check(env.get("HOME") == "/home/bridge", "env.HOME", "/home/bridge", env.get("HOME"))
+    for key, want in PINNED_ENV.items():
+        check(env.get(key) == want, f"env.{key}", want, env.get(key))
+    check(set(env) == set(PINNED_ENV) | {"RELAY_HEALTH_PORTS"},
+          "env.keys", sorted(set(PINNED_ENV) | {"RELAY_HEALTH_PORTS"}), sorted(env))
     check(env.get("HOME") == runtime.get("home"),
           "env.HOME vs runtime.home", runtime.get("home"), env.get("HOME"))
     raw_ports = env.get("RELAY_HEALTH_PORTS")
@@ -203,24 +231,25 @@ def resolved_image(spec: dict[str, Any]) -> str:
     env_name = image.get("env_override")
     value = os.environ.get(env_name) if env_name else None
     image_ref = value or image["reference"]
-    prefix = str(image.get("required_prefix", ""))
-    if not image_ref.startswith(prefix):
-        raise GuardError(f"IMAGE-REJECT {image_ref!r} does not start with {prefix!r}")
+    if not image_ref.startswith((RELAY_REPO + ":", RELAY_REPO + "@")):
+        raise GuardError(f"IMAGE-REJECT: expected the {RELAY_REPO} repository")
     for bad in image.get("forbidden_substrings", []):
         if bad in image_ref:
             raise GuardError(f"IMAGE-REJECT {image_ref!r} contains forbidden substring {bad!r}")
     return image_ref
 
 
-def docker_run_args(spec: dict[str, Any]) -> list[str]:
+def docker_run_args(spec: dict[str, Any], *, smoke_name: str | None = None) -> list[str]:
     rt = spec["runtime"]
     env = spec["env"]
     hc = rt["healthcheck"]
     args = [
-        "run", "-d", "--name", spec["container"],
-        "--network", rt["network"],
+        "run", "-d", "--pull=never", "--name", smoke_name or spec["container"],
+        "--network", "none" if smoke_name else rt["network"],
         "--user", rt["user"],
-        "--restart", rt["restart"],
+        "--env-file", spec["env_file"],
+        "--restart", "no" if smoke_name else rt["restart"],
+        "--memory", str(rt["memory_bytes"]),
     ]
     if rt["init"]:
         args.append("--init")
@@ -242,7 +271,11 @@ def docker_run_args(spec: dict[str, Any]) -> list[str]:
     args += ["--health-retries", str(hc["retries"])]
     args += ["--health-start-period", hc["start_period"]]
     for m in spec["mounts"]:
-        args += ["-v", f"{m['source']}:{m['target']}:{m['mode']}"]
+        if not smoke_name or m["mode"] == "ro":
+            mode = ",readonly" if m["mode"] == "ro" else ""
+            args += ["--mount", f"type=bind,src={m['source']},dst={m['target']}{mode}"]
+    if smoke_name:
+        args += ["--tmpfs", f"{STATE}:rw,uid=1000,gid=1000,mode=0700,size=16m"]
     args += ["--entrypoint", spec["entrypoint"]]
     args.append(resolved_image(spec))
     args += list(spec["cmd"])
@@ -286,17 +319,24 @@ def inspect_diffs(spec: dict[str, Any], raw: str) -> list[str]:
     cmp("HostConfig.Init", True, bool(host.get("Init")))
     cmp("HostConfig.ReadonlyRootfs", True, bool(host.get("ReadonlyRootfs")))
     cmp("HostConfig.PidsLimit", rt["pids_limit"], host.get("PidsLimit"))
-    cmp("HostConfig.StopTimeout", rt["stop_timeout"], host.get("StopTimeout"))
+    cmp("HostConfig.Memory", rt["memory_bytes"], host.get("Memory"))
+    cmp("Config.StopTimeout", rt["stop_timeout"], cfg.get("StopTimeout"))
     cmp("Config.Entrypoint", as_list(spec["entrypoint"]), as_list(cfg.get("Entrypoint")))
     cmp("Config.Cmd", as_list(spec["cmd"]), as_list(cfg.get("Cmd")))
     for key, want in spec["env"].items():
         cmp(f"Config.Env[{key}]", want, env.get(key))
-    image = doc.get("Image") or cfg.get("Image") or ""
-    cmp("Config.Image prefix", spec["image"]["required_prefix"],
-        spec["image"]["required_prefix"] if str(image).startswith(spec["image"]["required_prefix"]) else image)
+    # .Image is a local config ID; .Config.Image records the requested reference.
+    image = cfg.get("Image") or ""
+    selected = os.environ.get(spec["image"]["env_override"])
+    if selected:
+        cmp("Config.Image", resolved_image(spec), image)
+    else:
+        cmp("Config.Image repository", True, image.startswith((RELAY_REPO + ":", RELAY_REPO + "@")))
     want_binds = sorted(f"{m['source']}:{m['target']}:{m['mode']}" for m in spec["mounts"])
-    cmp("HostConfig.Binds", want_binds, sorted(as_list(host.get("Binds"))))
-    cmp("HostConfig.Tmpfs", sorted(rt["tmpfs"]), sorted(as_list(host.get("Tmpfs"))))
+    got_binds = sorted(f"{m['Source']}:{m['Destination']}:{'rw' if m['RW'] else 'ro'}"
+                       for m in doc.get("Mounts", []) if m.get("Type") == "bind")
+    cmp("Mounts(bind)", want_binds, got_binds)
+    cmp("HostConfig.Tmpfs", sorted(rt["tmpfs"]), sorted(host.get("Tmpfs") or {}))
     cmp("HostConfig.CapDrop", sorted(rt["cap_drop"]), sorted(as_list(host.get("CapDrop"))))
     cmp("HostConfig.SecurityOpt", sorted(rt["security_opt"]), sorted(as_list(host.get("SecurityOpt"))))
     compose_labels = [k for k in labels if str(k).startswith("com.docker.compose.")]
@@ -315,7 +355,8 @@ def check_container(spec: dict[str, Any]) -> tuple[int, list[str]]:
     rc, raw, stderr = inspect_container(spec["container"])
     if rc != 0:
         return 1, [f"container.exists: inspect rc={rc} stderr={stderr.strip()[:200]}"]
-    return (0, []) if not inspect_diffs(spec, raw) else (1, inspect_diffs(spec, raw))
+    diffs = inspect_diffs(spec, raw)
+    return (1 if diffs else 0), diffs
 
 
 def print_diffs(title: str, diffs: list[str]) -> None:
@@ -326,7 +367,7 @@ def print_diffs(title: str, diffs: list[str]) -> None:
 
 def make_snapshot(spec: dict[str, Any], evidence_dir: Path) -> list[Path]:
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    stamp = now_stamp()
+    stamp = now_stamp() + "-" + uuid.uuid4().hex[:8]
     base = evidence_dir / f"{stamp}-{spec['container']}"
     paths: list[Path] = []
     rc, raw, stderr = inspect_container(spec["container"])
@@ -370,7 +411,7 @@ def probe_container(spec: dict[str, Any]) -> int:
     # Probe every declared health port once; no repeated attempt or early exit
     # that would hide a later port's state (agent/colab/kaggle 三组逐项验).
     for url in probes["health_urls"]:
-        rc, stdout, stderr = run([CURL, "-sS", "-o", os.devnull, "-w", "%{http_code}", url])
+        rc, stdout, stderr = run([CURL, "--max-time", "5", "-sS", "-o", os.devnull, "-w", "%{http_code}", url])
         code = stdout.strip()
         if rc != 0 or code != str(probes["expected_http"]):
             err(f"PROBE-FAIL http url={url} rc={rc} code={code!r} stderr={stderr.strip()[:200]!r}")
@@ -380,22 +421,68 @@ def probe_container(spec: dict[str, Any]) -> int:
     return 1 if failed else 0
 
 
-def do_rebuild(spec: dict[str, Any], evidence_dir: Path, reason: str | None) -> int:
+def smoke_container(spec: dict[str, Any]) -> None:
+    """Start the real entrypoint as 1000:1000, with isolated ports/state."""
+    if not re.fullmatch(re.escape(RELAY_REPO) + r"@sha256:[a-f0-9]{64}", resolved_image(spec)):
+        raise GuardError("IMAGE-REJECT: smoke/rebuild requires BRIDGE_RELAY_IMAGE=<GHCR digest>")
+    name = "bridge-relay-smoke-" + uuid.uuid4().hex[:12]
+    try:
+        rc, _, _ = run([DOCKER, *docker_run_args(spec, smoke_name=name)])
+        if rc:
+            raise GuardError("RELAY-SMOKE-FAIL: check local digest, relay.env and policy mount")
+        for _ in range(15):
+            rc, _, _ = run([DOCKER, "exec", name, "/bin/sh", "-ec",
+                            f'test -s "{spec["env"]["RELAY_STATUS"]}" && /usr/local/bin/healthcheck'])
+            if rc == 0:
+                out("RELAY-SMOKE-OK: isolated listener set, uid=1000:1000")
+                return
+            time.sleep(1)
+        raise GuardError("RELAY-SMOKE-FAIL: isolated relay did not serve every declared port")
+    finally:
+        run([DOCKER, "rm", "-f", name])
+
+
+def cmd_smoke(spec: dict[str, Any], args: argparse.Namespace) -> int:
+    rc = validate_spec(spec)
+    if not rc:
+        smoke_container(spec)
+    return rc
+
+
+def do_rebuild(spec: dict[str, Any], evidence_dir: Path, reason: str | None,
+               previous: str | None = None) -> int:
     if reason:
         err(f"MANUAL-BYPASS reason={reason!r} (explicit fallback marker recorded)")
+    args = [DOCKER, *docker_run_args(spec)]
+    smoke_container(spec)
     make_snapshot(spec, evidence_dir)
-    rc, _, stderr = run([DOCKER, "rm", "-f", spec["container"]])
-    if rc != 0:
-        err(f"REBUILD-FAIL docker rm -f rc={rc} stderr={stderr.strip()[:200]!r}")
-        return 2
-    args = [DOCKER] + docker_run_args(spec)
+    # Keep the old container, not just its tag. A failed start/probe must not
+    # require reconstructing its env or fetching a mutable image to recover.
+    name = spec['container']
+    saved = previous or name + "-previous-" + uuid.uuid4().hex[:12]
+    rc, _, _ = run([DOCKER, "rename", name, saved])
+    if rc:
+        raise GuardError("REBUILD-FAIL: cannot reserve existing relay; no replacement started")
+    rc, _, _ = run([DOCKER, "stop", saved])
+    if rc:
+        run([DOCKER, "rename", saved, name])
+        raise GuardError("REBUILD-FAIL: cannot stop old relay")
     out(f"REBUILD docker-run {shlex.join(args)}")
-    rc, stdout, stderr = run(args)
-    if rc != 0:
-        err(f"REBUILD-FAIL docker run rc={rc} stdout={stdout.strip()[:200]!r} stderr={stderr.strip()[:200]!r}")
-        return 2
-    out(f"REBUILD-OK container={spec['container']} image={resolved_image(spec)}")
-    return probe_container(spec)
+    rc, _, _ = run(args)
+    if not rc:
+        for _ in range(15):
+            rc, _, _ = run([DOCKER, "exec", name, "/usr/local/bin/healthcheck"])
+            if not rc:
+                break
+            time.sleep(1)
+    if not rc and check_container(spec)[0] == 0 and probe_container(spec) == 0:
+        out(f"REBUILD-OK container={name} image={resolved_image(spec)} previous={saved}")
+        return 0
+    run([DOCKER, "rm", "-f", name])
+    rename_rc, _, _ = run([DOCKER, "rename", saved, name])
+    start_rc, _, _ = run([DOCKER, "start", saved if rename_rc else name])
+    err(f"REBUILD-FAIL: relay restore rename_rc={rename_rc} start_rc={start_rc}; saved={saved}")
+    return 2
 
 
 def cmd_plan(spec: dict[str, Any], args: argparse.Namespace) -> int:
@@ -459,7 +546,7 @@ def cmd_rebuild(spec: dict[str, Any], args: argparse.Namespace) -> int:
     rc = validate_spec(spec)
     if rc:
         return rc
-    return do_rebuild(spec, args.evidence_dir, args.manual_bypass)
+    return do_rebuild(spec, args.evidence_dir, args.manual_bypass, args.previous)
 
 
 def cmd_guard(spec: dict[str, Any], args: argparse.Namespace) -> int:
@@ -483,17 +570,23 @@ def cmd_guard(spec: dict[str, Any], args: argparse.Namespace) -> int:
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="relay-spec-guard.py")
     p.add_argument("mode", choices=["plan", "manual-plan", "check", "snapshot", "probe",
-                                    "rebuild", "guard"])
+                                    "smoke", "rebuild", "guard"])
     p.add_argument("--spec", type=Path, help="test-only spec override")
     p.add_argument("--evidence-dir", type=Path, default=DEFAULT_EVIDENCE)
     p.add_argument("--manual-bypass", help="explicit reason for emergency manual fallback")
+    p.add_argument("--previous", help="reserve the stopped relay under bridge-relay-previous-<12 hex>")
     args = p.parse_args(argv)
+    if args.previous and (args.mode != 'rebuild' or not re.fullmatch(
+            r'bridge-relay-previous-[a-f0-9]{12}', args.previous)):
+        p.error('--previous requires rebuild and bridge-relay-previous-<12 hex>')
     if args.spec and os.environ.get("RELAY_SPEC_GUARD_TEST_MODE") != "1":
         p.error("--spec is test-only; set RELAY_SPEC_GUARD_TEST_MODE=1")
     return args
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Inspect snapshots may contain env-file values. Never make them world-readable.
+    os.umask(0o077)
     args = parse_args(sys.argv[1:] if argv is None else argv)
     spec_path = args.spec or DEFAULT_SPEC
     try:
@@ -507,10 +600,15 @@ def main(argv: list[str] | None = None) -> int:
         "check": cmd_check,
         "snapshot": cmd_snapshot,
         "probe": cmd_probe,
+        "smoke": cmd_smoke,
         "rebuild": cmd_rebuild,
         "guard": cmd_guard,
     }
-    return handlers[args.mode](spec, args)
+    try:
+        return handlers[args.mode](spec, args)
+    except GuardError as exc:
+        err(str(exc))
+        return 2
 
 
 if __name__ == "__main__":

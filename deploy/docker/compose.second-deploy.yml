@@ -1,0 +1,13 @@
+# Second-deploy overlay; apply only to explicit, already running control services.
+# bridge-relay remains docker-run only. Do not run an unqualified `compose up`.
+services:
+  relay:
+    profiles: ["legacy-compose-relay"]
+  mcp-relay:
+    volumes:
+      - type: bind
+        source: "${BRIDGE_SECOND_DEPLOY_MCP_OVERRIDE:?set to the verified deploy-overrides/codeg-mcp-workspace.py}"
+        target: /usr/local/bin/codeg-mcp-workspace
+        read_only: true
+        bind:
+          create_host_path: false
