@@ -190,6 +190,15 @@ cron 正文的最小改动（Muse 侧，本分支不改）：
 （`workspace_bash,workspace_sync,workspace_control_bash`，`lane_notify` 放行）。
 不再依赖宿主 `~/.local/bin` wrapper 或 `deploy-overrides` 手工单文件挂载。
 
+**不要**为了“热更新”把 `deploy/codeg-mcp-workspace.py` 或宿主
+`~/.local/bin/codeg-mcp-workspace` 单文件挂回 mcp-relay：单文件 bind 固定旧
+inode 并遮住镜像内/目录挂载版本，`git checkout`/`install` 换文件后容器仍跑旧
+聚合器（缺 `_strip_lane_feature`，acp-remote 加 `lane` 后工具表/lane_notify
+会失效）。宿主 `~/.local/bin/codeg-mcp-workspace` 若保留，应继续是指向仓库
+脚本的 `runpy` 启动器，不要用仓库脚本覆盖它；容器执行路径以镜像内
+`/usr/local/bin/codeg-mcp-workspace` 为准，由
+`deploy/check_mcp_relay_override.py` 静态/`--live` 校验兜底。
+
 合入 beta 后在控制面 repo 根目录重建 mcp-relay：
 
 ```bash
