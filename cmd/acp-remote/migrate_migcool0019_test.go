@@ -16,11 +16,13 @@ package main
 //     即「attempts>=1 before exhaustion」。
 //  2. 单次冷却等待不得超过 maxMigrationCooldownWait（缓存 30s），否则新
 //     租约入池/健康翻转/会话取消都会被长睡错过。
-//  3. 冷却解冻后剩不下尝试窗口（10m 预算 / 9m59.5s 冷却）：解冻后只剩
-//     <5s，一次有效尝试也做不成，就必须立刻按明细终止，不能把 10 分钟
-//     预算整段睡掉再报 attempts=0（部署版 beta 的残余缺口）。
-//  4. 余量刚好够等（10m 预算 / 9m55s 冷却）仍要等。
-//  5. 护栏：候选都已试过、只是 recheck 等新租约时，不得因无关后端在长
+//  3. 冷却解冻后剩不下尝试窗口（10m 预算 / 9m59.5s 冷却）：不能立刻判死，
+//     也不能把 10 分钟预算整段睡掉；有界观察 successor 后按明细终止
+//     （MIGRATION-EXHAUSTED-1918）。
+//  4. 观察窗内 successor 入池：新租约必须被选中，不得继续等旧冷却。
+//  5. 观察窗受剩余预算硬约束：预算只剩 1m 时最多等到 deadline 前余量。
+//  6. 余量刚好够等（10m 预算 / 9m55s 冷却）仍要等。
+//  7. 护栏：候选都已试过、只是 recheck 等新租约时，不得因无关后端在长
 //     冷却而提前终止。
 
 import (
@@ -175,12 +177,13 @@ func TestMigCoolSingleWaitNeverExceedsChunkCap(t *testing.T) {
 	}
 }
 
-// 冷却解冻后剩不下有效尝试窗口：必须立刻终止并带明细，不能睡掉整段预算
-// 再报 attempts=0。9m59.5s 冷却 vs 10m 预算，解冻后只剩 0.5s < 5s 余量。
-func TestMigCoolFutileWaitFailsFastWithoutEatingBudget(t *testing.T) {
+// 冷却解冻后剩不下有效尝试窗口：不能立刻判死，也不能睡穿整段预算。
+// 9m59.5s 冷却 vs 10m 预算，解冻后只剩 0.5s < 5s 余量；MIGRATION-EXHAUSTED-1918
+// 要求有界观察 successor（maxMigrationSuccessorWait）后带明细终止。
+func TestMigCoolFutileWaitObservesSuccessorThenExits(t *testing.T) {
 	c := newVClock()
 	cool := 9*time.Minute + 59*time.Second + 500*time.Millisecond
-	r, _ := vclockRunner(t, c, map[string]time.Duration{"colab-h": cool})
+	r, lg := vclockRunner(t, c, map[string]time.Duration{"colab-h": cool})
 	r.admitFn = func(preflight.Options) []preflight.Target { return nil }
 	cfg := migrationConfig{total: 10 * time.Minute, maxLeases: 3, leaseRetries: 3, recheck: 15 * time.Second}
 	start := c.now()
@@ -188,18 +191,82 @@ func TestMigCoolFutileWaitFailsFastWithoutEatingBudget(t *testing.T) {
 
 	got, ok, why := r.migrationTargetLedger(start.Add(cfg.total), &migrationTried{}, cfg.recheck, ledger)
 	if ok {
-		t.Fatalf("解冻后无尝试窗口不该选出目标，得到 %+v", got)
+		t.Fatalf("解冻后无尝试窗口且无 successor 不该选出目标，得到 %+v", got)
 	}
-	if spent := c.waited(); spent > maxMigrationCooldownWait {
-		t.Fatalf("冷却等不起时必须立刻收场，实际睡掉 %s（ledger=%s）", spent, ledger.text())
+	if spent := c.waited(); spent < maxMigrationSuccessorWait || spent > maxMigrationSuccessorWait+maxMigrationCooldownWait {
+		t.Fatalf("应观察 successor 至上限 %s，实际 %s（ledger=%s）", maxMigrationSuccessorWait, spent, ledger.text())
 	}
-	if ledger.cooldownWaits != 0 {
-		t.Fatalf("等不起的冷却不该记账等待，ledger=%s", ledger.text())
+	if ledger.cooldownWaits == 0 {
+		t.Fatalf("观察 successor 的等待应记账，ledger=%s", ledger.text())
 	}
-	for _, want := range []string{"colab-h", "cooldown", "left", "冷却等不起"} {
+	for _, want := range []string{"colab-h", "cooldown", "left", "冷却等不起", "successor"} {
 		if !strings.Contains(why, want) {
-			t.Fatalf("终止原因应带候选/剩余冷却/等不起明细 %q，得到 %q", want, why)
+			t.Fatalf("终止原因应带候选/剩余冷却/等不起/successor 明细 %q，得到 %q", want, why)
 		}
+	}
+	if !lg.has("MIGRATE-BRINGUP-WAIT") {
+		t.Fatalf("应有 successor 观察日志: %v", lg.snapshot())
+	}
+}
+
+// 观察窗内 successor 入池：新租约不在旧冷却里，必须立刻选中它，
+// 而不是继续等 colab-h 的 9m59.5s 冷却。
+func TestMigCoolSuccessorAppearsDuringBoundedWait(t *testing.T) {
+	c := newVClock()
+	r, lg := vclockRunner(t, c, map[string]time.Duration{"colab-h": 9*time.Minute + 59*time.Second + 500*time.Millisecond})
+	successor := migrateTargetFixture("colab-new", sched.ColabLease{Status: "active"}, "http://127.0.0.1:2")
+	appearAfter := 45 * time.Second
+	r.admitFn = func(preflight.Options) []preflight.Target {
+		if c.now().Sub(c.base) < appearAfter {
+			return nil
+		}
+		return []preflight.Target{successor}
+	}
+	cfg := migrationConfig{total: 10 * time.Minute, maxLeases: 3, leaseRetries: 3, recheck: 15 * time.Second}
+	start := c.now()
+	ledger := newMigrationLedger(start, cfg)
+
+	got, ok, why := r.migrationTargetLedger(start.Add(cfg.total), &migrationTried{}, cfg.recheck, ledger)
+	if !ok || got.Backend.Name != "colab-new" {
+		t.Fatalf("successor 入池后应选中 colab-new，得到 ok=%v got=%+v why=%s ledger=%s", ok, got, why, ledger.text())
+	}
+	if spent := c.waited(); spent > appearAfter+maxMigrationCooldownWait {
+		t.Fatalf("successor 在 %s 入池，不该等 %s（账本只按 30s 分段观察）", appearAfter, spent)
+	}
+	if ledger.attempts != 0 {
+		t.Fatalf("选路阶段不该自行记名额，ledger=%s", ledger.text())
+	}
+	if ledger.cooldownWaits == 0 {
+		t.Fatalf("应记录 successor 观察等待，ledger=%s", ledger.text())
+	}
+	if !lg.has("MIGRATE-BRINGUP-WAIT") || !lg.has("MIGRATE-BRINGUP-READY") || !lg.has("colab-new") {
+		t.Fatalf("日志应带 successor 等待/就绪与租约名: %v", lg.snapshot())
+	}
+}
+
+// successor 观察窗受剩余预算硬约束：1m 预算 + 9m 冷却时，最多等到
+// deadline 前 cooldownReserve，绝不睡过 deadline。
+func TestMigCoolSuccessorWaitBoundedByRemainingBudget(t *testing.T) {
+	c := newVClock()
+	r, _ := vclockRunner(t, c, map[string]time.Duration{"colab-h": 9 * time.Minute})
+	r.admitFn = func(preflight.Options) []preflight.Target { return nil }
+	cfg := migrationConfig{total: time.Minute, maxLeases: 3, leaseRetries: 3, recheck: 15 * time.Second}
+	start := c.now()
+	ledger := newMigrationLedger(start, cfg)
+	deadline := start.Add(cfg.total)
+
+	_, ok, why := r.migrationTargetLedger(deadline, &migrationTried{}, cfg.recheck, ledger)
+	if ok {
+		t.Fatal("无 successor 时不该选出目标")
+	}
+	if spent := c.waited(); spent == 0 || spent > cfg.total {
+		t.Fatalf("等待应 >0 且不超过剩余预算 %s，实际 %s", cfg.total, spent)
+	}
+	if !c.now().Before(deadline) {
+		t.Fatalf("不得睡过 deadline：now=%s deadline=%s", c.now(), deadline)
+	}
+	if !strings.Contains(why, "successor") {
+		t.Fatalf("预算受限的终止原因应带 successor 明细，得到 %q", why)
 	}
 }
 

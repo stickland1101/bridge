@@ -101,6 +101,17 @@ const minCooldownMargin = 5 * time.Second
 // 新租约入池、健康翻转或大会话被取消，长睡会把它们全错过。
 const maxMigrationCooldownWait = 30 * time.Second
 
+// maxMigrationSuccessorWait 是「全部候选都在冷却、且最短冷却也等不出一次
+// 有效尝试」时，为 successor 新租约保留的最长观察窗（MIGRATION-EXHAUSTED-
+// 1918）。colab-lab 在租约死亡后会自动拉起 successor（L5R4 实测
+// kill→CreateLease≈17s），bridge 没有拉起租约的控制面 API，能做且应该做
+// 的是有界地轮询等待它入池，而不是立刻把还活着的会话判死。
+//
+// 为什么有界而不是等满 10m 预算：再等下去也不会改变「已知候选全冷却」的
+// 事实，只会把死会话多挂几分钟；2m 已覆盖多个 recheck 周期与 successor
+// 的实测延迟，超出后按明细终止，让上层明确收场。
+const maxMigrationSuccessorWait = 2 * time.Minute
+
 // cooldownReserve 是等冷却后必须留在预算内的余量。固定 5s 余量会把秒级
 // 冷却（如剩 1s）在预算边缘误判耗尽：1s 冷却留 1s 余量足够完成一次被
 // 剩余预算裁短的接管尝试；长冷却仍按原来的 5s 余量走。
@@ -556,6 +567,9 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 	opts := r.opts
 	opts.Want = ""
 	lastWhy := ""
+	// successorWait 累计「冷却等不起时，为 successor 入池而等待」的时长，
+	// 上限 maxMigrationSuccessorWait；普通冷却等待不计入（它等的是已知解冻点）。
+	var successorWait time.Duration
 	for {
 		if r.ctx.Err() != nil || !r.migrationOn() || !r.migrationNow().Before(deadline) {
 			return preflight.Target{}, false, lastWhy
@@ -591,8 +605,8 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 		var coolWait time.Duration
 		// coolBlocking 表示「本次选不到是因为候选在冷却」（targets 里未试过的
 		// 冷却候选，或线上预检把冷却候选全过滤掉后 targets 为空）。只有
-		// 这种情形才适用下方的「冷却等不起就立刻收场」；「候选都已试过、
-		// 只是 recheck 等新租约入池」不是冷却阻塞，不得提前终止。
+		// 这种情形才适用下方的「冷却等不起时观察 successor」；「候选都已
+		// 试过、只是 recheck 等新租约入池」不是冷却阻塞，不得提前终止。
 		coolBlocking := len(targets) == 0
 		if len(targets) > 0 {
 			sel := -1
@@ -639,6 +653,10 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 				}
 			}
 			if sel >= 0 {
+				if successorWait > 0 {
+					r.logf("MIGRATE-BRINGUP-READY trace=%s 等待 successor %s 后出现可迁移租约 %s",
+						r.cfg.trace, successorWait.Round(time.Second), migrationTargetName(targets[sel]))
+				}
 				return targets[sel], true, ""
 			}
 			switch {
@@ -688,9 +706,17 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 			if coolWait > 0 {
 				// MIGRATION-COOLDOWN-0019：先判「等得值不值」。冷却解冻后
 				// 若剩不下 cooldownReserve 的尝试窗口，这一次尝试注定被裁成
-				// 几秒而失败，继续睡只会把整段预算耗光（线上 efe75720：
-				// cooldown 9m50 吃掉 9m50/10m，attempts=0）。这种冷却立即按
-				// 明细终止，让上层尽早收场/降级，而不是干等到 deadline。
+				// 几秒而失败，单等这条冷却只会把整段预算耗光（线上 efe75720：
+				// cooldown 9m50 吃掉 9m50/10m，attempts=0）。
+				//
+				// MIGRATION-EXHAUSTED-1918：但「等不起」不等于「立刻判死」。
+				// 全部候选都在冷却时，colab-lab 可能正在拉起 successor；旧
+				// 0019 守卫直接 return，把这条唯一还活着的迁移路径也关掉，
+				// 于是双 lane 同分钟 migration_exhausted（下游读成
+				// auth_required，工作未推）。这里改为有界地观察 successor：
+				// 每段仍不超过 maxMigrationCooldownWait，累计不超过
+				// maxMigrationSuccessorWait，一旦有新租约/冷却解冻就继续选；
+				// 观察窗结束才按明细终止。
 				reserve := cooldownReserve(coolWait)
 				left := deadline.Sub(now)
 				if coolBlocking && coolWait+reserve > left {
@@ -700,12 +726,43 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 					}
 					futile := fmt.Sprintf("冷却等不起: 最短解冻后只剩 %s，需 ≥ %s 才算一次有效尝试",
 						grace.Round(time.Millisecond), reserve)
-					if strings.TrimSpace(lastWhy) == "" {
-						lastWhy = futile
-					} else {
-						lastWhy += "; " + futile
+					if !strings.Contains(lastWhy, "冷却等不起") {
+						if strings.TrimSpace(lastWhy) == "" {
+							lastWhy = futile
+						} else {
+							lastWhy += "; " + futile
+						}
 					}
-					return preflight.Target{}, false, lastWhy
+					wait := maxMigrationSuccessorWait - successorWait
+					if chunk := maxMigrationCooldownWait; wait > chunk {
+						wait = chunk
+					}
+					if budget := left - reserve; budget < wait {
+						wait = budget
+					}
+					if wait <= 0 {
+						if successorWait > 0 {
+							lastWhy += fmt.Sprintf("；已等待 successor %s，仍无新租约入池",
+								successorWait.Round(time.Second))
+						}
+						return preflight.Target{}, false, lastWhy
+					}
+					if r.cfg.rt != nil {
+						for _, b := range r.cfg.rt.Config().Backends {
+							r.cfg.rt.Invalidate(b.Name)
+						}
+					}
+					r.logf("MIGRATE-BRINGUP-WAIT trace=%s 等待 successor 入池 %s（已等 %s/%s；单段上限 %s），原因: %s",
+						r.cfg.trace, wait.Round(time.Millisecond), successorWait.Round(time.Second),
+						maxMigrationSuccessorWait, maxMigrationCooldownWait, lastWhy)
+					if ledger != nil {
+						ledger.bumpCooldown(wait)
+					}
+					successorWait += wait
+					if !r.migrationSleep(wait) {
+						return preflight.Target{}, false, lastWhy
+					}
+					continue
 				}
 				wait := coolWait
 				if wait > maxMigrationCooldownWait {
