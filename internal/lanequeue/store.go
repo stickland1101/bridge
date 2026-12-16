@@ -33,6 +33,7 @@ const (
 	StateQueued     = "queued"
 	StateGranted    = "granted"
 	StateDispatched = "dispatched"
+	StateHibernated = "hibernated"
 	StateCompleted  = "completed"
 	StateCancelled  = "cancelled"
 	StateExpired    = "expired"
@@ -75,6 +76,11 @@ var (
 	// fenced the ticket (spot/preempted lease has no warning; resource-side
 	// epoch validation is the authority).
 	ErrStaleEpoch = errors.New("lanequeue: stale attempt epoch")
+	// ErrStaleWake rejects a wake whose ticket is no longer hibernated or
+	// whose attempt fence predates the current claim generation.
+	ErrStaleWake = errors.New("lanequeue: stale wake")
+	// ErrNotHibernatable rejects hibernating a ticket that is not active.
+	ErrNotHibernatable = errors.New("lanequeue: ticket is not hibernatable")
 )
 
 // QueueFullError carries backpressure details (429 semantics at the CLI/API edge).
@@ -190,6 +196,12 @@ type Ticket struct {
 	UpdatedAtMS      int64  `json:"updated_at_ms"`
 }
 
+// OccupiesSlot reports whether the ticket holds a concurrency slot. Queued
+// and hibernated lanes are parked outside the active slot budget.
+func (t Ticket) OccupiesSlot() bool {
+	return t.State == StateGranted || t.State == StateDispatched
+}
+
 // Event is an append-only audit row in the queue DB.
 type Event struct {
 	ID         int64  `json:"id"`
@@ -206,6 +218,8 @@ type Stats struct {
 	Queued           int   `json:"queued"`
 	Granted          int   `json:"granted"`
 	Dispatched       int   `json:"dispatched"`
+	Hibernated       int   `json:"hibernated"`
+	OccupiedSlots    int   `json:"occupied_slots"`
 	Completed        int   `json:"completed"`
 	Cancelled        int   `json:"cancelled"`
 	Expired          int   `json:"expired"`
@@ -881,7 +895,7 @@ func (s *Store) List(ctx context.Context, state string, limit int) ([]Ticket, er
 	}
 	q += ` ORDER BY CASE state
 		WHEN 'queued' THEN 0 WHEN 'granted' THEN 1 WHEN 'dispatched' THEN 2
-		WHEN 'unknown' THEN 3 ELSE 4 END,
+		WHEN 'hibernated' THEN 3 WHEN 'unknown' THEN 4 ELSE 5 END,
 		priority DESC, enqueued_at_ms ASC, ticket_id ASC LIMIT ?`
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -928,6 +942,8 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 			st.Granted = n
 		case StateDispatched:
 			st.Dispatched = n
+		case StateHibernated:
+			st.Hibernated = n
 		case StateCompleted:
 			st.Completed = n
 		case StateCancelled:
@@ -945,6 +961,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	}
 	st.BacktestDepth = st.BacktestQueued
 	st.Depth = st.Queued - st.BacktestQueued
+	st.OccupiedSlots = st.Granted + st.Dispatched
 	var oldest sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, `SELECT MIN(enqueued_at_ms) FROM tickets WHERE state=?`, StateQueued).Scan(&oldest); err != nil && err != sql.ErrNoRows {
 		return st, fmt.Errorf("lanequeue: stats oldest: %w", err)
@@ -1255,6 +1272,129 @@ func (s *Store) RequeueFenced(ctx context.Context, ticketID string, epoch int64,
 	}
 	if err := tx.Commit(); err != nil {
 		return Ticket{}, fmt.Errorf("lanequeue: commit requeue: %w", err)
+	}
+	s.mirrorTicket(ctx, t)
+	return t, nil
+}
+
+// OccupiedSlots counts tickets that currently hold a concurrency slot.
+// Hibernated lanes are excluded: freezing a session releases its slot.
+func (s *Store) OccupiedSlots(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state IN (?,?)`,
+		StateGranted, StateDispatched).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("lanequeue: count occupied slots: %w", err)
+	}
+	return n, nil
+}
+
+// Hibernate parks an active (granted/dispatched) ticket waiting on an
+// external condition. The hibernated ticket releases its concurrency slot and
+// does not run lease-death recovery; a later Wake resumes it into the claim
+// path. Hibernating an already hibernated ticket is idempotent.
+func (s *Store) Hibernate(ctx context.Context, ref, reason string) (Ticket, error) {
+	nowMS := s.nowMS()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("lanequeue: begin hibernate: %w", err)
+	}
+	defer tx.Rollback()
+	var id string
+	err = tx.QueryRowContext(ctx, `SELECT ticket_id FROM tickets WHERE ticket_id=? OR dispatch_id=? ORDER BY CASE WHEN ticket_id=? THEN 0 ELSE 1 END LIMIT 1`,
+		ref, ref, ref).Scan(&id)
+	if err == sql.ErrNoRows {
+		return Ticket{}, ErrNotFound
+	}
+	if err != nil {
+		return Ticket{}, fmt.Errorf("lanequeue: lookup hibernate: %w", err)
+	}
+	t, err := getTicketTx(ctx, tx, id)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if t.State == StateHibernated {
+		if err := tx.Commit(); err != nil {
+			return Ticket{}, fmt.Errorf("lanequeue: commit hibernate: %w", err)
+		}
+		return t, nil
+	}
+	if t.State != StateGranted && t.State != StateDispatched {
+		return Ticket{}, fmt.Errorf("%w: ticket %s state=%s", ErrNotHibernatable, id, t.State)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=0,
+		updated_at_ms=?, last_error=? WHERE ticket_id=? AND state IN (?,?)`,
+		StateHibernated, nowMS, clip(reason, maxErrorDetailBytes), id, StateGranted, StateDispatched)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("lanequeue: hibernate: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Ticket{}, fmt.Errorf("%w: ticket %s changed during hibernate", ErrNotHibernatable, id)
+	}
+	if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, "hibernated", nowMS,
+		fmt.Sprintf("fence=%d %s", t.Attempts, reason)); err != nil {
+		return Ticket{}, err
+	}
+	t, err = getTicketTx(ctx, tx, id)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Ticket{}, fmt.Errorf("lanequeue: commit hibernate: %w", err)
+	}
+	s.mirrorTicket(ctx, t)
+	return t, nil
+}
+
+// Wake resumes a hibernated ticket into the queued claim path. Fence is the
+// attempt generation observed when the ticket hibernated (the ticket's
+// Attempts value, which acts as the phase-1 epoch/fencing token); a stale or
+// mismatched fence is rejected with ErrStaleWake. The next claim increments
+// Attempts, so an old wake can never revive a newer claim.
+func (s *Store) Wake(ctx context.Context, ref string, fence int) (Ticket, error) {
+	nowMS := s.nowMS()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("lanequeue: begin wake: %w", err)
+	}
+	defer tx.Rollback()
+	var id string
+	err = tx.QueryRowContext(ctx, `SELECT ticket_id FROM tickets WHERE ticket_id=? OR dispatch_id=? ORDER BY CASE WHEN ticket_id=? THEN 0 ELSE 1 END LIMIT 1`,
+		ref, ref, ref).Scan(&id)
+	if err == sql.ErrNoRows {
+		return Ticket{}, ErrNotFound
+	}
+	if err != nil {
+		return Ticket{}, fmt.Errorf("lanequeue: lookup wake: %w", err)
+	}
+	t, err := getTicketTx(ctx, tx, id)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if t.State != StateHibernated || fence != t.Attempts {
+		return Ticket{}, fmt.Errorf("%w: ticket=%s state=%s fence=%d current=%d",
+			ErrStaleWake, id, t.State, fence, t.Attempts)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=0,
+		next_attempt_at_ms=0, updated_at_ms=?, last_error=''
+		WHERE ticket_id=? AND state=? AND attempts=?`,
+		StateQueued, nowMS, id, StateHibernated, fence)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("lanequeue: wake: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Ticket{}, fmt.Errorf("%w: ticket=%s fence=%d", ErrStaleWake, id, fence)
+	}
+	if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, "woken", nowMS,
+		fmt.Sprintf("fence=%d", fence)); err != nil {
+		return Ticket{}, err
+	}
+	t, err = getTicketTx(ctx, tx, id)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Ticket{}, fmt.Errorf("lanequeue: commit wake: %w", err)
 	}
 	s.mirrorTicket(ctx, t)
 	return t, nil
@@ -1718,6 +1858,8 @@ func ReadView(path string, limit int) (*View, error) {
 			v.Stats.Granted = n
 		case StateDispatched:
 			v.Stats.Dispatched = n
+		case StateHibernated:
+			v.Stats.Hibernated = n
 		case StateCompleted:
 			v.Stats.Completed = n
 		case StateCancelled:
@@ -1742,6 +1884,7 @@ func ReadView(path string, limit int) (*View, error) {
 	if oldest.Valid {
 		v.Stats.OldestQueuedMS = oldest.Int64
 	}
+	v.Stats.OccupiedSlots = v.Stats.Granted + v.Stats.Dispatched
 	if limit <= 0 {
 		limit = 100
 	}
@@ -1751,7 +1894,7 @@ func ReadView(path string, limit int) (*View, error) {
 	}
 	trows, err := db.Query(`SELECT `+ticketColumns(hasEpoch)+` FROM tickets ORDER BY CASE state
 		WHEN 'queued' THEN 0 WHEN 'granted' THEN 1 WHEN 'dispatched' THEN 2
-		WHEN 'unknown' THEN 3 ELSE 4 END, priority DESC, enqueued_at_ms ASC, ticket_id ASC LIMIT ?`, limit)
+		WHEN 'hibernated' THEN 3 WHEN 'unknown' THEN 4 ELSE 5 END, priority DESC, enqueued_at_ms ASC, ticket_id ASC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

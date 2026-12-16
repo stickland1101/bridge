@@ -145,7 +145,12 @@ func ReadUnifiedView(ctx context.Context, path string, limit, maxDepth int) (*Vi
 	v.Stats.Depth = stats.Depth
 	v.Stats.OldestQueuedMS = stats.OldestQueuedAt
 	for _, row := range rows {
-		v.Tickets = append(v.Tickets, unifiedToTicket(row))
+		t := unifiedToTicket(row)
+		if t.State == StateHibernated {
+			v.Stats.Hibernated++
+		}
+		v.Tickets = append(v.Tickets, t)
 	}
+	v.Stats.OccupiedSlots = v.Stats.Granted + v.Stats.Dispatched
 	return v, nil
 }

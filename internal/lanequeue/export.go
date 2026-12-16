@@ -67,6 +67,7 @@ func ExportSnapshot(ctx context.Context, path string) (*Export, error) {
 		return nil, fmt.Errorf("lanequeue: export ticket rows: %w", err)
 	}
 	out.Stats.Depth = out.Stats.Queued
+	out.Stats.OccupiedSlots = out.Stats.Granted + out.Stats.Dispatched
 	erows, err := db.QueryContext(ctx,
 		`SELECT id,ticket_id,dispatch_id,kind,ts_ms,detail FROM events ORDER BY id ASC`)
 	if err != nil {
@@ -98,6 +99,8 @@ func addTicketToStats(st *Stats, t Ticket) {
 		st.Granted++
 	case StateDispatched:
 		st.Dispatched++
+	case StateHibernated:
+		st.Hibernated++
 	case StateCompleted:
 		st.Completed++
 	case StateCancelled:
