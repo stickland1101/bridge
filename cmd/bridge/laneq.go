@@ -21,6 +21,26 @@ import (
 	"github.com/stickland1101/bridge/internal/sched"
 )
 
+// dependsOnFlag accepts repeatable comma-separated dependency references.
+type dependsOnFlag []string
+
+func (f *dependsOnFlag) String() string {
+	if f == nil {
+		return ""
+	}
+	return strings.Join(*f, ",")
+}
+
+func (f *dependsOnFlag) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			*f = append(*f, part)
+		}
+	}
+	return nil
+}
+
 // cmdLaneq 是控制面的 lane 持久队列：
 //
 //	bridge laneq enqueue -dispatch-id ID -agent TYPE -dir DIR -prompt TEXT
@@ -50,12 +70,15 @@ func cmdLaneq(args []string) {
 	promptFile := fs.String("prompt-file", "", "enqueue: 从文件读取任务文本")
 	promptRef := fs.String("prompt-ref", "", "enqueue: 任务书/票据引用（不内联正文）")
 	dispatchID := fs.String("dispatch-id", "", "enqueue: 幂等键（必填）")
+	var dependsOn dependsOnFlag
+	fs.Var(&dependsOn, "depends-on", "enqueue: 依赖的 ticket_id/dispatch_id（逗号分隔，可重复；全部 completed 后才 ready）")
 	model := fs.String("model", "", "enqueue: 模型名（可选）")
 	priority := fs.Int("priority", 0, "enqueue: 优先级（越大越先）")
 	estMB := fs.Int64("est-mb", 0, "enqueue: 预计内存 MB（可选）")
 	requestedBackend := fs.String("backend", "", "enqueue: 指定后端（可选）")
 	ttl := fs.Duration("ttl", lanequeue.DefaultTTL, "enqueue: 票据存活时间")
 	deadline := fs.String("deadline", "", "enqueue: 绝对截止时间 RFC3339（优先于 -ttl）")
+	taskClass := fs.String("task-class", "", "enqueue: 任务类别（如 backtest.check/gate/post；一期透传元数据）")
 	state := fs.String("state", "", "list: 只看某个状态")
 	limit := fs.Int("limit", 30, "list: 最多显示多少条（<=0 不限）")
 	reason := fs.String("reason", "operator cancelled", "cancel: 取消原因")
@@ -85,7 +108,7 @@ func cmdLaneq(args []string) {
 	case "enqueue":
 		laneqEnqueue(rest, *dbPath, *ledgerPath, *maxDepth, *maxBacktestDepth, *unifiedDB, *agentType, *envTier, *laneID, *workingDir,
 			*prompt, *promptFile, *promptRef, *dispatchID, *model, *priority, *estMB,
-			*requestedBackend, *ttl, *deadline, *jsonOut)
+			*requestedBackend, *ttl, *deadline, *taskClass, dependsOn, *jsonOut)
 	case "list":
 		laneqList(rest, *dbPath, *ledgerPath, *maxDepth, *unifiedDB, *state, *limit, *jsonOut)
 	case "cancel":
@@ -115,6 +138,7 @@ func laneqUsage(w io.Writer) {
 enqueue  -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT|-prompt-file F|-prompt-ref REF]
          [-env-tier prod|staging|backtest] [-lane-id ID]
          [-model M] [-priority N] [-est-mb N] [-backend NAME] [-ttl 45m] [-deadline RFC3339]
+		 [-task-class CLASS] [-depends-on ID[,ID...]]
 list     [-state STATE] [-limit 30] [-json]
 cancel   <ticket_id|dispatch_id> [-reason TEXT] [-json]
 complete <ticket_id|dispatch_id> [-detail TEXT] [-json]
@@ -132,7 +156,7 @@ serve    [-once] [-interval 3s] [-dispatch-url URL] [-dispatch-token-env ENV]
 
 func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktestDepth int, unifiedDB, agentType, envTier, laneID, workingDir,
 	prompt, promptFile, promptRef, dispatchID, model string, priority int, estMB int64,
-	requestedBackend string, ttl time.Duration, deadlineRaw string, jsonOut bool) {
+	requestedBackend string, ttl time.Duration, deadlineRaw, taskClass string, dependsOn []string, jsonOut bool) {
 	if len(rest) > 0 {
 		fmt.Fprintln(os.Stderr, "用法: bridge laneq enqueue -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT]")
 		os.Exit(2)
@@ -169,6 +193,8 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktes
 		fmt.Fprintln(os.Stderr, "-backend 不能包含空白")
 		os.Exit(2)
 	}
+	// dependsOnFlag already split/trimmed the repeatable -depends-on flag;
+	// store-level normalizeDependsOn dedups and validates each reference.
 	store, err := lanequeue.Open(lanequeue.Options{
 		Path: dbPath, MaxDepth: maxDepth, MaxBacktestDepth: maxBacktestDepth,
 		LedgerPath: ledgerPath, EnvPolicy: envsep.PolicyFromEnv(),
@@ -186,6 +212,7 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktes
 		Prompt: prompt, PromptRef: strings.TrimSpace(promptRef), Model: model,
 		Priority: priority, EstMB: estMB, RequestedBackend: requestedBackend,
 		TTL: ttl, DeadlineMS: deadlineMS,
+		TaskClass: strings.TrimSpace(taskClass), DependsOn: dependsOn,
 	})
 	if err != nil {
 		var full *lanequeue.QueueFullError
@@ -215,6 +242,12 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktes
 	fmt.Printf("dispatch_id: %s\nstate: %s\nposition: %d\ndepth: %d/%d\ndeadline: %s\n",
 		res.Ticket.DispatchID, res.Ticket.State, res.Position, res.Depth, store.MaxDepth(),
 		time.UnixMilli(res.Ticket.DeadlineMS).UTC().Format(time.RFC3339))
+	if res.Ticket.TaskClass != "" {
+		fmt.Printf("task_class: %s\n", res.Ticket.TaskClass)
+	}
+	if len(res.Ticket.DependsOn) > 0 {
+		fmt.Printf("depends_on: %s\n", strings.Join(res.Ticket.DependsOn, ","))
+	}
 	fmt.Printf("db: %s\n", store.Path())
 }
 
@@ -285,10 +318,10 @@ func laneqRenderList(path string, stats lanequeue.Stats, tickets []lanequeue.Tic
 		return
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "TICKET\tSTATE\tPRIO\tAGENT\tBACKEND\tATT\tDISPATCH_ID\tERROR")
+	fmt.Fprintln(tw, "TICKET\tSTATE\tPRIO\tAGENT\tCLASS\tBACKEND\tATT\tDISPATCH_ID\tERROR")
 	for _, t := range tickets {
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\n",
-			t.TicketID, t.State, t.Priority, t.AgentType, dashOr(t.Backend),
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\t%d\t%s\t%s\n",
+			t.TicketID, t.State, t.Priority, t.AgentType, dashOr(t.TaskClass), dashOr(t.Backend),
 			t.Attempts, t.DispatchID, dashOr(t.LastError))
 	}
 	_ = tw.Flush()

@@ -39,6 +39,11 @@ CONTROL_IMAGE="${CONTROL_IMAGE:-bridge-control:local}"
 CONTROL_VERSION=$(sed -n 's/^[[:space:]]*BRIDGE_VERSION=//p' "$ENV_FILE" | tail -1)
 CONTROL_VERSION="${CONTROL_VERSION:-dev}"
 
+# MCP-RELAY-NOTIFY-OVERRIDE-V2: 静态校验必须在停旧进程/注释 cron 等破坏性
+# 步骤之前 fail-loud；此前只有末尾 --live，校验失败时旧服务已被拆掉。
+log "=== 0a. mcp-relay override 静态校验（破坏性步骤之前）==="
+python3 deploy/check_mcp_relay_override.py
+
 log "=== 0. 当前会话（切之前先看一眼）==="
 ~/.local/bin/bridge sched leases 2>&1 | head -15 || true
 
@@ -92,6 +97,9 @@ for p in 18990 18995 18771 8765 8767 18881 19002; do
 done
 curl -fsS http://127.0.0.1:18995/healthz >/dev/null 2>&1 && log "  mcp-bridge /healthz OK" || log "  mcp-bridge /healthz FAIL"
 curl -fsS http://127.0.0.1:18881/v1/health >/dev/null 2>&1 && log "  relay 18881 /v1/health OK" || log "  relay 18881 /v1/health FAIL"
-log "=== 5. mcp-relay override 固化校验 ==="
-$SUDO python3 deploy/check_mcp_relay_override.py --live
+log "=== 5. mcp-relay override 固化校验（失败即整脚本失败）==="
+$SUDO python3 deploy/check_mcp_relay_override.py --live || {
+  log "ERROR: mcp-relay override --live 校验失败；lane_notify/check_user_feedback 工具表不完整，拒绝静默降级，请按 README 重建后重试"
+  exit 1
+}
 log "done. 日志：sudo docker compose -f deploy/docker/compose.control.yml logs -f <service>"

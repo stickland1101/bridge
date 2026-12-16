@@ -111,7 +111,16 @@ python3 deploy/check_mcp_relay_override.py --live
 加 `--live` 会进容器核对 `/usr/local/bin/codeg-mcp-workspace` 的 sha256 与仓内
 `deploy/codeg-mcp-workspace.py` 一致，且 `WORKSPACE_NAMES` 含 `lane_notify`、
 relay 的 `BLOCKED_TOOLS` 为三件套且不含 `lane_notify`。全栈重建仍用
-`bash deploy/docker/run-control-compose.sh`（末尾自动跑同一校验）。
+`bash deploy/docker/run-control-compose.sh`（先静态预检、末尾自动跑同一 `--live`
+校验，失败即整脚本失败）。
+
+缺失时 fail-loud（MCP-RELAY-NOTIFY-OVERRIDE-V2）：Dockerfile 构建期 grep 断言
+镜像内 aggregator 含 `lane_notify` 定义/handler 与 `check_user_feedback` 的
+`BROKER_TOOLS` 门；relay 本身默认 `CODEG_MCP_BIN` 即镜像内路径，启动时
+`aggregator_problems()` 校验缺失/不可执行/缺 handler/broker 门/`BLOCKED_TOOLS`
+封禁必备工具，任一命中即打日志退出不监听（不再是 TCP 健康检查绿但工具静默
+消失）。`CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK=1` 是显式测试/调试逃生口，
+生产 compose 禁止设置（静态校验会拦）。
 
 ## 密钥
 

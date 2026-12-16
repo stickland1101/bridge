@@ -75,6 +75,8 @@ func main() {
 		cmdLaneq(os.Args[2:])
 	case "db":
 		cmdDB(os.Args[2:])
+	case "backtest":
+		cmdBacktest(os.Args[2:])
 	case "branch":
 		cmdBranch(os.Args[2:])
 	case "mcp-bridge":
@@ -136,6 +138,7 @@ func usage() {
   bridge queue    list [-json]                           # exec -wait 跨进程票据
   bridge laneq    enqueue|list|cancel|serve ...          # lane 持久派发队列
   bridge db       health|migrate|import-laneq|import-relay|import-provider-status|cred-events|cred-denials|prune-cred-events  # 统一 DB（默认关闭；cred-* 只读查询）
+  bridge backtest plan -config FILE [-changed a,b] [-requests] # 候选树与 digest（只读规划）
   bridge branch   cleanup -source BRANCH [-merged-into beta] [-json] # 合入后删源分支 + ls-remote 复核
   bridge dispatch show <dispatch_id> [-json]              # 派发幂等：ledger 事件 + 完成收据（只读）
   bridge queue    list [-json]                           # exec/acp-remote 排队票据

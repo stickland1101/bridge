@@ -348,6 +348,8 @@ COPY deploy/claude-transcript-sync.py /usr/local/bin/claude-transcript-sync
 # 单文件挂载 deploy-overrides/codeg-mcp-workspace.py 才能拿到 lane_notify；按仓
 # 内文档重建 mcp-relay 时该挂载丢失，lane_notify 会静默消失。烘进镜像后重建
 # control 镜像 + recreate mcp-relay 自动带仓库当前工具表（含 lane_notify）。
+# 下方 chmod RUN 再 grep 断言 lane_notify 定义/handler 与 check_user_feedback
+# broker 门在镜像内（MCP-RELAY-NOTIFY-OVERRIDE-V2），缺失直接构建失败。
 COPY deploy/codeg-mcp-workspace.py /usr/local/bin/codeg-mcp-workspace
 # 上述两个脚本都 `import executor_target`（配置驱动的执行端目标解析）；脚本以
 # /usr/local/bin/<script> 运行时 sys.path 含脚本目录，模块必须安装在同一目录，
@@ -376,6 +378,10 @@ RUN chmod 0755 /usr/local/bin/bridge /usr/local/bin/a2a-server /usr/local/bin/co
     && test -x /opt/bridge/acp-bun/claude-agent-acp \
     && test -x /opt/bridge/acp-bun/claude \
     && test -x /usr/local/bin/codeg-mcp-workspace \
+    && grep -q '"name": "lane_notify"' /usr/local/bin/codeg-mcp-workspace \
+    && grep -q 'def lane_notify(' /usr/local/bin/codeg-mcp-workspace \
+    && grep -q 'check_user_feedback' /usr/local/bin/codeg-mcp-workspace \
+    && grep -q 'BROKER_TOOLS' /usr/local/bin/codeg-mcp-workspace \
     && test -x /usr/local/bin/cred-key \
     && test -x /usr/local/bin/cred-broker \
     && test -x /usr/local/bin/cred-lease \

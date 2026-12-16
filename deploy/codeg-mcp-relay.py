@@ -31,7 +31,11 @@ SECRET_FILE = os.environ.get("CODEG_MCP_RELAY_SECRET_FILE",
                              "/home/collin/.local/state/bridge/mcp-relay.secret")
 LOG_FILE = os.environ.get("CODEG_MCP_RELAY_LOG",
                           "/home/collin/.local/state/bridge/mcp-relay.log")
-MCP_BIN = os.environ.get("CODEG_MCP_BIN", "/home/collin/.local/bin/codeg-mcp-workspace")
+# MCP-RELAY-NOTIFY-OVERRIDE-V2: 默认指向 control 镜像内烘入的 aggregator，
+# 不再回落到宿主 ~/.local/bin wrapper / 控制面旧 checkout 单文件挂载。
+# compose.control.yml 仍显式设置同一路径；宿主裸跑（offload-keepalive 历史
+# 路径）必须显式 CODEG_MCP_BIN=/home/collin/.local/bin/codeg-mcp-workspace。
+MCP_BIN = os.environ.get("CODEG_MCP_BIN", "/usr/local/bin/codeg-mcp-workspace")
 MAX_HEADER = 64 * 1024
 
 # 连接上限（MCP-RELAY-CONN-LIMIT-0100）：
@@ -417,6 +421,68 @@ BLOCKED_TOOLS = frozenset(
     ).split(",") if t.strip()
 )
 MAX_LINE = 16 * 1024 * 1024
+
+# --- 启动 fail-loud 门（MCP-RELAY-NOTIFY-OVERRIDE-V2）---
+# 此前 relay 不校验 aggregator 就直接 listen：镜像缺文件/旧 override 盖住
+# 工具表时 TCP 健康检查照样绿、lane_notify 静默消失，lane 只在事后发现
+# 工具不存在。现在 main() 先过 aggregator_problems()，有问题打日志并退出
+# （容器反复重启 -> 不健康），绝不带残缺工具表对外服务。
+# check_user_feedback 的定义在原生 codeg-mcp 子进程里（relay 子进程
+# CODEG_MCP_BIN=/usr/local/bin/codeg-mcp 挂载），aggregator 侧的契约是
+# BROKER_TOOLS 含它（socket 缺失时本地清晰报错而非 os error 2 静默透传），
+# 且 relay BLOCKED_TOOLS 不得封它。显式 CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK=1
+# 仅供假 bin 单测/本地调试；compose.control.yml 禁止设置它（静态校验把关）。
+SKIP_AGGREGATOR_CHECK_ENV = "CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK"
+REQUIRED_TOOLS = ("lane_notify", "check_user_feedback")
+
+
+def aggregator_problems(mcp_bin=None, blocked=None):
+    """Return startup-blocking problems with MCP_BIN/BLOCKED_TOOLS ([] = OK).
+
+    Pure text/stat inspection: never executes the aggregator, so it is
+    safe (and cheap) before every listen and in unit tests with temp
+    fixture files.
+    """
+    import re
+    path = MCP_BIN if mcp_bin is None else mcp_bin
+    blocked_set = BLOCKED_TOOLS if blocked is None else frozenset(blocked)
+    problems = []
+    for tool in REQUIRED_TOOLS:
+        if tool in blocked_set:
+            problems.append(
+                "BLOCKED_TOOLS blocks required tool %s "
+                "(CODEG_MCP_RELAY_BLOCKED_TOOLS=%s)"
+                % (tool, ",".join(sorted(blocked_set))))
+    if not path or not os.path.isfile(path):
+        problems.append(
+            "CODEG_MCP_BIN=%r does not exist; rebuild the control image "
+            "(Dockerfile COPYs deploy/codeg-mcp-workspace.py to "
+            "/usr/local/bin/codeg-mcp-workspace) and recreate mcp-relay"
+            % (path,))
+        return problems
+    if not os.access(path, os.X_OK):
+        problems.append("CODEG_MCP_BIN=%r is not executable" % (path,))
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            text = fh.read(4 * 1024 * 1024)
+    except OSError as exc:
+        problems.append("cannot read CODEG_MCP_BIN=%r: %s" % (path, exc))
+        return problems
+    if not re.search(r'"name"\s*:\s*"lane_notify"', text):
+        problems.append(
+            "aggregator %s lacks lane_notify tool definition "
+            '("name": "lane_notify" in WORKSPACE_TOOLS)' % path)
+    if not re.search(r"def\s+lane_notify\s*\(", text):
+        problems.append("aggregator %s lacks lane_notify handler (def lane_notify)" % path)
+    if not re.search(r'name\s*==\s*[\'"]lane_notify[\'"]', text):
+        problems.append(
+            "aggregator %s lacks lane_notify dispatch (name == \"lane_notify\")" % path)
+    broker = re.search(r"BROKER_TOOLS\s*=\s*(?:frozenset\s*\()?\{([^}]*)\}", text)
+    if not broker or "check_user_feedback" not in broker.group(1):
+        problems.append(
+            "aggregator %s BROKER_TOOLS lacks check_user_feedback "
+            "(broker-tool gate definition)" % path)
+    return problems
 
 # 沙箱声明（GUGU-ASK-SANDBOX）：lane 可调工具/可访域名以声明为准。
 # CODEG_MCP_RELAY_LANE_DECLARATION 指向一份 JSON：
@@ -1338,6 +1404,22 @@ def handle(conn, addr, errlog, limiter=None, slot=None):
 
 
 def main():
+    # Fail-loud startup gate (see aggregator_problems): never listen with a
+    # missing/stale aggregator or BLOCKED_TOOLS that strips lane_notify /
+    # check_user_feedback -- that failure mode was silent tool loss behind a
+    # green TCP healthcheck.
+    if os.environ.get(SKIP_AGGREGATOR_CHECK_ENV, "").strip() == "1":
+        log("WARNING: %s=1 set; aggregator startup check SKIPPED "
+            "(explicit opt-out for tests/debug only)" % SKIP_AGGREGATOR_CHECK_ENV)
+    else:
+        problems = aggregator_problems()
+        if problems:
+            for problem in problems:
+                log("ERROR: mcp-relay aggregator check failed: %s" % problem)
+            log("refusing to listen with an incomplete aggregator; "
+                "rebuild control image + recreate mcp-relay "
+                "(see deploy/docker/README.control-compose.md)")
+            return 1
     try:
         threading.stack_size(THREAD_STACK)
     except (ValueError, RuntimeError):
@@ -1403,4 +1485,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

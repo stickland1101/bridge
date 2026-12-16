@@ -38,8 +38,9 @@ func cmdDB(args []string) {
 	credSinceMS := fs.Int64("since-ms", 0, "cred-events/cred-denials: 起始 epoch ms（0=不限/默认窗口见子命令）")
 	credUntilMS := fs.Int64("until-ms", 0, "cred-events/cred-denials: 结束 epoch ms（0=不限）")
 	credLimit := fs.Int("limit", 0, "cred-events/cred-denials: 行数上限（默认 200，clamp 2000）")
-	pruneMaxAgeDays := fs.Int64("max-age-days", 0, "prune-cred-events: 最大保留天数（0=默认 90 天）")
-	pruneMaxRows := fs.Int64("max-rows", 0, "prune-cred-events: 最大保留行数（0=默认 1000000）")
+	pruneMaxAgeDays := fs.Int64("max-age-days", 0, "prune-cred-events/prune-events: 最大保留天数（0=默认 90 天 cred / 30 天 info events）")
+	pruneSevereAgeDays := fs.Int64("max-severe-age-days", 0, "prune-events: warn/error/critical 最大保留天数（0=默认 90 天）")
+	pruneMaxRows := fs.Int64("max-rows", 0, "prune-cred-events/prune-events: 最大保留行数（0=默认 1000000）")
 
 	flagArgs, rest := splitFlags(args, "json", "dry-run")
 	fs.Parse(flagArgs)
@@ -65,6 +66,8 @@ func cmdDB(args []string) {
 		dbCredDenials(*dbPath, *credLane, *credRepo, *credRef, *credEntry, *credSinceMS, *credUntilMS, *credLimit, *jsonOut)
 	case "prune-cred-events":
 		dbPruneCredEvents(*dbPath, *pruneMaxAgeDays, *pruneMaxRows, *dryRun, *jsonOut)
+	case "prune-events":
+		dbPruneEvents(*dbPath, *pruneMaxAgeDays, *pruneSevereAgeDays, *pruneMaxRows, *dryRun, *jsonOut)
 	case "help", "-h", "--help":
 		dbUsage(os.Stdout)
 	default:
@@ -72,14 +75,14 @@ func cmdDB(args []string) {
 		dbUsage(os.Stderr)
 		os.Exit(2)
 	}
-	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "cred-events" && sub != "cred-denials" && sub != "prune-cred-events" {
+	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "cred-events" && sub != "cred-denials" && sub != "prune-cred-events" && sub != "prune-events" {
 		fmt.Fprintf(os.Stderr, "db %s 不接受位置参数: %s\n", sub, strings.Join(rest, " "))
 		os.Exit(2)
 	}
 }
 
 func dbUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge db <health|migrate|import-laneq|import-relay|import-provider-status|cred-events|cred-denials|prune-cred-events> [flags]
+	fmt.Fprint(w, `用法: bridge db <health|migrate|import-laneq|import-relay|import-provider-status|cred-events|cred-denials|prune-cred-events|prune-events> [flags]
 
 health                 [-db PATH] [-json]           只读打开并检查 schema/状态；不创建、不迁移
 migrate                [-db PATH] [-json]           创建/升级统一 DB（显式命令）
@@ -96,6 +99,8 @@ cred-denials           [-db PATH] [-lane X] [-repo X] [-ref X] [-entry X] [-sinc
                        只读拒绝分布聚合 by code/reason/entry/lane/repo/ref（缺失 DB=空态）
 prune-cred-events      [-db PATH] [-max-age-days N] [-max-rows N] [-dry-run] [-json]
                        双限保留清理：先删超龄（默认 90 天），再删超行数最旧行（默认 1000000 行）
+prune-events           [-db PATH] [-max-age-days N] [-max-severe-age-days N] [-max-rows N] [-dry-run] [-json]
+                       通用 events 双限清理：debug/info 默认 30 天、warn/error/critical 默认 90 天，再删超行数最旧行
 
 默认 DB: `+bridgedb.DefaultPath()+`
 phase 1 默认全部关闭：组件只在 BRIDGE_DB_ENABLE/BRIDGE_DB_DUAL_WRITE/BRIDGE_DB
@@ -526,6 +531,54 @@ func dbPruneCredEvents(dbPath string, maxAgeDays, maxRows int64, dryRun, jsonOut
 	}
 	fmt.Printf("db: %s cutoff=%d max_age_ms=%d max_rows=%d dry-run=%v\ndeleted_by_age=%d deleted_by_cap=%d deleted_total=%d remaining=%d\n",
 		st.Path(), res.CutoffMS, res.MaxAgeMS, res.MaxRows, res.DryRun, res.DeletedByAge, res.DeletedByCap, res.DeletedTotal, res.Remaining)
+}
+
+func dbPruneEvents(dbPath string, maxAgeDays, maxSevereAgeDays, maxRows int64, dryRun, jsonOut bool) {
+	if maxAgeDays < 0 || maxSevereAgeDays < 0 || maxRows < 0 {
+		dbImportErr("prune-events", fmt.Errorf("max-age-days/max-severe-age-days/max-rows must be >= 0"), jsonOut)
+	}
+	maxAgeMS := bridgedb.DefaultEventRetentionMaxAgeMS
+	if maxAgeDays > 0 {
+		maxAgeMS = maxAgeDays * int64(24*time.Hour/time.Millisecond)
+	}
+	maxSevereAgeMS := bridgedb.DefaultEventRetentionMaxSevereAgeMS
+	if maxSevereAgeDays > 0 {
+		maxSevereAgeMS = maxSevereAgeDays * int64(24*time.Hour/time.Millisecond)
+	}
+	if maxRows == 0 {
+		maxRows = bridgedb.DefaultEventRetentionMaxRows
+	}
+	policy := bridgedb.EventRetentionPolicy{MaxAgeMS: maxAgeMS, MaxSevereAgeMS: maxSevereAgeMS, MaxRows: maxRows, DryRun: dryRun}
+	if _, err := os.Stat(dbPath); err != nil {
+		if !os.IsNotExist(err) {
+			dbImportErr("prune-events", err, jsonOut)
+		}
+		res := bridgedb.EventPruneResult{MaxAgeMS: maxAgeMS, MaxSevereAgeMS: maxSevereAgeMS, MaxRows: maxRows, DryRun: dryRun}
+		if jsonOut {
+			writeJSON(os.Stdout, map[string]any{"ok": true, "db_path": dbPath, "missing_db": true, "prune": res})
+		} else {
+			fmt.Printf("db: %s (missing: empty state, nothing created)\ndeleted: 0 remaining: 0\n", dbPath)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	store, err := bridgedb.Open(ctx, bridgedb.Options{Path: dbPath, Role: "db-cli"})
+	if err != nil {
+		dbImportErr("prune-events", err, jsonOut)
+	}
+	defer store.Close()
+	res, err := store.PruneEvents(ctx, policy)
+	if err != nil {
+		dbImportErr("prune-events", err, jsonOut)
+	}
+	if jsonOut {
+		writeJSON(os.Stdout, map[string]any{"ok": true, "db_path": store.Path(), "missing_db": false, "prune": res})
+		return
+	}
+	fmt.Printf("db: %s cutoff=%d severe_cutoff=%d max_age_ms=%d max_severe_age_ms=%d max_rows=%d dry-run=%v\ndeleted_by_age=%d deleted_by_severe_age=%d deleted_by_cap=%d deleted_total=%d remaining=%d\n",
+		store.Path(), res.CutoffMS, res.SevereCutoffMS, res.MaxAgeMS, res.MaxSevereAgeMS, res.MaxRows, res.DryRun,
+		res.DeletedByAge, res.DeletedBySevereAge, res.DeletedByCap, res.DeletedTotal, res.Remaining)
 }
 
 func dbImportErr(sub string, err error, jsonOut bool) {

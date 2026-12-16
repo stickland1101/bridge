@@ -160,6 +160,7 @@ func TestRunTargetsReleasesInflightOnBindSuccess(t *testing.T) {
 	lease := newFakeLease(t, "lease-a", root)
 	local := filepath.Join(root, "local")
 	remote := filepath.Join(root, "remote-work")
+	readyCheckout(t, remote)
 	if err := os.MkdirAll(local, 0o755); err != nil {
 		t.Fatal(err)
 	}

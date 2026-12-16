@@ -17,7 +17,9 @@ This test exercises the static check and proves mutations are caught.
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -37,9 +39,20 @@ _FIXTURE_FILES = (
     "deploy/docker/Dockerfile",
     "deploy/docker/compose.control.yml",
     "deploy/docker/README.control-compose.md",
+    "deploy/docker/run-control-compose.sh",
     "deploy/codeg-mcp-workspace.py",
     "deploy/codeg-mcp-relay.py",
+    # relay.py (and the aggregator loader subprocess) import executor_target
+    # from the script dir; without it fixtures fail to load and relay
+    # mutations pass vacuously on the load-error text.
+    "deploy/executor_target.py",
 )
+
+# Relay startup gate (V2): load the real relay module for aggregator_problems.
+_relay_spec = importlib.util.spec_from_file_location(
+    "relay_override_v2", _HERE / "codeg-mcp-relay.py")
+relay = importlib.util.module_from_spec(_relay_spec)
+_relay_spec.loader.exec_module(relay)
 
 
 class McpRelayOverridePersistTest(unittest.TestCase):
@@ -54,6 +67,21 @@ class McpRelayOverridePersistTest(unittest.TestCase):
         blocked = check._relay_default_blocked(_HERE / "codeg-mcp-relay.py")
         self.assertEqual(blocked, set(check.EXPECTED_BLOCKED))
         self.assertNotIn("lane_notify", blocked)
+        self.assertNotIn("check_user_feedback", blocked)
+
+    def test_aggregator_broker_gate_covers_check_user_feedback(self):
+        facts = check._aggregator_facts(_HERE / "codeg-mcp-workspace.py")
+        self.assertIn("check_user_feedback", facts["broker_tools"])
+        self.assertTrue(facts["lane_notify_callable"])
+        self.assertNotIn("lane_notify", facts["retired_tools"])
+        self.assertNotIn("check_user_feedback", facts["retired_tools"])
+
+    def test_relay_default_mcp_bin_is_baked_path(self):
+        text = (_HERE / "codeg-mcp-relay.py").read_text(encoding="utf-8")
+        self.assertIn(
+            'os.environ.get("CODEG_MCP_BIN", "%s")' % check.BAKED_PATH, text)
+        self.assertNotIn(
+            'os.environ.get("CODEG_MCP_BIN", "/home/collin/.local/bin/', text)
 
     def test_docs_document_rebuild_and_live_check(self):
         readme = (_HERE / "docker" / "README.control-compose.md").read_text(
@@ -137,20 +165,84 @@ class McpRelayOverridePersistTest(unittest.TestCase):
             '"workspace_bash,workspace_sync,workspace_control_bash,lane_notify"')
         self.assertTrue(any("BLOCKED_TOOLS" in e for e in errors), errors)
 
+    # --- V2 mutations: gaps the pre-V2 check silently passed ---
+
+    def test_mutation_relay_default_host_bin_is_detected(self):
+        errors = self._mutate(
+            "deploy/codeg-mcp-relay.py",
+            'os.environ.get("CODEG_MCP_BIN", "/usr/local/bin/codeg-mcp-workspace")',
+            'os.environ.get("CODEG_MCP_BIN", "/home/collin/.local/bin/codeg-mcp-workspace")')
+        self.assertTrue(any("CODEG_MCP_BIN default" in e for e in errors), errors)
+
+    def test_mutation_removing_startup_gate_is_detected(self):
+        errors = self._mutate(
+            "deploy/codeg-mcp-relay.py",
+            "def aggregator_problems",
+            "def aggregator_problems_disabled")
+        self.assertTrue(any("aggregator_problems" in e for e in errors), errors)
+
+    def test_mutation_removing_broker_check_user_feedback_is_detected(self):
+        errors = self._mutate(
+            "deploy/codeg-mcp-workspace.py",
+            '{"check_user_feedback", "get_session_info"}',
+            '{"get_session_info"}')
+        self.assertTrue(any("BROKER_TOOLS lacks check_user_feedback" in e
+                            for e in errors), errors)
+
+    def test_mutation_removing_lane_notify_dispatch_is_detected(self):
+        errors = self._mutate(
+            "deploy/codeg-mcp-workspace.py",
+            'if name == "lane_notify":',
+            'if name == "lane_notify_disabled":')
+        self.assertTrue(any("lane_notify dispatch" in e for e in errors), errors)
+
+    def test_mutation_relay_default_blocking_check_user_feedback_is_detected(self):
+        errors = self._mutate(
+            "deploy/codeg-mcp-relay.py",
+            '"workspace_bash,workspace_sync,workspace_control_bash"',
+            '"workspace_bash,workspace_sync,workspace_control_bash,check_user_feedback"')
+        self.assertTrue(any("check_user_feedback" in e for e in errors), errors)
+
+    def test_mutation_dockerfile_grep_smoke_missing_is_detected(self):
+        errors = self._mutate(
+            "deploy/docker/Dockerfile",
+            "    && grep -q '\"name\": \"lane_notify\"' /usr/local/bin/codeg-mcp-workspace \\\n",
+            "")
+        self.assertTrue(any("build-time grep" in e for e in errors), errors)
+
+    def test_mutation_compose_skipping_startup_gate_is_detected(self):
+        errors = self._mutate(
+            "deploy/docker/compose.control.yml",
+            "      CODEG_MCP_BIN: /usr/local/bin/codeg-mcp-workspace\n",
+            "      CODEG_MCP_BIN: /usr/local/bin/codeg-mcp-workspace\n"
+            "      CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK: \"1\"\n")
+        self.assertTrue(any("SKIP_AGGREGATOR_CHECK" in e for e in errors), errors)
+
+    def test_mutation_run_script_preflight_missing_is_detected(self):
+        errors = self._mutate(
+            "deploy/docker/run-control-compose.sh",
+            "python3 deploy/check_mcp_relay_override.py\n",
+            "")
+        self.assertTrue(any("preflight static check" in e for e in errors), errors)
+
     def test_live_check_fails_closed_when_container_missing(self):
         # A nonexistent container must be a hard failure, never a silent pass.
         errors = check.live_errors("definitely-no-such-mcp-relay-container", _REPO)
         self.assertNotEqual([], errors)
 
     def _fake_live_run(self, container, sha256, tools, blocked, env_blocked=None,
-                       extra_mounts=None):
+                       extra_mounts=None, broker_tools=None,
+                       lane_notify_callable=True, env_skip_check=False):
+        env_list = [
+            "CODEG_MCP_BIN=" + check.BAKED_PATH,
+            "CODEG_MCP_RELAY_BLOCKED_TOOLS=" + (
+                env_blocked if env_blocked is not None
+                else ",".join(check.EXPECTED_BLOCKED)),
+        ]
+        if env_skip_check:
+            env_list.append("CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK=1")
         inspect_doc = [{
-            "Config": {"Env": [
-                "CODEG_MCP_BIN=" + check.BAKED_PATH,
-                "CODEG_MCP_RELAY_BLOCKED_TOOLS=" + (
-                    env_blocked if env_blocked is not None
-                    else ",".join(check.EXPECTED_BLOCKED)),
-            ]},
+            "Config": {"Env": env_list},
             "Mounts": [
                 {"Source": "/tmp"},
                 {"Source": "/usr/local/bin/codeg-mcp"},
@@ -160,6 +252,9 @@ class McpRelayOverridePersistTest(unittest.TestCase):
         probe = {
             "sha256": sha256,
             "workspace_tools": tools,
+            "broker_tools": (list(check.REQUIRED_BROKER_TOOLS)
+                             if broker_tools is None else broker_tools),
+            "lane_notify_callable": lane_notify_callable,
             "blocked_tools": blocked,
         }
 
@@ -211,6 +306,118 @@ class McpRelayOverridePersistTest(unittest.TestCase):
             ["delegate_to_agent", "lane_notify"], blocked,
             env_blocked=",".join(blocked))
         self.assertTrue(any("lane_notify" in e for e in errors), errors)
+
+    def test_live_check_detects_missing_broker_check_user_feedback(self):
+        errors = self._fake_live_run(
+            "bridge-mcp-relay", self._repo_sha(),
+            ["delegate_to_agent", "lane_notify"], list(check.EXPECTED_BLOCKED),
+            broker_tools=["get_session_info"])
+        self.assertTrue(any("BROKER_TOOLS lacks check_user_feedback" in e
+                            for e in errors), errors)
+
+    def test_live_check_detects_missing_lane_notify_handler(self):
+        errors = self._fake_live_run(
+            "bridge-mcp-relay", self._repo_sha(),
+            ["delegate_to_agent", "lane_notify"], list(check.EXPECTED_BLOCKED),
+            lane_notify_callable=False)
+        self.assertTrue(any("lane_notify handler" in e for e in errors), errors)
+
+    def test_live_check_detects_skipped_startup_gate(self):
+        errors = self._fake_live_run(
+            "bridge-mcp-relay", self._repo_sha(),
+            ["delegate_to_agent", "lane_notify"], list(check.EXPECTED_BLOCKED),
+            env_skip_check=True)
+        self.assertTrue(any("SKIP_AGGREGATOR_CHECK" in e for e in errors), errors)
+
+    def test_live_check_detects_blocked_check_user_feedback(self):
+        blocked = list(check.EXPECTED_BLOCKED) + ["check_user_feedback"]
+        errors = self._fake_live_run(
+            "bridge-mcp-relay", self._repo_sha(),
+            ["delegate_to_agent", "lane_notify"], blocked,
+            env_blocked=",".join(blocked))
+        self.assertTrue(any("check_user_feedback" in e for e in errors), errors)
+
+
+class RelayStartupGateTest(unittest.TestCase):
+    """aggregator_problems(): relay main() refuse-to-listen gate (V2)."""
+
+    _GOOD = (
+        "BROKER_TOOLS = frozenset({\"check_user_feedback\", \"get_session_info\"})\n"
+        "def lane_notify(args):\n    pass\n"
+        "WORKSPACE_TOOLS = [{\"name\": \"lane_notify\"}]\n"
+        "if name == \"lane_notify\":\n    pass\n"
+    )
+
+    def _fixture_bin(self, text=None, executable=True):
+        tmp = tempfile.TemporaryDirectory(prefix="relay-gate-test-")
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "codeg-mcp-workspace"
+        path.write_text(self._GOOD if text is None else text, encoding="utf-8")
+        path.chmod(0o755 if executable else 0o644)
+        return str(path)
+
+    def test_repo_aggregator_passes_gate(self):
+        # Repo checkout file is 0644; the baked image copy is chmod 0755.
+        # Copy to a temp executable fixture to mirror the image layout.
+        tmp = tempfile.TemporaryDirectory(prefix="relay-gate-repo-")
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "codeg-mcp-workspace"
+        path.write_bytes((_HERE / "codeg-mcp-workspace.py").read_bytes())
+        path.chmod(0o755)
+        problems = relay.aggregator_problems(
+            str(path), blocked=set(check.EXPECTED_BLOCKED))
+        self.assertEqual([], problems)
+
+    def test_good_fixture_passes(self):
+        self.assertEqual([], relay.aggregator_problems(self._fixture_bin()))
+
+    def test_missing_bin_fails_loud(self):
+        problems = relay.aggregator_problems("/nonexistent/codeg-mcp-workspace")
+        self.assertTrue(any("does not exist" in p for p in problems), problems)
+
+    def test_non_executable_bin_fails(self):
+        problems = relay.aggregator_problems(self._fixture_bin(executable=False))
+        self.assertTrue(any("not executable" in p for p in problems), problems)
+
+    def test_missing_dispatch_fails(self):
+        text = self._GOOD.replace('if name == "lane_notify":',
+                                  'if name == "other":')
+        problems = relay.aggregator_problems(self._fixture_bin(text))
+        self.assertTrue(any("dispatch" in p for p in problems), problems)
+
+    def test_missing_broker_gate_fails(self):
+        text = self._GOOD.replace('"check_user_feedback", ', "")
+        problems = relay.aggregator_problems(self._fixture_bin(text))
+        self.assertTrue(any("BROKER_TOOLS lacks check_user_feedback" in p
+                            for p in problems), problems)
+
+    def test_blocked_required_tools_fail(self):
+        for tool in ("lane_notify", "check_user_feedback"):
+            problems = relay.aggregator_problems(
+                self._fixture_bin(), blocked={tool})
+            self.assertTrue(
+                any("blocks required tool %s" % tool in p for p in problems),
+                problems)
+
+    def test_main_refuses_to_listen_with_missing_aggregator(self):
+        # Scriptmock: real relay entrypoint must exit nonzero *before*
+        # listening when CODEG_MCP_BIN is gone -- not serve a green TCP
+        # port with a silently empty tool list.
+        with tempfile.TemporaryDirectory(prefix="relay-main-test-") as td:
+            env = dict(os.environ)
+            env.update({
+                "CODEG_MCP_BIN": os.path.join(td, "no-such-aggregator"),
+                "CODEG_MCP_RELAY_LOG": os.path.join(td, "relay.log"),
+                "CODEG_MCP_RELAY_SECRET_FILE": os.path.join(td, "relay.secret"),
+                "CODEG_MCP_RELAY_LISTEN": "127.0.0.1:18990",
+            })
+            env.pop("CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK", None)
+            res = subprocess.run(
+                [sys.executable, str(_HERE / "codeg-mcp-relay.py")],
+                env=env, capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(0, res.returncode, res.stdout + res.stderr)
+            self.assertIn("aggregator check failed",
+                          res.stdout + res.stderr)
 
 
 if __name__ == "__main__":

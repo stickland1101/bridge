@@ -41,10 +41,12 @@ const (
 	WaitReasonLeaseExpiring        = "lease_expiring"
 	WaitReasonLeaseDraining        = "lease_draining"
 	WaitReasonLeaseDegraded        = "lease_degraded"
-	WaitReasonCooldown             = "cooldown"
-	WaitReasonAgentUnsupported     = "agent_unsupported"
-	WaitReasonRemoteDisabled       = "remote_disabled"
-	WaitReasonAffinityWait         = "affinity_wait"
+	// 放置前 checkout 就绪门：目标工作区缺 .git/origin/HEAD 或 origin 不可达。
+	WaitReasonCheckoutNotReady = "checkout_not_ready"
+	WaitReasonCooldown         = "cooldown"
+	WaitReasonAgentUnsupported = "agent_unsupported"
+	WaitReasonRemoteDisabled   = "remote_disabled"
+	WaitReasonAffinityWait     = "affinity_wait"
 	// PIN-1 pin 原因码：strict 候选过滤未命中 / 代次不符 / strict 排队超时。
 	WaitReasonPinMismatch   = "pin_mismatch"
 	WaitReasonPinGeneration = "pin_generation_mismatch"
@@ -88,6 +90,8 @@ func WaitReasonText(code string) string {
 		return "Colab 租约正在排空"
 	case WaitReasonLeaseDegraded:
 		return "Colab 租约已降级"
+	case WaitReasonCheckoutNotReady:
+		return "工作区结账未就绪（缺 .git/origin/HEAD 或 origin 不可达）"
 	case WaitReasonCooldown:
 		return "后端冷却中"
 	case WaitReasonAgentUnsupported:
@@ -126,6 +130,7 @@ var waitReasonPriority = []string{
 	WaitReasonLeaseExpiring,
 	WaitReasonLeaseDraining,
 	WaitReasonLeaseDegraded,
+	WaitReasonCheckoutNotReady,
 	WaitReasonCooldown,
 	WaitReasonRemoteDisabled,
 	WaitReasonAgentUnsupported,

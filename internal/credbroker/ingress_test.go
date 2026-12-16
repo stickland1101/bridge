@@ -42,7 +42,7 @@ func TestDataPlaneIngressPrefix(t *testing.T) {
 		}
 	}
 
-	gitPath := "/v1/git/git%2Ftest/owner/demo.git/info/refs?service=git-upload-pack"
+	gitPath := GitPathPrefix + "git%2Ftest/owner/demo.git/info/refs?service=git-upload-pack"
 	for _, path := range []string{gitPath, DataPathPrefix + gitPath} {
 		if code, body := get(path, ""); code != http.StatusUnauthorized {
 			t.Fatalf("%s without token = %d %q, want 401", path, code, body)
@@ -73,5 +73,49 @@ func TestDataPlaneIngressPrefix(t *testing.T) {
 	}
 	if strings.Contains(text, e.token) || strings.Contains(text, bundleTestSecret) {
 		t.Fatal("audit log contains a token or upstream secret")
+	}
+}
+
+// TestGitDataPlanePrefixes proves the direct /v1/git edge and the legacy
+// /v1/cred/v1/git alias are the same capability-checked relay: a real git
+// client can ls-remote through both, with the Bearer shape and with the Basic
+// shape a credential helper emits, using both the escaped and the
+// multi-segment entry spelling. Without a capability both prefixes refuse
+// before any upstream call.
+func TestGitDataPlanePrefixes(t *testing.T) {
+	e := newE2E(t, defaultE2EGrants())
+	want := e.bareRev("refs/heads/main")
+	if want == "" {
+		t.Fatal("fixture upstream main is missing")
+	}
+	repo := "owner/demo.git"
+	cases := []struct{ name, path, auth string }{
+		{"direct escaped bearer", GitPathPrefix + "git%2Ftest/" + repo, "Authorization: Bearer " + e.token},
+		{"prefixed escaped basic", DataPathPrefix + GitPathPrefix + "git%2Ftest/" + repo, "Authorization: Basic " + basicAuth("x-access-token", e.token)},
+		{"direct multi-segment bearer", GitPathPrefix + "git/test/" + repo, "Authorization: Bearer " + e.token},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := e.run("", "-c", "http.extraHeader="+tc.auth, "ls-remote", e.relay.URL+tc.path, "refs/heads/main")
+			if err != nil {
+				t.Fatalf("ls-remote: %v\n%s", err, out)
+			}
+			if !strings.Contains(out, want) {
+				t.Fatalf("ls-remote = %q, want main %s", out, want)
+			}
+		})
+	}
+	for _, prefix := range []string{GitPathPrefix, DataPathPrefix + GitPathPrefix} {
+		resp, err := http.Get(e.relay.URL + prefix + "git%2Ftest/" + repo + "/info/refs?service=git-upload-pack")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s without token = %d, want 401", prefix, resp.StatusCode)
+		}
+		if !strings.Contains(resp.Header.Get("WWW-Authenticate"), "Basic") {
+			t.Fatalf("%s challenge = %q, want Basic", prefix, resp.Header.Get("WWW-Authenticate"))
+		}
 	}
 }

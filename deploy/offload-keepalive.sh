@@ -46,6 +46,9 @@ kill_pidfile() { # pidfile  description
 if ! pid_alive "$STATE/mcp-relay.pid" 'codeg-mcp-relay' || ! tcp_open 127.0.0.1 18990; then
   # 进程不在，或还在但 18990 已不接连接（假死）：清掉再拉起。
   kill_pidfile "$STATE/mcp-relay.pid" relay
+  # 历史宿主裸跑路径：relay 默认 MCP_BIN 已改为镜像内路径，这里显式指向
+  # 宿主 wrapper（MCP-RELAY-NOTIFY-OVERRIDE-V2）；容器部署走 compose，不走本脚本。
+  CODEG_MCP_BIN="${CODEG_MCP_BIN:-/home/collin/.local/bin/codeg-mcp-workspace}" \
   nohup /home/collin/.local/bin/codeg-mcp-relay \
     >> "$STATE/mcp-relay.stdout" 2>&1 < /dev/null 9>&- &
   echo $! > "$STATE/mcp-relay.pid"

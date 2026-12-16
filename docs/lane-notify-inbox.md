@@ -207,3 +207,18 @@ python3 deploy/lane_inbox.py --json
 
 全栈重建用 `bash deploy/docker/run-control-compose.sh`（末尾自动跑同一校验）。
 回测清单见 `reports/lane-notify-inbox-20261212.md`。
+
+## 10.1 codeg-mcp/delegation socket 不可用时的行为（LANE-NOTIFY-SOCKET-V2）
+
+`lane_notify` 与 `workspace_*` 由 workspace 聚合器本地实现，不依赖
+codeg delegation socket。socket 缺失或原生 `codeg-mcp` 子进程退出时：
+
+- 聚合器记 `MCP-SOCKET-MISSING` / `MCP-DEGRADED` 并继续服务；
+  `initialize`、`tools/list`、`lane_notify` 仍可用；
+- broker/native 工具返回明确错误，不再让整个 MCP server 消失；
+- acp-remote 在 wrapper 已生效却丢了 `codeg-mcp` 条目时 fail-closed：
+  bootstrap 记 `MCP-LANE-PROVIDER-FAIL` 拒绝 `session/new`，迁移接管记
+  `MIGRATE-TAKEOVER-MCP-FAIL` 拒绝 `session/load`。
+
+事件落盘本身仍是 `~/.local/state/bridge/lane-inbox/<lane_id>/`；若聚合器
+整体不可用（relay 未下发），报告里必须写明 lane_notify 不可用。

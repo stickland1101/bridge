@@ -546,3 +546,55 @@ func TestWaitMCPWrapperReadyErrorIsExplicit(t *testing.T) {
 		}
 	}
 }
+
+// 新租约 bootstrap 回归：wrapper 已生效但 session/new 丢了 codeg-mcp
+// （lane_notify 的唯一提供方）时必须 fail-closed，而不是静默放行成
+// 一个只剩原生工具的会话（5591/5592）。
+func TestMCPReadyGateFailsClosedWhenLaneNotifyProviderMissing(t *testing.T) {
+	t.Setenv(mcpReadyGateEnv, "")
+	for _, tc := range []struct {
+		name string
+		mcp  string
+	}{
+		{"empty", `[]`},
+		{"native-only", `[{"name":"native","command":"/work/bin/native-mcp"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logf, logs := collectLogf()
+			r := &acpRunner{
+				cfg:  &acpConfig{remoteCwd: "/work", agent: "pi", trace: "trace-provider"},
+				f:    &acpFlags{mcpTunnel: true},
+				logf: logf,
+			}
+			r.mcpWrapperEffective.Store("/work/.bridge/bin/codeg-mcp")
+			line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":` + tc.mcp + `}}`)
+			err := r.mcpReadyGate(line)
+			if err == nil || !strings.Contains(err.Error(), "lane_notify") {
+				t.Fatalf("缺 codeg-mcp 应 fail-closed 并说明 lane_notify：%v", err)
+			}
+			joined := strings.Join(*logs, "\n")
+			if !strings.Contains(joined, "MCP-LANE-PROVIDER-FAIL") || !strings.Contains(joined, "trace-provider") {
+				t.Fatalf("应记显式失败日志：%v", *logs)
+			}
+		})
+	}
+}
+
+// 正向：codeg-mcp 在位时 provider 检查不误伤（无活动执行端时其余探活跳过）。
+func TestMCPReadyGateKeepsLaneNotifyProvider(t *testing.T) {
+	t.Setenv(mcpReadyGateEnv, "")
+	logf, logs := collectLogf()
+	r := &acpRunner{
+		cfg:  &acpConfig{remoteCwd: "/work", agent: "pi", trace: "trace-provider-ok"},
+		f:    &acpFlags{mcpTunnel: true},
+		logf: logf,
+	}
+	r.mcpWrapperEffective.Store("/work/.bridge/bin/codeg-mcp")
+	line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":[{"name":"codeg-mcp","command":"codeg-mcp"}]}}`)
+	if err := r.mcpReadyGate(line); err != nil {
+		t.Fatalf("codeg-mcp 在位不应失败：%v", err)
+	}
+	if strings.Contains(strings.Join(*logs, "\n"), "MCP-LANE-PROVIDER-FAIL") {
+		t.Fatalf("不应记 provider 失败：%v", *logs)
+	}
+}

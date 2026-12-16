@@ -5,13 +5,14 @@ Run:  python3 deploy/test_cred_ingress_config.py
 
 Checks (no nginx/docker daemon needed):
 
-  1. the repo-canonical ``code.stickland.top`` file has a ``/v1/cred/`` location
-     in BOTH the :80 and the :1443 server blocks, each proxying to the loopback
-     broker ``127.0.0.1:18996`` and rate-limiting with 429 (not nginx's default
-     503);
-  2. the path is forwarded unchanged (``proxy_pass http://127.0.0.1:18996;``,
-     no URI part) because the broker owns ``/v1/cred``. A stripping proxy would
-     also work, but the unchanged form keeps git's ``%2F`` entry separator;
+  1. the repo-canonical ``code.stickland.top`` file has both a ``/v1/cred/``
+     and a ``/v1/git/`` location in BOTH the :80 and the :1443 server blocks,
+     each proxying to the loopback broker ``127.0.0.1:18996`` and rate-limiting
+     with 429 (not nginx's default 503);
+  2. the paths are forwarded unchanged (``proxy_pass http://127.0.0.1:18996;``,
+     no URI part) because the broker owns ``/v1/cred`` and ``/v1/git``. A
+     stripping proxy would also work, but the unchanged form keeps git's
+     ``%2F`` entry separator;
   3. no admin listener, admin path, token, or ``Authorization`` header rewrite
      exists in the file: the broker answers admin/unknown paths with 404+audit;
   4. the 1443 listener keeps ``ssl proxy_protocol`` and both blocks stay paired;
@@ -52,6 +53,23 @@ def _server_blocks(text):
     return blocks
 
 
+def _locations(block):
+    """Return {path: raw location block} for the exact-prefix locations."""
+    out = {}
+    for m in re.finditer(r"(?m)^    location (?:= )?(\S+) \{", block):
+        start = block.index("{", m.start())
+        depth = 0
+        for i in range(start, len(block)):
+            if block[i] == "{":
+                depth += 1
+            elif block[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    out[m.group(1)] = block[m.start():i + 1]
+                    break
+    return out
+
+
 def _code_lines(text):
     """Drop comments so a comment that names a forbidden marker is not a hit."""
     return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
@@ -60,10 +78,9 @@ def _code_lines(text):
 def _canonical_errors(text):
     errors = []
     code = _code_lines(text)
-    if "limit_req_zone $binary_remote_addr zone=cred_data:" not in code:
-        errors.append("no cred_data limit_req_zone")
-    if "limit_conn_zone $binary_remote_addr zone=cred_conn:" not in code:
-        errors.append("no cred_conn limit_conn_zone")
+    for zone in ("cred_data", "cred_conn", "git_data", "git_conn"):
+        if "zone=%s:" % zone not in code:
+            errors.append("no %s limit zone" % zone)
     blocks = _server_blocks(code)
     if len(blocks) != 2:
         return errors + ["expected 2 server blocks, got %d" % len(blocks)]
@@ -73,30 +90,37 @@ def _canonical_errors(text):
     if "listen 127.0.0.1:1443 ssl proxy_protocol;" not in tls:
         errors.append("1443 block lost 'ssl proxy_protocol' (config-guard drift)")
     for label, block in ((":80", plain), (":1443", tls)):
-        if "location /v1/cred/ {" not in block:
-            errors.append("%s block has no /v1/cred/ location" % label)
-            continue
-        if "proxy_pass http://%s;" % _BROKER not in block:
-            errors.append("%s /v1/cred must proxy unchanged to %s" % (label, _BROKER))
-        for needle, why in (
-            ("limit_req zone=cred_data", "missing per-IP request limit"),
-            ("limit_conn cred_conn", "missing per-IP connection limit"),
-            ("limit_req_status 429;", "rate limit must answer 429"),
-            ("limit_conn_status 429;", "connection limit must answer 429"),
-            ("proxy_request_buffering off;", "large pushes must stream"),
+        locations = _locations(block)
+        for path, zone, conn in (
+            ("/v1/cred/", "cred_data", "cred_conn"),
+            ("/v1/git/", "git_data", "git_conn"),
         ):
-            if needle not in block:
-                errors.append("%s: %s" % (label, why))
-        if "Authorization" in block:
-            errors.append("%s: must not rewrite the lane Authorization header" % label)
-    if code.count("location = /v1/cred {") != 2:
-        errors.append("missing the /v1/cred -> /v1/cred/ redirect in both blocks")
-    if code.count(_BROKER) != 2:
-        errors.append("broker must appear exactly in the two data-plane locations")
+            loc = locations.get(path)
+            if loc is None:
+                errors.append("%s block has no %s location" % (label, path))
+                continue
+            if "proxy_pass http://%s;" % _BROKER not in loc:
+                errors.append("%s %s must proxy unchanged to %s" % (label, path, _BROKER))
+            for needle, why in (
+                ("limit_req zone=%s" % zone, "%s missing per-IP request limit" % path),
+                ("limit_conn %s" % conn, "%s missing per-IP connection limit" % path),
+                ("limit_req_status 429;", "%s rate limit must answer 429" % path),
+                ("limit_conn_status 429;", "%s connection limit must answer 429" % path),
+                ("proxy_request_buffering off;", "%s large pushes must stream" % path),
+            ):
+                if needle not in loc:
+                    errors.append("%s: %s" % (label, why))
+            if "Authorization" in loc:
+                errors.append("%s %s: must not rewrite the lane Authorization header" % (label, path))
+    for path in ("/v1/cred", "/v1/git"):
+        if code.count("location = %s {" % path) != 2:
+            errors.append("missing the %s -> %s/ redirect in both blocks" % (path, path))
+    if code.count(_BROKER) != 4:
+        errors.append("broker must appear exactly in the four data-plane locations")
     for bad in ("admin.sock", "cbt_", "master.key", "/v1/lease/bootstrap", "location /admin"):
         if bad in code:
             errors.append("canonical file mentions admin/secret marker %r" % bad)
-    if "path: ^/v1/cred(?:/.*)?$" not in text or "service: http://%s" % _BROKER not in text:
+    if "path: ^/v1/(?:cred|git)(?:/.*)?$" not in text or "service: http://%s" % _BROKER not in text:
         errors.append("missing the exact external Cloudflare ingress snippet")
     return errors
 
@@ -201,6 +225,10 @@ class CredIngressConfigTest(unittest.TestCase):
              "    location /admin { proxy_pass http://127.0.0.1:18996; }\n"
              "    location = /v1/cred {"),
             ("no rate limit", "        limit_req zone=cred_data burst=60 nodelay;", ""),
+            ("missing git route", "    location /v1/git/ {", "    location /v1/gitt/ {"),
+            ("git no rate limit", "        limit_req zone=git_data burst=120 nodelay;", ""),
+            ("git auth rewrite", "    location /v1/git/ {",
+             "    location /v1/git/ {\n        proxy_set_header Authorization \"Bearer fixed\";"),
             ("503 not 429", "        limit_req_status 429;", ""),
             ("strip prefix", "proxy_pass http://127.0.0.1:18996;",
              "proxy_pass http://127.0.0.1:18996/;"),

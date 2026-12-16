@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stickland1101/bridge/internal/credbroker"
+	"github.com/stickland1101/bridge/internal/credtools"
 )
 
 // shortSocketDir returns a short directory for the fixture's unix socket. A
@@ -326,6 +328,91 @@ func TestRunBootstrapDisabledPlane(t *testing.T) {
 	}
 	if caps := f.store.List(); len(caps) != 0 {
 		t.Fatalf("refused bootstrap minted %d caps", len(caps))
+	}
+}
+
+// TestRunWatchDuplicateLeavesOwnerFilesAlone pins the in-process duplicate
+// path: a second watch for the same lease/lane must exit with a reason before
+// writing (or later removing) the env/token files of the watcher that already
+// owns the lease.
+func TestRunWatchDuplicateLeavesOwnerFilesAlone(t *testing.T) {
+	f := newCLIFixture(t, true)
+	dir := t.TempDir()
+	specPath := writeDecl(t, dir)
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A copy at another path: the duplicate then shares no watch-lock file with
+	// the owner and really reaches the in-process watcher check.
+	spec2 := filepath.Join(dir, "lease-copy.json")
+	if err := os.WriteFile(spec2, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := credbroker.NewLeaseClient(f.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := credtools.LoadLeaseSpecFile(specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := client.Bootstrap(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ownerDone := make(chan error, 1)
+	go func() { ownerDone <- owner.KeepAlive(ctx, time.Hour, nil) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for !credbroker.LeaseWatcherRunning(owner) {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("owner watcher never claimed its slot")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	env2 := filepath.Join(dir, "dup.env")
+	tok2 := filepath.Join(dir, "dup.token")
+	var out, errb bytes.Buffer
+	code := run(context.Background(), []string{
+		"watch", "-spec", spec2, "-broker-url", "http://127.0.0.1:18996",
+		"-env-out", env2, "-token-out", tok2,
+	}, envFunc(map[string]string{
+		credbroker.EnvLeaseBootstrap: "on",
+		"BRIDGE_CRED_ADMIN_SOCKET":   f.socket,
+	}), &out, &errb)
+
+	if code != 1 {
+		t.Fatalf("duplicate watch exit = %d, want 1 (stderr=%s)", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), "duplicate watcher") || !strings.Contains(errb.String(), "lease-cli") {
+		t.Fatalf("stderr %q does not name the duplicate watcher reason", errb.String())
+	}
+	// The rival token is revoked by token, not by lease: the owner (still
+	// running) keeps its active capability.
+	var active, revoked int
+	for _, cap := range f.store.List() {
+		switch cap.Status {
+		case credbroker.StatusActive:
+			active++
+		case credbroker.StatusRevoked:
+			revoked++
+		}
+	}
+	if active != 1 || revoked != 1 {
+		t.Fatalf("caps active/revoked = %d/%d, want 1/1 (owner active, rival revoked)", active, revoked)
+	}
+	for _, p := range []string{env2, tok2} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("duplicate watcher wrote/kept %s (it must leave the owner's files alone)", p)
+		}
+	}
+	cancel()
+	if err := <-ownerDone; err != nil {
+		t.Fatalf("owner KeepAlive: %v", err)
 	}
 }
 

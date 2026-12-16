@@ -51,6 +51,11 @@ const (
 	// selector use four exact leases instead of widening any lease to a
 	// wildcard repo.
 	envCredLeaseTokenMap = "BRIDGE_CRED_LEASE_TOKEN_MAP"
+	// envCredFolderRepoMap maps non-git workspaces to an exact repository so a
+	// task folder without a git origin (newapi on the control plane) still
+	// mints its own repo-bound capability instead of falling back to bridge.
+	// Inline JSON: {"version":1,"folders":{"/abs/folder":"owner/repo.git"}}.
+	envCredFolderRepoMap = "BRIDGE_CRED_FOLDER_REPO_MAP"
 
 	// Stage8: fail-closed capability-only mode. When on, the runner refuses
 	// to start (or to dispatch) unless a capability could be issued; it never
@@ -90,6 +95,9 @@ type credDispatchConfig struct {
 	// 0600 parent-lease token file. It is empty unless
 	// BRIDGE_CRED_LEASE_TOKEN_MAP is configured.
 	LeaseTokenFiles map[string]string
+	// FolderRepos maps an absolute non-git workspace folder to its exact
+	// repository. It is parsed from BRIDGE_CRED_FOLDER_REPO_MAP at startup.
+	FolderRepos map[string]string
 	// RepoPinned is true when BRIDGE_CRED_REPO explicitly names the repository.
 	// An explicit pin wins over the folder's origin; otherwise the declaration
 	// is only the fallback for non-git folders.
@@ -190,6 +198,10 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 		Repo: repo, Kind: strings.TrimSpace(decl.Kind),
 		TTL: ttl, MaxTTL: maxTTL, Grants: decl.Grants,
 	}
+	folderRepos, err := parseFolderRepoMap(getenv(envCredFolderRepoMap))
+	if err != nil {
+		return credDispatchConfig{}, fmt.Errorf("%s: %w", envCredFolderRepoMap, err)
+	}
 
 	mode := strings.ToLower(strings.TrimSpace(getenv(envCredDispatchMode)))
 	switch mode {
@@ -275,7 +287,8 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 	return credDispatchConfig{
 		AdminSocket: socket, BrokerURL: brokerURL, Spec: spec,
 		Mode: mode, LeaseTokenFile: leaseTokenFile, LeaseTokenFiles: leaseTokenFiles,
-		RepoPinned: repoPinned, CapabilityOnly: capabilityOnly,
+		FolderRepos: folderRepos,
+		RepoPinned:  repoPinned, CapabilityOnly: capabilityOnly,
 		LaneVersion: laneVersion,
 	}, nil
 }
@@ -533,19 +546,23 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 	// is an explicit operator pin. A failed resolution is never papered over
 	// with the declaration's token: that would turn a folder bug into an
 	// opaque broker 403.
-	selectedRepo, repoSource, rerr := selectDispatchRepo(ctx, r.cfg.localCwd, spec.Repo, d.cfg.RepoPinned)
+	sessionCwd := r.currentSessionCwd()
+	// A per-repo lease map or folder map makes the declaration an unsafe
+	// fallback: an unresolved workspace must not silently mint bridge.
+	multiRepo := len(d.cfg.LeaseTokenFiles) > 0 || len(d.cfg.FolderRepos) > 0
+	selectedRepo, repoSource, rerr := selectDispatchRepo(ctx, sessionCwd, r.cfg.localCwd, spec.Repo, d.cfg.RepoPinned, d.cfg.FolderRepos, multiRepo)
 	if rerr != nil {
-		d.logf("CRED-DISPATCH-REPO-ERR trace=%s folder=%s declared=%s err=%v",
-			r.cfg.trace, r.cfg.localCwd, spec.Repo, rerr)
+		d.logf("CRED-DISPATCH-REPO-ERR trace=%s session=%s folder=%s declared=%s err=%v",
+			r.cfg.trace, sessionCwd, r.cfg.localCwd, spec.Repo, rerr)
 		if capabilityOnly {
 			return nil, nil, fmt.Errorf("capability-only: repo binding failed: %w", rerr)
 		}
 		return baseEnv, nil, nil
 	}
 	if selectedRepo != "" {
-		if repoSource == dispatchRepoSourceFolder {
-			d.logf("CRED-DISPATCH-REPO trace=%s folder=%s declared=%s selected=%s",
-				r.cfg.trace, r.cfg.localCwd, spec.Repo, selectedRepo)
+		if repoSource != dispatchRepoSourceDeclaration {
+			d.logf("CRED-DISPATCH-REPO trace=%s session=%s folder=%s declared=%s selected=%s binding=%s",
+				r.cfg.trace, sessionCwd, r.cfg.localCwd, spec.Repo, selectedRepo, repoSource)
 		}
 		spec.Repo = selectedRepo
 	}
@@ -667,34 +684,169 @@ func (r *acpRunner) revokeDispatchCred(reason string, cancelled bool) {
 	r.logf("CRED-DISPATCH-REVOKE trace=%s id=%s reason=%s", r.cfg.trace, h.ID, reason)
 }
 
-// renewDispatchCred is the sliding-renewal hook for long sessions. It is not
-// wired into a heartbeat yet; the handle API is exercised by tests and the
-// store enforces the hard cap below 24h.
+// renewDispatchCred is the sliding-renewal hook for long sessions. The
+// heartbeat (credHeartbeat) calls it on its own cadence; the handle API is
+// also exercised by tests and the store enforces the hard cap below 24h.
 func (r *acpRunner) renewDispatchCred(ttl time.Duration) error {
+	_, err := r.renewDispatchCredHandle(ttl)
+	return err
+}
+
+// renewDispatchCredHandle renews the active capability and returns its new
+// expiry. A renew-too-soon refusal is transient: the lease is still valid, so
+// the handle is kept (never revoked) and the error keeps the broker hint for
+// the heartbeat to schedule the next attempt.
+func (r *acpRunner) renewDispatchCredHandle(ttl time.Duration) (time.Time, error) {
 	d := r.credDispatch
 	if d == nil {
-		return nil
+		return time.Time{}, nil
 	}
 	d.mu.Lock()
 	h := d.active
 	d.mu.Unlock()
 	if h == nil {
-		return nil
+		return time.Time{}, nil
 	}
-	_, err := h.Renew(ttl)
+	res, err := h.Renew(ttl)
 	if err != nil {
 		if credbroker.IsRenewTooSoon(err) {
 			// Transient 429 even after renewLease's bounded internal
 			// backoff: the tick landed inside the broker's renew interval
 			// (duplicated/restarted watcher, racing host renew, clock skew).
-			// The lease is still valid — log the broker hint for the next
-			// heartbeat tick and do NOT revoke. A future heartbeat must
-			// retry after RenewTooSoonRetryAfter instead of settling.
+			// The lease is still valid — hand the broker hint to the
+			// heartbeat and do NOT revoke.
 			r.logf("CRED-DISPATCH-RENEW-TOO-SOON trace=%s id=%s retry_after=%s err=%v (lease kept, not revoked)", r.cfg.trace, h.ID, credbroker.RenewTooSoonRetryAfter(err), err)
-			return err
+			return time.Time{}, err
 		}
 		r.logf("CRED-DISPATCH-RENEW-ERR trace=%s id=%s err=%v", r.cfg.trace, h.ID, err)
-		return err
+		return time.Time{}, err
 	}
-	return nil
+	return res.ExpiresAt, nil
+}
+
+// activeDispatchCred snapshots the active handle for the heartbeat. Only the
+// id and expiry are returned so the heartbeat never holds the issuer lock
+// across a broker call and a migration can swap the handle underneath it.
+func (r *acpRunner) activeDispatchCred() (string, time.Time) {
+	d := r.credDispatch
+	if d == nil {
+		return "", time.Time{}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.active == nil {
+		return "", time.Time{}
+	}
+	return d.active.ID, d.active.ExpiresAt
+}
+
+// onCredHeartbeat is the session heartbeat hook. It only schedules work:
+// credHeartbeat runs the broker call in a single-flight goroutine so a slow
+// renewal can never delay the ping/heartbeat frame that detected the tick.
+func (r *acpRunner) onCredHeartbeat() {
+	if r == nil {
+		return
+	}
+	r.credRenew.tick()
+}
+
+// credHeartbeat schedules the sliding renewal of the active dispatch
+// capability on the session heartbeat tick. It is deliberately conservative:
+//
+//   - it renews only when the capability is within half its TTL of expiry, so
+//     a 25s heartbeat does not become a renew attempt every tick (the broker's
+//     renew interval would answer 429 and the lease's MaxRenews budget would
+//     be spent for nothing);
+//   - at most one renewal is in flight: a tick that lands while the broker
+//     call is still running is dropped, never a second watcher goroutine;
+//   - a renew-too-soon refusal sets the next attempt to the broker-advertised
+//     retry_after instead of retrying on the next tick;
+//   - any other refusal backs off by the lease renew interval (the capability
+//     may be dead; the revoke path owns that decision, the heartbeat must not
+//     spin).
+//
+// A new handle id (first issue or a migration reissue) resets the schedule so
+// the expiry and renew window of the old capability never gate the new one.
+type credHeartbeat struct {
+	// current returns the active handle id and expiry; empty id = none.
+	current func() (string, time.Time)
+	// renew performs one broker renewal and returns the new expiry.
+	renew func(ttl time.Duration) (time.Time, error)
+	ttl   time.Duration
+	lead  time.Duration // how long before expiry a renewal is due
+	logf  func(string, ...any)
+	now   func() time.Time
+
+	mu       sync.Mutex
+	inFlight bool
+	handleID string
+	expires  time.Time
+	next     time.Time
+}
+
+func newCredHeartbeat(current func() (string, time.Time), renew func(time.Duration) (time.Time, error), ttl time.Duration, logf func(string, ...any)) *credHeartbeat {
+	if ttl <= 0 {
+		ttl = credbroker.DefaultTTL
+	}
+	lead := ttl / 2
+	if lead < credbroker.MinLeaseRenewInterval {
+		lead = credbroker.MinLeaseRenewInterval
+	}
+	return &credHeartbeat{current: current, renew: renew, ttl: ttl, lead: lead, logf: logf, now: time.Now}
+}
+
+// tick observes the active handle and, when a renewal is due, starts exactly
+// one. It is cheap and never blocks on the broker.
+func (h *credHeartbeat) tick() {
+	if h == nil || h.current == nil || h.renew == nil {
+		return
+	}
+	now := h.now()
+	id, expires := h.current()
+	h.mu.Lock()
+	if id != h.handleID {
+		h.handleID, h.expires, h.next = id, expires, time.Time{}
+	}
+	due := h.handleID != "" && !h.expires.IsZero() && !now.Before(h.expires.Add(-h.lead))
+	if h.inFlight || !due || now.Before(h.next) {
+		h.mu.Unlock()
+		return
+	}
+	h.inFlight = true
+	renewID := h.handleID
+	h.mu.Unlock()
+
+	go func() {
+		exp, err := h.renew(h.ttl)
+		done := h.now()
+		h.mu.Lock()
+		h.inFlight = false
+		if h.handleID == renewID { // still the handle this renewal was for
+			switch {
+			case err == nil:
+				if !exp.IsZero() {
+					h.expires = exp
+				}
+				h.next = time.Time{}
+				if h.logf != nil {
+					h.logf("CRED-RENEW-HEARTBEAT id=%s expires=%s", renewID, h.expires.UTC().Format(time.RFC3339))
+				}
+			case credbroker.IsRenewTooSoon(err):
+				retry := credbroker.RenewTooSoonRetryAfter(err)
+				if retry <= 0 {
+					retry = credbroker.DefaultLeaseRenewInterval
+				}
+				h.next = done.Add(retry)
+				if h.logf != nil {
+					h.logf("CRED-RENEW-HEARTBEAT-BACKOFF id=%s retry_after=%s err=%v (lease kept, not revoked)", renewID, retry, err)
+				}
+			default:
+				h.next = done.Add(credbroker.DefaultLeaseRenewInterval)
+				if h.logf != nil {
+					h.logf("CRED-RENEW-HEARTBEAT-ERR id=%s retry_in=%s err=%v", renewID, credbroker.DefaultLeaseRenewInterval, err)
+				}
+			}
+		}
+		h.mu.Unlock()
+	}()
 }

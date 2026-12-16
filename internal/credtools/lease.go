@@ -26,6 +26,7 @@ package credtools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -226,9 +227,9 @@ func cmdBootstrap(ctx context.Context, args []string, socket string, watch bool,
 		// duplicate start (double container, manual second `watch`) fails
 		// cleanly instead of deleting the first watcher's files, minting a
 		// rival capability and burning MaxRenews with duplicate renewals.
-		// The lock is keyed by the output paths, so it can be claimed before
+		// The lock is keyed by every output path, so it can be claimed before
 		// the spec is read; it is held until KeepAlive returns (defer).
-		release, lerr := acquireWatchLock(watchLockPath(*envOut, *tokenOut, *specPath), "watch")
+		release, lerr := acquireWatchLocks(watchLockPaths(*envOut, *tokenOut, *specPath), "watch")
 		if lerr != nil {
 			fmt.Fprintf(stderr, "cred-lease: %v\n", lerr)
 			return 1
@@ -261,6 +262,19 @@ func cmdBootstrap(ctx context.Context, args []string, socket string, watch bool,
 	sess, err := client.Bootstrap(ctx, spec)
 	if err != nil {
 		fmt.Fprintf(stderr, "cred-lease: bootstrap: %v\n", err)
+		return 1
+	}
+	if watch && credbroker.LeaseWatcherRunning(sess) {
+		// Another watcher in this process already owns this lease/lane. Do not
+		// write the env/token files (and do not remove them later): they may
+		// still be the owner's. Revoke only the rival capability this
+		// invocation just minted (EndLease would revoke the owner's too) and
+		// exit with the reason.
+		if rerr := client.RevokeToken(ctx, sess.Token, "duplicate-watcher"); rerr != nil {
+			fmt.Fprintf(stderr, "cred-lease: duplicate watcher cleanup: %v\n", rerr)
+		}
+		fmt.Fprintf(stderr, "cred-lease: duplicate watcher for lease=%s lane=%s already running in this process; exiting without touching its env/token files\n",
+			sess.Cap.Lease, sess.Cap.Lane)
 		return 1
 	}
 	env, err := sess.Environment(*brokerURL)
@@ -341,6 +355,19 @@ func cmdBootstrap(ctx context.Context, args []string, socket string, watch bool,
 		defer watchSink.Close()
 	}
 	err = sess.KeepAlive(ctx, interval, logf)
+	if errors.Is(err, credbroker.ErrDuplicateLeaseWatcher) {
+		// Another watcher in this process owns this lease/lane. This one never
+		// renewed and never ended the lease, so the env/token files may still
+		// be the owner's: removing them would break the live watcher. Revoke
+		// only our own rival token and exit, saying why, instead of the
+		// unconditional cleanup below.
+		if rerr := client.RevokeToken(ctx, sess.Token, "duplicate-watcher"); rerr != nil {
+			fmt.Fprintf(stderr, "cred-lease: duplicate watcher cleanup: %v\n", rerr)
+		}
+		fmt.Fprintf(stderr, "cred-lease: duplicate watcher for lease=%s lane=%s already running in this process; exiting without removing its env/token files\n",
+			sess.Cap.Lease, sess.Cap.Lane)
+		return 1
+	}
 	// The lease is over (clean signal, refusal or broker loss). Remove the
 	// local capability copies so a later reader fails closed instead of
 	// reusing a dead token. The broker already revoked it in KeepAlive.

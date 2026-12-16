@@ -244,6 +244,33 @@ type Config struct {
 	KeyFile string `json:"key_file,omitempty"`
 }
 
+// KeyRefs returns the distinct, trimmed keystore entry names this config
+// references, from both entry-level and header-level key_ref fields, in
+// first-seen order. Empty references are dropped.
+//
+// It is the input to the broker's startup ref-policy sync check: collecting
+// the names in one tested place keeps a typo'd or empty key_ref from silently
+// disabling the check for an entry that is actually served.
+func (c Config) KeyRefs() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || seen[ref] {
+			return
+		}
+		seen[ref] = true
+		out = append(out, ref)
+	}
+	for _, e := range c.Entries {
+		add(e.KeyRef)
+		for _, h := range e.Headers {
+			add(h.KeyRef)
+		}
+	}
+	return out
+}
+
 // LoadConfig reads and validates the config file. File mode is not inspected
 // here; it is checked by Validate so a world-readable config is a hard error.
 func LoadConfig(path string) (*Config, error) {

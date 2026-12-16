@@ -14,22 +14,33 @@ Usage:
 
 Static checks (CI-safe, no Docker daemon):
   - Dockerfile control stage COPYs deploy/codeg-mcp-workspace.py to
-    /usr/local/bin/codeg-mcp-workspace and marks it executable;
+    /usr/local/bin/codeg-mcp-workspace, marks it executable, and grep-asserts
+    the lane_notify definition/handler + check_user_feedback broker gate
+    are in the baked file (build fails loud if they are gone);
   - compose.control.yml mcp-relay sets CODEG_MCP_BIN to that baked path and
     pins CODEG_MCP_RELAY_BLOCKED_TOOLS to the relay default trio;
+  - relay.py defaults CODEG_MCP_BIN to the baked path (not the host wrapper)
+    and its main() fail-loud startup gate (aggregator_problems) is present;
+    compose never sets CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK;
   - mcp-relay has no old host wrapper / single-file checkout / deploy-overrides
     mount, but keeps /tmp, /usr/local/bin/codeg-mcp and the workspace mount;
-  - repo aggregator's WORKSPACE_NAMES contains lane_notify and relay default
-    BLOCKED_TOOLS excludes it;
+  - repo aggregator's WORKSPACE_NAMES contains lane_notify with a callable
+    handler, BROKER_TOOLS contains check_user_feedback, neither required
+    tool is retired, and relay default BLOCKED_TOOLS excludes both;
+  - run-control-compose.sh runs this static check before its destructive
+    steps and the --live check (fatal on failure) at the end;
   - deploy/docker/README.control-compose.md documents the rebuild + check
     commands.
 
 --live additionally inspects the running container via docker:
-  - env CODEG_MCP_BIN / CODEG_MCP_RELAY_BLOCKED_TOOLS;
+  - env CODEG_MCP_BIN / CODEG_MCP_RELAY_BLOCKED_TOOLS, and the aggregator
+    startup check is not skipped;
   - no deploy-overrides / host codeg-mcp-workspace.py single-file mount;
   - container's /usr/local/bin/codeg-mcp-workspace SHA256 equals repo file and
-    its WORKSPACE_NAMES contains lane_notify;
-  - container's relay BLOCKED_TOOLS equals expected trio and excludes lane_notify.
+    its WORKSPACE_NAMES contains lane_notify with a callable handler;
+  - container aggregator BROKER_TOOLS contains check_user_feedback;
+  - container's relay BLOCKED_TOOLS equals expected trio and excludes both
+    lane_notify and check_user_feedback.
 """
 import argparse
 import hashlib
@@ -42,6 +53,8 @@ import tempfile
 from pathlib import Path
 
 EXPECTED_BLOCKED = ("workspace_bash", "workspace_sync", "workspace_control_bash")
+REQUIRED_TOOLS = ("lane_notify", "check_user_feedback")
+REQUIRED_BROKER_TOOLS = ("check_user_feedback",)
 BAKED_PATH = "/usr/local/bin/codeg-mcp-workspace"
 EXPECTED_COPY_SRC = "deploy/codeg-mcp-workspace.py"
 README_REBUILD = "up -d --force-recreate mcp-relay"
@@ -99,8 +112,13 @@ def _env_value(block, key):
     return value
 
 
-def _workspace_names(path):
-    """Load an aggregator script in an isolated HOME and return WORKSPACE_NAMES."""
+def _aggregator_facts(path):
+    """Load an aggregator in an isolated HOME; return its tool-contract facts.
+
+    Keys: workspace_names, broker_tools, retired_tools (all sorted lists)
+    and lane_notify_callable (bool). Loading the module (not just grepping)
+    proves the definitions are real Python objects, not comments.
+    """
     code = r"""
 import importlib.machinery, importlib.util, json, sys
 path = sys.argv[1]
@@ -108,7 +126,12 @@ loader = importlib.machinery.SourceFileLoader("ws_override_check", path)
 spec = importlib.util.spec_from_loader("ws_override_check", loader)
 mod = importlib.util.module_from_spec(spec)
 loader.exec_module(mod)
-print(json.dumps(sorted(mod.WORKSPACE_NAMES)))
+print(json.dumps({
+    "workspace_names": sorted(mod.WORKSPACE_NAMES),
+    "broker_tools": sorted(getattr(mod, "BROKER_TOOLS", [])),
+    "retired_tools": sorted(getattr(mod, "RETIRED_WORKSPACE_TOOLS", [])),
+    "lane_notify_callable": callable(getattr(mod, "lane_notify", None)),
+}))
 """
     with tempfile.TemporaryDirectory(prefix="mcp-relay-check-home-") as home:
         env = dict(os.environ)
@@ -120,7 +143,12 @@ print(json.dumps(sorted(mod.WORKSPACE_NAMES)))
     if res.returncode != 0:
         raise RuntimeError((res.stderr or res.stdout or "loader failed").strip())
     lines = [line for line in res.stdout.splitlines() if line.strip()]
-    return set(json.loads(lines[-1]))
+    return json.loads(lines[-1])
+
+
+def _workspace_names(path):
+    """Load an aggregator script in an isolated HOME and return WORKSPACE_NAMES."""
+    return set(_aggregator_facts(path)["workspace_names"])
 
 
 def _relay_default_blocked(path):
@@ -156,8 +184,10 @@ def static_errors(repo_root=None):
     ws_path = root / "deploy" / "codeg-mcp-workspace.py"
     relay_path = root / "deploy" / "codeg-mcp-relay.py"
     readme_path = root / "deploy" / "docker" / "README.control-compose.md"
+    run_script_path = root / "deploy" / "docker" / "run-control-compose.sh"
     errors = []
-    for path in (dockerfile_path, compose_path, ws_path, relay_path, readme_path):
+    for path in (dockerfile_path, compose_path, ws_path, relay_path,
+                 readme_path, run_script_path):
         if not path.is_file():
             errors.append("missing file: %s" % path)
     if errors:
@@ -188,6 +218,15 @@ def static_errors(repo_root=None):
         if "test -x %s" % BAKED_PATH not in control:
             errors.append(
                 "control stage does not assert %s is executable" % BAKED_PATH)
+        # Build-time grep smoke (V2): a baked aggregator that lost the
+        # lane_notify definition/handler or the check_user_feedback broker
+        # gate must fail `docker build`, not ship and degrade silently.
+        for needle in ('"name": "lane_notify"', "def lane_notify(",
+                       "check_user_feedback", "BROKER_TOOLS"):
+            if needle not in control:
+                errors.append(
+                    "control stage lacks build-time grep assert for %r "
+                    "in baked aggregator" % needle)
 
     compose = compose_path.read_text(encoding="utf-8")
     block = _service_block(compose, "mcp-relay")
@@ -221,6 +260,10 @@ def static_errors(repo_root=None):
             if "codeg-mcp-workspace" in vol or "deploy-overrides" in vol:
                 errors.append(
                     "mcp-relay still mounts host override/old aggregator: %s" % vol)
+        if "CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK" in block:
+            errors.append(
+                "mcp-relay sets CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK; "
+                "the fail-loud startup gate must stay on in production")
         for required in (
                 "/tmp:/tmp",
                 "/usr/local/bin/codeg-mcp:/usr/local/bin/codeg-mcp:ro",
@@ -228,12 +271,51 @@ def static_errors(repo_root=None):
             if not any(required in vol for vol in volumes):
                 errors.append("mcp-relay lost required mount: %s" % required)
 
+    relay_text = relay_path.read_text(encoding="utf-8")
+    mcp_bin_default = re.search(
+        r'MCP_BIN\s*=\s*os\.environ\.get\(\s*"CODEG_MCP_BIN"\s*,\s*"([^"]+)"',
+        relay_text)
+    if not mcp_bin_default or mcp_bin_default.group(1) != BAKED_PATH:
+        errors.append(
+            "relay.py CODEG_MCP_BIN default=%r; expected baked image path %r "
+            "(host wrapper fallback silently depends on the old checkout)"
+            % (mcp_bin_default.group(1) if mcp_bin_default else None,
+               BAKED_PATH))
+    if not re.search(r"def\s+aggregator_problems\s*\(", relay_text):
+        errors.append("relay.py lacks aggregator_problems startup gate")
+    if "CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK" not in relay_text:
+        errors.append(
+            "relay.py startup gate lacks explicit skip env handling")
+
+    ws_text = ws_path.read_text(encoding="utf-8")
+    if not re.search(r'def\s+lane_notify\s*\(', ws_text):
+        errors.append("repo aggregator lacks lane_notify handler definition")
+    if not re.search(r'name\s*==\s*[\'"]lane_notify[\'"]', ws_text):
+        errors.append(
+            "repo aggregator lacks lane_notify dispatch "
+            "(name == \"lane_notify\")")
+
     try:
-        names = _workspace_names(ws_path)
+        facts = _aggregator_facts(ws_path)
+        names = set(facts["workspace_names"])
         if "lane_notify" not in names:
             errors.append(
                 "repo aggregator WORKSPACE_NAMES lacks lane_notify: %s"
                 % sorted(names))
+        if not facts.get("lane_notify_callable"):
+            errors.append(
+                "repo aggregator lane_notify handler is missing/not callable")
+        broker = set(facts.get("broker_tools") or [])
+        for tool in REQUIRED_BROKER_TOOLS:
+            if tool not in broker:
+                errors.append(
+                    "repo aggregator BROKER_TOOLS lacks %s: %s"
+                    % (tool, sorted(broker)))
+        retired = set(facts.get("retired_tools") or [])
+        for tool in REQUIRED_TOOLS:
+            if tool in retired:
+                errors.append(
+                    "repo aggregator RETIRED_WORKSPACE_TOOLS contains %s" % tool)
     except Exception as exc:
         errors.append("cannot load repo aggregator %s: %s" % (ws_path, exc))
 
@@ -245,9 +327,29 @@ def static_errors(repo_root=None):
                 % (sorted(default_blocked), sorted(EXPECTED_BLOCKED)))
         if "lane_notify" in default_blocked:
             errors.append("relay.py default BLOCKED_TOOLS blocks lane_notify")
+        if "check_user_feedback" in default_blocked:
+            errors.append(
+                "relay.py default BLOCKED_TOOLS blocks check_user_feedback")
     except Exception as exc:
         errors.append("cannot load relay default BLOCKED_TOOLS %s: %s"
                       % (relay_path, exc))
+
+    run_script = run_script_path.read_text(encoding="utf-8")
+    if "set -euo pipefail" not in run_script:
+        errors.append("run-control-compose.sh lacks 'set -euo pipefail'")
+    preflight = re.search(
+        r"(?m)^python3 deploy/check_mcp_relay_override\.py\s*$", run_script)
+    destructive = run_script.find('=== 1.')
+    if not preflight:
+        errors.append(
+            "run-control-compose.sh lacks preflight static check "
+            "'python3 deploy/check_mcp_relay_override.py'")
+    elif destructive != -1 and preflight.start() > destructive:
+        errors.append(
+            "run-control-compose.sh static check runs only after "
+            "destructive steps; move it before '=== 1.'")
+    if "deploy/check_mcp_relay_override.py --live" not in run_script:
+        errors.append("run-control-compose.sh lacks final --live check")
 
     readme = readme_path.read_text(encoding="utf-8")
     if README_REBUILD not in readme:
@@ -290,6 +392,10 @@ def live_errors(container, repo_root=None):
     if env.get("CODEG_MCP_BIN") != BAKED_PATH:
         errors.append("container CODEG_MCP_BIN=%r; expected %r"
                       % (env.get("CODEG_MCP_BIN"), BAKED_PATH))
+    if env.get("CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK") == "1":
+        errors.append(
+            "container CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK=1; "
+            "fail-loud startup gate is disabled")
     raw_blocked = env.get("CODEG_MCP_RELAY_BLOCKED_TOOLS")
     if raw_blocked is None:
         errors.append("container has no CODEG_MCP_RELAY_BLOCKED_TOOLS env")
@@ -326,6 +432,8 @@ with open(ws_path, "rb") as fh:
 print(json.dumps({
     "sha256": digest,
     "workspace_tools": sorted(ws.WORKSPACE_NAMES),
+    "broker_tools": sorted(getattr(ws, "BROKER_TOOLS", [])),
+    "lane_notify_callable": callable(getattr(ws, "lane_notify", None)),
     "blocked_tools": sorted(relay.BLOCKED_TOOLS),
 }))
 """
@@ -354,6 +462,15 @@ print(json.dumps({
                 errors.append(
                     "container aggregator WORKSPACE_NAMES lacks lane_notify: %s"
                     % sorted(tools))
+            if not data.get("lane_notify_callable"):
+                errors.append(
+                    "container aggregator lane_notify handler missing/not callable")
+            broker = set(data.get("broker_tools") or [])
+            for tool in REQUIRED_BROKER_TOOLS:
+                if tool not in broker:
+                    errors.append(
+                        "container aggregator BROKER_TOOLS lacks %s: %s"
+                        % (tool, sorted(broker)))
             blocked = set(data.get("blocked_tools") or [])
             if blocked != set(EXPECTED_BLOCKED):
                 errors.append(
@@ -361,6 +478,9 @@ print(json.dumps({
                     % (sorted(blocked), sorted(EXPECTED_BLOCKED)))
             if "lane_notify" in blocked:
                 errors.append("container relay BLOCKED_TOOLS blocks lane_notify")
+            if "check_user_feedback" in blocked:
+                errors.append(
+                    "container relay BLOCKED_TOOLS blocks check_user_feedback")
     return errors
 
 

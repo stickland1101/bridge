@@ -129,6 +129,11 @@ type Config struct {
 
 	// PingEvery 是保活间隔；3 倍间隔内收不到任何帧即判定链路失联。
 	PingEvery time.Duration
+	// OnHeartbeat 在每个保活心跳节拍调用（与 ping/应用层心跳同一 ticker）；
+	// 可为 nil。acp-remote 用它按同一节拍滑动续期派发能力：续期与心跳同
+	// 节拍，且由调用方保证单飞与失败退避（不另起 watcher）。回调在保活
+	// 协程里同步执行，实现必须立即返回，不能阻塞心跳。
+	OnHeartbeat func()
 	// Retain limits sent stdin history for peers without live stdin ACKs.
 	// With ACKs, Input's capacity bounds upstream reads and the ACK sets its base.
 	Retain int
@@ -953,6 +958,11 @@ func (p *pump) startKeepalive(bg *sync.WaitGroup, done chan struct{}, ctx contex
 						ws.Close()
 						return
 					}
+				}
+				// 同一节拍的滑动续期钩子（acp-remote 凭据 heartbeat）。
+				// 放在心跳帧之后：链路都不通时不做无谓的 broker 调用。
+				if cfg.OnHeartbeat != nil {
+					cfg.OnHeartbeat()
 				}
 			case <-ackC:
 				if s := p.seen.Load(); s > acked {

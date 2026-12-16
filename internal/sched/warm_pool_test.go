@@ -2,6 +2,8 @@ package sched
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -10,15 +12,44 @@ import (
 
 const warmTestDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+// newWarmTestPool 返回一个把 checkout 根指向 t.TempDir() 的池，避免测试依
+// 赖真实 /work。
+func newWarmTestPool(t *testing.T) (*WarmPool, string) {
+	t.Helper()
+	root := t.TempDir()
+	p := NewWarmPool()
+	p.WorkRoot = root
+	return p, root
+}
+
+// warmTestCheckout 在 root 下造一个最小可探测的 git checkout。
+func warmTestCheckout(t *testing.T, root, name string) WarmCheckout {
+	t.Helper()
+	dir := filepath.Join(root, name)
+	gitDir := filepath.Join(dir, ".git")
+	if err := os.MkdirAll(filepath.Join(gitDir, "refs", "heads"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const branch = "beta"
+	head := strings.Repeat("a", 40)
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/"+branch+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "refs", "heads", branch), []byte(head+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return WarmCheckout{Path: dir, Branch: branch, Head: head}
+}
+
 func warmTask(id string) WarmTask {
 	return WarmTask{ID: id, Reset: true}
 }
 
 func TestWarmPoolStateTransitionsAndResetGate(t *testing.T) {
-	p := NewWarmPool()
+	p, root := newWarmTestPool(t)
 	t0 := time.Unix(1_800_000_000, 0)
 
-	slot, err := p.AddPreheat("slot-a", "colab-a", "lease-a", t0)
+	slot, err := p.AddPreheat("slot-a", "colab-a", "lease-a", warmTestCheckout(t, root, "slot-a"), t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,10 +130,10 @@ func TestWarmPoolStateTransitionsAndResetGate(t *testing.T) {
 }
 
 func TestWarmPoolInvalidationAndEviction(t *testing.T) {
-	p := NewWarmPool()
+	p, root := newWarmTestPool(t)
 	t0 := time.Unix(1_800_001_000, 0)
 	for _, id := range []string{"slot-b", "slot-a"} {
-		if _, err := p.AddPreheat(id, "colab-"+id, "lease-"+id, t0); err != nil {
+		if _, err := p.AddPreheat(id, "colab-"+id, "lease-"+id, warmTestCheckout(t, root, id), t0); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := p.CompletePreheat(id, t0.Add(time.Second)); err != nil {
@@ -248,15 +279,15 @@ func TestWarmTaskResetAndHermeticInputValidation(t *testing.T) {
 }
 
 func TestWarmPoolRejectsInvalidTransitions(t *testing.T) {
-	p := NewWarmPool()
+	p, root := newWarmTestPool(t)
 	t0 := time.Unix(1_800_002_000, 0)
-	if _, err := p.AddPreheat(" ", "", "", t0); !errors.Is(err, ErrWarmInvalidTransition) {
+	if _, err := p.AddPreheat(" ", "", "", WarmCheckout{}, t0); !errors.Is(err, ErrWarmInvalidTransition) {
 		t.Fatalf("空 slot id 应拒绝: %v", err)
 	}
-	if _, err := p.AddPreheat("slot-a", "b", "l", t0); err != nil {
+	if _, err := p.AddPreheat("slot-a", "b", "l", warmTestCheckout(t, root, "slot-a"), t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.AddPreheat("slot-a", "b", "l", t0); !errors.Is(err, ErrWarmSlotExists) {
+	if _, err := p.AddPreheat("slot-a", "b", "l", warmTestCheckout(t, root, "slot-a"), t0); !errors.Is(err, ErrWarmSlotExists) {
 		t.Fatalf("重复 slot id 应拒绝: %v", err)
 	}
 	if _, err := p.CompleteReset("slot-a", t0); !errors.Is(err, ErrWarmInvalidTransition) {
@@ -283,9 +314,9 @@ func TestWarmPoolRejectsInvalidTransitions(t *testing.T) {
 }
 
 func TestWarmPoolConcurrentAcquireSingleWinner(t *testing.T) {
-	p := NewWarmPool()
+	p, root := newWarmTestPool(t)
 	t0 := time.Unix(1_800_003_000, 0)
-	if _, err := p.AddPreheat("slot-a", "b", "l", t0); err != nil {
+	if _, err := p.AddPreheat("slot-a", "b", "l", warmTestCheckout(t, root, "slot-a"), t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.CompletePreheat("slot-a", t0); err != nil {
@@ -335,8 +366,9 @@ func TestManagerDispatchWarmTaskGate(t *testing.T) {
 		t.Fatalf("未配置 WarmPool 应显式拒绝，得到 %v", err)
 	}
 
-	m.WarmPool = NewWarmPool()
-	if _, err := m.WarmPool.AddPreheat("slot-a", "colab-a", "lease-a", t0); err != nil {
+	pool, warmRoot := newWarmTestPool(t)
+	m.WarmPool = pool
+	if _, err := m.WarmPool.AddPreheat("slot-a", "colab-a", "lease-a", warmTestCheckout(t, warmRoot, "slot-a"), t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.WarmPool.CompletePreheat("slot-a", t0); err != nil {

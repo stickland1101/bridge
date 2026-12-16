@@ -104,6 +104,24 @@ acp-remote -backend colab ... -log
 （feedback/sessions/automations/taskboard）应恢复；如果仍失败，先看
 `/tmp/codeg-mcp-relay-client.log` 和 bridge 的 `mcp-bridge` 日志。
 
+## 5.1 delegation socket 缺失/子进程退出时的降级（LANE-NOTIFY-SOCKET-V2）
+
+`codeg-mcp-workspace` 聚合器自己实现 `lane_notify` 与 `workspace_*`，原生
+`codeg-mcp` 只是它代理的子进程。子进程不可用时聚合器不再退出：
+
+- 启动时 `--socket-path` 不可达：记 `MCP-SOCKET-MISSING`，不拉起注定失败的
+  子进程；
+- 子进程中途退出/写失败：记 `MCP-DEGRADED`，只把 codeg-backed 工具标为不可用；
+- `initialize` 由聚合器本地应答（含降级说明），`tools/list` 至少返回
+  `lane_notify`/`workspace_*`；
+- `check_user_feedback`/`get_session_info` 等 broker 工具与原生工具返回明确
+  错误（`codeg-mcp unavailable: ...` 或 socket unavailable），不再静默消失或
+  挂到客户端超时。
+
+acp-remote 侧：wrapper 已生效却在新租约 bootstrap 的 `mcpServers` 里丢了
+`codeg-mcp` 条目时记 `MCP-LANE-PROVIDER-FAIL` 并拒绝 `session/new`；迁移接管
+仍由 `MIGRATE-TAKEOVER-MCP-FAIL` 拒绝 `session/load`。
+
 ## 6. 安全边界
 
 - secret 与现有 `mcp-relay.secret` 相同；泄露它等于能调用控制面的

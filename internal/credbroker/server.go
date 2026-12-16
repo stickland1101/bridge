@@ -117,7 +117,7 @@ func (s *Server) DataHandler() http.Handler {
 	// route on the data plane; issue/renew/revoke/list stay admin-only
 	// (see AdminHandler) and keep answering 404 here.
 	mux.HandleFunc("/v1/capability/self", s.handleCapabilitySelf)
-	mux.Handle("/v1/git/", s.Git)
+	mux.Handle(GitPathPrefix, s.Git)
 	mux.Handle("/v1/ai/", s.AI)
 	mux.Handle("/v1/api/", s.API)
 	if s.Bundle != nil {
@@ -144,6 +144,14 @@ func (s *Server) DataHandler() http.Handler {
 // forwards the path unchanged (Cloudflare direct to 18996) and one that strips
 // it (nginx) behave the same. The admin plane is never behind this prefix.
 const DataPathPrefix = "/v1/cred"
+
+// GitPathPrefix is the public smart-HTTP git data plane. It is the same
+// capability-checked GitRelay as DataPathPrefix+GitPathPrefix; the edge may
+// expose it directly (deploy/watchdog/canonical/code.stickland.top) so git
+// traffic has a route of its own instead of sharing the credential-issuance
+// location. Keeping it a named constant ties the nginx contract and the Go
+// tests to one spelling.
+const GitPathPrefix = "/v1/git/"
 
 // stripDataPrefix removes DataPathPrefix before routing. Only the data plane
 // is wrapped; admin routes are not reachable through either spelling.

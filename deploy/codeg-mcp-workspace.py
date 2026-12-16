@@ -989,10 +989,10 @@ def _rewrite_socket_path_with_diagnostic(argv):
                 "containerized, UDS in container /tmp)" % (orig, cand, diag))
             diagnostics.append(diag)
             return cand
-        log("socket-path not found via %s (%s); keeping %s: broker "
-            "tools (check_user_feedback, get_session_info) will fail "
-            "with os error 2 until the delegation socket is reachable "
-            "from here"
+        log("MCP-SOCKET-MISSING socket-path not found via %s (%s); keeping "
+            "%s: broker tools (check_user_feedback, get_session_info) will "
+            "fail with os error 2 until the delegation socket is reachable "
+            "from here; lane_notify/workspace_* are unaffected"
             % (proc_root, diag, orig))
         diagnostics.append(diag)
         return orig
@@ -1111,6 +1111,13 @@ def broker_unavailable(name, socket_path, diagnostic=""):
 _rewrite_socket_argv = _rewrite_socket_path
 
 
+def mcp_unavailable_error(mid, reason):
+    """JSON-RPC error for a non-tool request that needs codeg-mcp."""
+    return {"jsonrpc": "2.0", "id": mid,
+            "error": {"code": -32603,
+                      "message": "codeg-mcp unavailable: %s" % reason}}
+
+
 class Proxy:
     def __init__(self):
         self.out_lock = threading.Lock()
@@ -1119,6 +1126,14 @@ class Proxy:
         self.pending_lock = threading.Lock()
         self.init_ids = set()
         self.pool = ThreadPoolExecutor(max_workers=4)
+        # The native codeg-mcp child is optional: workspace_* and
+        # lane_notify are implemented here.  A dead child (missing
+        # delegation socket, binary crash, ...) must degrade only the
+        # codeg-backed tools, never take this whole MCP server down.
+        self.child = None
+        self.child_dead = threading.Event()
+        self.child_dead_reason = ""
+        self.dead_lock = threading.Lock()
         os.makedirs(STATE, exist_ok=True)
         self.started = time.time()
         err = open(os.path.join(STATE, "codeg-mcp-workspace-child.log"), "ab", buffering=0)
@@ -1136,28 +1151,97 @@ class Proxy:
         # path + why, checked again at call time.
         self.broker_socket = _extract_socket_path(child_argv)
         self.broker_diag = "; ".join(_sock_diags)
-        self.child = subprocess.Popen(
-            [MCP_BIN] + child_argv,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
-            bufsize=0, close_fds=True, cwd=LOCAL_HOME, env=env,
-        )
-        threading.Thread(target=self.reader, daemon=True).start()
-        threading.Thread(target=self.watch_child, daemon=True).start()
+        spawn_error = None
+        if self.broker_socket:
+            # A socket that is already missing/denied cannot serve the
+            # codeg-backed tools.  Do not spawn a child that is doomed to
+            # exit (and used to take the aggregator with it); keep the
+            # lane/workspace surface alive and fail loud per tool call.
+            state, detail = _broker_socket_state(self.broker_socket)
+            if state != "present":
+                spawn_error = ("delegation socket unavailable: %s (%s%s)"
+                               % (self.broker_socket, state,
+                                  (": " + detail) if detail else ""))
+                log("MCP-SOCKET-MISSING socket=%s state=%s diag=%s; "
+                    "not spawning codeg-mcp (lane_notify/workspace_* "
+                    "stay available)" %
+                    (self.broker_socket, state, self.broker_diag))
+        if spawn_error is None:
+            try:
+                self.child = subprocess.Popen(
+                    [MCP_BIN] + child_argv,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                    bufsize=0, close_fds=True, cwd=LOCAL_HOME, env=env,
+                )
+            except Exception as e:
+                spawn_error = "spawn failed: %s: %s" % (type(e).__name__, e)
+        if spawn_error is not None:
+            self._mark_child_dead(spawn_error)
+        else:
+            threading.Thread(target=self.reader, daemon=True).start()
+            threading.Thread(target=self.watch_child, daemon=True).start()
         threading.Thread(target=self.watch_reload, daemon=True).start()
-        log("start pid=%d child=%d remote_cwd=%s local_root=%s control_bash=%s" %
-            (os.getpid(), self.child.pid, REMOTE_CWD, LOCAL_ROOT, CONTROL_BASH))
+        log("start pid=%d child=%s remote_cwd=%s local_root=%s control_bash=%s" %
+            (os.getpid(), self.child.pid if self.child is not None else "-",
+             REMOTE_CWD, LOCAL_ROOT, CONTROL_BASH))
+
+    def _mark_child_dead(self, reason):
+        """Record child loss; never exit this process."""
+        with self.dead_lock:
+            first = not self.child_dead.is_set()
+            if first:
+                self.child_dead_reason = reason
+                self.child_dead.set()
+        if first:
+            log("MCP-DEGRADED codeg-mcp unavailable: %s; lane_notify and "
+                "workspace_* remain available, codeg-backed tools fail with "
+                "a clear error" % reason)
+        # Always run: a concurrent caller may have set the event first but
+        # not drained pending yet; _fail_pending is idempotent (it clears
+        # the map under the lock) so in-flight requests are answered once.
+        self._fail_pending(reason)
+
+    def _fail_pending(self, reason):
+        """Answer every in-flight child request instead of leaving the
+        client hanging until its MCP timeout."""
+        with self.pending_lock:
+            items = list(self.pending.items())
+            self.pending.clear()
+            self.init_ids.clear()
+        for mid, holder in items:
+            if holder["event"].is_set():
+                continue
+            if holder["tool_call"]:
+                holder["resp"] = {
+                    "jsonrpc": "2.0", "id": mid,
+                    "result": text_result(
+                        "codeg-mcp unavailable: %s; lane_notify/workspace_* "
+                        "are still available" % reason, True)}
+            else:
+                holder["resp"] = mcp_unavailable_error(mid, reason)
+            if holder["auto_emit"]:
+                self.emit(holder["resp"])
+            holder["event"].set()
+
+    def child_alive(self):
+        if self.child_dead.is_set():
+            return False
+        if self.child is None:
+            self._mark_child_dead("codeg-mcp child not started")
+            return False
+        rc = self.child.poll()
+        if rc is not None:
+            self._mark_child_dead("child exited code=%s" % rc)
+            return False
+        return True
 
     def watch_child(self):
         try:
             self.child.wait()
         except Exception:
             pass
-        log("child exited code=%s; ending proxy" % self.child.returncode)
-        try:
-            sys.stdout.flush()
-        except Exception:
-            pass
-        os._exit(0)
+        self._mark_child_dead("child exited code=%s" %
+                              getattr(self.child, "returncode", "?"))
 
     def watch_reload(self):
         while True:
@@ -1185,14 +1269,20 @@ class Proxy:
                 os._exit(0)
 
     def to_child(self, obj):
+        """Forward one message; False (never exit) when the child is gone."""
+        if not self.child_alive():
+            return False
         line = json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n"
         with self.child_lock:
+            if not self.child_alive():
+                return False
             try:
                 self.child.stdin.write(line.encode())
                 self.child.stdin.flush()
             except Exception as e:
-                log("child write failed: %s" % e)
-                os._exit(0)
+                self._mark_child_dead("child write failed: %s" % e)
+                return False
+        return True
 
     def reader(self):
         for raw in self.child.stdout:
@@ -1202,31 +1292,91 @@ class Proxy:
                 continue
             mid = msg.get("id")
             with self.pending_lock:
-                ev = self.pending.pop(mid, None)
-            if ev is not None:
-                ev[1] = msg
-                ev[0].set()
+                swallow = mid is not None and mid in self.init_ids
+                if swallow:
+                    self.init_ids.discard(mid)
+                holder = None if swallow else self.pending.pop(mid, None)
+            if swallow:
+                # initialize is answered by this aggregator (see run),
+                # so the child's copy must not be sent twice.
                 continue
-            if mid in self.init_ids and isinstance(msg.get("result"), dict):
-                msg["result"]["instructions"] = INSTRUCTIONS.format(
-                    lp=LOCAL_PREFIX, rp=REMOTE_PREFIX)
+            if holder is not None:
+                holder["resp"] = msg
+                if holder["auto_emit"]:
+                    self.emit(msg)
+                holder["event"].set()
+                continue
             self.emit(msg)
+        self._mark_child_dead("child stdout closed")
 
     def call_child(self, msg, timeout=30):
-        ev = threading.Event()
-        holder = [ev, None]
+        if not self.child_alive():
+            return None
+        holder = {"event": threading.Event(), "resp": None,
+                  "auto_emit": False, "tool_call": False}
         with self.pending_lock:
             self.pending[msg.get("id")] = holder
-        self.to_child(msg)
-        if not ev.wait(timeout):
+        if not self.to_child(msg):
             with self.pending_lock:
                 self.pending.pop(msg.get("id"), None)
             return None
-        return holder[1]
+        if not holder["event"].wait(timeout):
+            with self.pending_lock:
+                self.pending.pop(msg.get("id"), None)
+            return None
+        return holder["resp"]
+
+    def forward(self, msg):
+        """Forward a request, tracking it so child death answers it."""
+        mid = msg.get("id")
+        if mid is None:
+            self.to_child(msg)
+            return
+        if not self.child_alive():
+            self.emit({"jsonrpc": "2.0", "id": mid,
+                       "result": text_result(
+                           "codeg-mcp unavailable: %s; lane_notify/"
+                           "workspace_* are still available"
+                           % self.child_dead_reason, True)})
+            return
+        holder = {"event": threading.Event(), "resp": None,
+                  "auto_emit": True,
+                  "tool_call": msg.get("method") == "tools/call"}
+        with self.pending_lock:
+            self.pending[mid] = holder
+        if not self.to_child(msg):
+            with self.pending_lock:
+                still = self.pending.pop(mid, None)
+            if still is not None:
+                self.emit({"jsonrpc": "2.0", "id": mid,
+                           "result": text_result(
+                               "codeg-mcp unavailable: %s; lane_notify/"
+                               "workspace_* are still available"
+                               % self.child_dead_reason, True)})
 
     def handle_tool(self, mid, name, args):
         res = handle_workspace_tool(name, args)
         self.emit({"jsonrpc": "2.0", "id": mid, "result": res})
+
+    def initialize_response(self, mid, msg):
+        """Answer initialize locally so the MCP server is usable even
+        when the native child is gone; the child still gets the same
+        initialize (best effort) for its own state."""
+        params = msg.get("params") or {}
+        version = params.get("protocolVersion") or "2024-11-05"
+        instructions = INSTRUCTIONS.format(lp=LOCAL_PREFIX, rp=REMOTE_PREFIX)
+        if not self.child_alive():
+            instructions += (
+                "\n\nDEGRADED: codeg-mcp is unavailable (%s). lane_notify and "
+                "workspace_* still work; codeg-backed tool calls return an "
+                "explicit error. See workspace-mcp.log."
+                % (self.child_dead_reason or "unknown"))
+        return {"jsonrpc": "2.0", "id": mid,
+                "result": {"protocolVersion": version,
+                           "capabilities": {"tools": {"listChanged": False}},
+                           "serverInfo": {"name": "codeg-mcp-workspace",
+                                          "version": "1"},
+                           "instructions": instructions}}
 
     def run(self):
         for raw in sys.stdin.buffer:
@@ -1237,23 +1387,27 @@ class Proxy:
             method = msg.get("method")
             mid = msg.get("id")
             if method == "initialize" and mid is not None:
-                self.init_ids.add(mid)
+                with self.pending_lock:
+                    self.init_ids.add(mid)
                 self.to_child(msg)
+                self.emit(self.initialize_response(mid, msg))
                 continue
             if method == "tools/list" and mid is not None:
                 resp = self.call_child(msg)
-                if resp is None or "result" not in resp:
-                    self.emit({"jsonrpc": "2.0", "id": mid,
-                               "error": {"code": -32603,
-                                         "message": "codeg-mcp tools/list failed"}})
-                    continue
-                tools = (resp.get("result") or {}).get("tools") or []
+                tools = []
+                if resp is not None and isinstance(resp.get("result"), dict):
+                    tools = (resp.get("result") or {}).get("tools") or []
+                else:
+                    log("MCP-DEGRADED tools/list fallback to workspace "
+                        "tools: %s" % (self.child_dead_reason or
+                                       "codeg-mcp did not answer"))
                 names = {t.get("name") for t in tools}
+                merged = list(tools)
                 for t in WORKSPACE_TOOLS:
                     if t["name"] not in names:
-                        tools.append(t)
-                resp["result"]["tools"] = tools
-                self.emit(resp)
+                        merged.append(t)
+                self.emit({"jsonrpc": "2.0", "id": mid,
+                           "result": {"tools": merged}})
                 continue
             if method == "tools/call":
                 params = msg.get("params") or {}
@@ -1275,11 +1429,12 @@ class Proxy:
                         (name, getattr(self, "broker_socket", "")))
                     self.emit({"jsonrpc": "2.0", "id": mid, "result": gate})
                     continue
-            self.to_child(msg)
-        try:
-            self.child.stdin.close()
-        except Exception:
-            pass
+            self.forward(msg)
+        if self.child is not None:
+            try:
+                self.child.stdin.close()
+            except Exception:
+                pass
 
 
 def _sig(_signo, _frame):
