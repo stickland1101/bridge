@@ -481,6 +481,7 @@ type Engine struct {
 	RetryBackoff  time.Duration
 	MaxAttempts   int
 	MaxBatch      int
+	RefillRate    time.Duration
 	Now           func() time.Time
 }
 
@@ -499,6 +500,12 @@ type TickResult struct {
 	Requeued            int      `json:"requeued"`
 	Failed              int      `json:"failed"`
 	Errors              []string `json:"errors,omitempty"`
+
+	Paused            bool `json:"paused,omitempty"`
+	SlotLimit         int  `json:"slot_limit,omitempty"`
+	ActiveSlots       int  `json:"active_slots,omitempty"`
+	RefillTriggered   bool `json:"refill_triggered,omitempty"`
+	RefillRateLimited bool `json:"refill_rate_limited,omitempty"`
 }
 
 func (e *Engine) now() time.Time {
@@ -560,10 +567,28 @@ func (e *Engine) maxBatch() int {
 	return 64
 }
 
+func (e *Engine) refillRate() time.Duration {
+	if e.RefillRate > 0 {
+		return e.RefillRate
+	}
+	return DefaultRefillRate
+}
+
 // Tick runs one recover/expire/dispatch pass. Dispatcher and capacity errors
 // are reported in TickResult.Errors (fail-closed: tickets stay queued or
 // unknown) while storage errors are returned.
 func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
+	return e.tick(ctx, false)
+}
+
+// Refill runs a dispatch pass only when a done-event refill request is due.
+// Without a pending done trigger it does not dispatch backlog, and within the
+// 30s refill rate window it reports RefillRateLimited without claiming tickets.
+func (e *Engine) Refill(ctx context.Context) (TickResult, error) {
+	return e.tick(ctx, true)
+}
+
+func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, error) {
 	res := TickResult{TS: e.now().UnixMilli()}
 	if e.Store == nil {
 		return res, errors.New("lanequeue: engine has no store")
@@ -584,6 +609,15 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 	}
 	res.Recovered = rec.Released
 	res.LivenessExpiredOnly = rec.LivenessExpiredOnly
+
+	pause, err := e.Store.Paused(ctx)
+	if err != nil {
+		return res, err
+	}
+	if pause.Paused {
+		res.Paused = true
+		return res, nil
+	}
 
 	disp := e.Dispatcher
 	if disp == nil {
@@ -606,6 +640,29 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 		}
 	}
 
+	policy, err := e.Store.SlotPolicy(ctx)
+	if err != nil {
+		return res, err
+	}
+	limit := policy.Effective()
+	res.SlotLimit = limit
+	decision, err := e.Store.ClaimRefillTrigger(ctx, e.now(), e.refillRate())
+	if err != nil {
+		return res, err
+	}
+	res.RefillTriggered = decision.Triggered
+	res.RefillRateLimited = decision.RateLimited
+	if requireTrigger && !decision.Triggered {
+		return res, nil
+	}
+	if decision.RateLimited && decision.Pending {
+		// A completion arrived inside the 30s refill window; hold the
+		// done-triggered backfill until the trigger is due. Maintenance ran
+		// above; other periodic ticks continue normally once no trigger is
+		// pending.
+		return res, nil
+	}
+
 	ledger := e.Store.LedgerPath()
 	reserver := e.reserver()
 	// remaining is this tick's per-backend budget. The first health snapshot
@@ -618,6 +675,14 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 	cursor := 0
 	for attempted := 0; attempted < e.maxBatch(); attempted++ {
 		if ctx.Err() != nil {
+			break
+		}
+		active, err := e.Store.ActiveSlots(ctx)
+		if err != nil {
+			return res, err
+		}
+		res.ActiveSlots = active
+		if active >= limit {
 			break
 		}
 		next, err := e.Store.PeekNextExcluding(ctx, blockedTiers)
@@ -802,6 +867,9 @@ func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 		}
 		remaining[slot.Backend]--
 		res.Dispatched = append(res.Dispatched, updated)
+	}
+	if active, aerr := e.Store.ActiveSlots(ctx); aerr == nil {
+		res.ActiveSlots = active
 	}
 	return res, nil
 }

@@ -414,6 +414,20 @@ func (s *Store) init(ctx context.Context) error {
 		fmt.Sprint(s.opts.MaxDepth), fmt.Sprint(s.opts.DefaultTTL.Milliseconds())); err != nil {
 		return fmt.Errorf("lanequeue: init meta: %w", err)
 	}
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO meta(key,value) VALUES
+		('slot_target','13'),
+		('slot_hard_max','18'),
+		('slot_min','8'),
+		('slot_desired','13'),
+		('queue_paused','0'),
+		('pause_reason',''),
+		('pause_at_ms','0'),
+		('refill_pending','0'),
+		('refill_requested_at_ms','0'),
+		('last_refill_at_ms','0'),
+		('refill_deferred_req','')`); err != nil {
+		return fmt.Errorf("lanequeue: init guardrail meta: %w", err)
+	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO meta(key,value) VALUES('schema_version','3')
 		ON CONFLICT(key) DO UPDATE SET value=CASE
 			WHEN CAST(meta.value AS INTEGER) < 3 THEN excluded.value
@@ -1320,6 +1334,15 @@ func (s *Store) Complete(ctx context.Context, ref, detail string) (Ticket, error
 		return Ticket{}, fmt.Errorf("lanequeue: complete: %w", err)
 	}
 	if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, "completed", nowMS, detail); err != nil {
+		return Ticket{}, err
+	}
+	// Completion is the done event that asks the dispatcher to backfill the
+	// freed slot. Queue the trigger atomically with the state transition; the
+	// Engine applies the 30s refill rate guard when consuming it.
+	if err := markRefillPendingTx(ctx, tx, nowMS); err != nil {
+		return Ticket{}, err
+	}
+	if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, "done", nowMS, "refill trigger queued"); err != nil {
 		return Ticket{}, err
 	}
 	t, err = getTicketTx(ctx, tx, id)

@@ -60,6 +60,8 @@ func cmdLaneq(args []string) {
 	limit := fs.Int("limit", 30, "list: 最多显示多少条（<=0 不限）")
 	reason := fs.String("reason", "operator cancelled", "cancel: 取消原因")
 	completeDetail := fs.String("detail", "operator completed", "complete: 完成说明")
+	pauseReason := fs.String("pause-reason", "operator paused", "pause: 暂停原因（保留队列与待补位触发）")
+	resumeReason := fs.String("resume-reason", "operator resume (pause rollback)", "resume: 恢复/回滚暂停原因")
 
 	interval := fs.Duration("interval", 3*time.Second, "serve: 派发 tick 间隔")
 	once := fs.Bool("once", false, "serve: 只跑一个 tick 后退出")
@@ -90,6 +92,10 @@ func cmdLaneq(args []string) {
 		laneqCancel(rest, *dbPath, *ledgerPath, *maxDepth, *unifiedDB, *reason, *jsonOut)
 	case "complete":
 		laneqComplete(rest, *dbPath, *ledgerPath, *maxDepth, *unifiedDB, *completeDetail, *jsonOut)
+	case "pause":
+		laneqPause(rest, *dbPath, *ledgerPath, *maxDepth, *unifiedDB, *pauseReason, true, *jsonOut)
+	case "resume":
+		laneqPause(rest, *dbPath, *ledgerPath, *maxDepth, *unifiedDB, *resumeReason, false, *jsonOut)
 	case "serve":
 		laneqServe(*dbPath, *ledgerPath, *maxDepth, *maxBacktestDepth, *maxAttempts, *unifiedDB, *interval, *once,
 			*dispatchURL, *tokenEnv, *dispatchTimeout, *grantLease, *dispatchedTTL,
@@ -104,7 +110,7 @@ func cmdLaneq(args []string) {
 }
 
 func laneqUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge laneq <enqueue|list|cancel|complete|serve> [flags]
+	fmt.Fprint(w, `用法: bridge laneq <enqueue|list|cancel|complete|pause|resume|serve> [flags]
 
 enqueue  -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT|-prompt-file F|-prompt-ref REF]
          [-env-tier prod|staging|backtest] [-lane-id ID]
@@ -112,6 +118,8 @@ enqueue  -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT|-prompt-file F|-prom
 list     [-state STATE] [-limit 30] [-json]
 cancel   <ticket_id|dispatch_id> [-reason TEXT] [-json]
 complete <ticket_id|dispatch_id> [-detail TEXT] [-json]
+pause    [-pause-reason TEXT] [-json]
+resume   [-resume-reason TEXT] [-json]
 serve    [-once] [-interval 3s] [-dispatch-url URL] [-dispatch-token-env ENV]
          [-config backends.json] [-max-depth 26] [-max-backtest-depth 4]
          [-max-batch 64] [-dispatched-ttl 45m] [-json] [-quiet]
@@ -332,6 +340,42 @@ func laneqComplete(rest []string, dbPath, ledgerPath string, maxDepth int, unifi
 		return
 	}
 	fmt.Printf("completed: %s state=%s dispatch_id=%s\n", t.TicketID, t.State, t.DispatchID)
+}
+
+func laneqPause(rest []string, dbPath, ledgerPath string, maxDepth int, unifiedDB, reason string, pause, jsonOut bool) {
+	action := "resume"
+	if pause {
+		action = "pause"
+	}
+	if len(rest) > 0 {
+		fmt.Fprintf(os.Stderr, "用法: bridge laneq %s [-%s-reason TEXT] [-json]\n", action, action)
+		os.Exit(2)
+	}
+	store, err := lanequeue.Open(lanequeue.Options{
+		Path: dbPath, MaxDepth: maxDepth, LedgerPath: ledgerPath,
+		UnifiedPath: laneqUnifiedWritePath(unifiedDB), Logf: laneqLogf(false),
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bridge laneq %s: %v\n", action, err)
+		os.Exit(1)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	var state lanequeue.PauseState
+	if pause {
+		state, err = store.Pause(ctx, reason)
+	} else {
+		state, err = store.Resume(ctx, reason)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bridge laneq %s: %v\n", action, err)
+		os.Exit(1)
+	}
+	if jsonOut {
+		writeJSON(os.Stdout, map[string]any{"ok": true, "state": state})
+		return
+	}
+	fmt.Printf("%s: paused=%v reason=%s\n", action, state.Paused, dashOr(state.Reason))
 }
 
 func laneqServe(dbPath, ledgerPath string, maxDepth, maxBacktestDepth, maxAttempts int, unifiedDB string, interval time.Duration, once bool,
