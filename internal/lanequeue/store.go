@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +67,7 @@ var (
 	ErrNotCompletable   = errors.New("lanequeue: ticket is not completable")
 	ErrInvalid          = errors.New("lanequeue: invalid request")
 	ErrDispatchConflict = errors.New("lanequeue: dispatch_id already has an unfinished dispatch in ledger")
+	ErrDependencyCycle  = errors.New("lanequeue: dependency cycle")
 )
 
 // QueueFullError carries backpressure details (429 semantics at the CLI/API edge).
@@ -138,28 +140,29 @@ func normalizeOptions(o Options) Options {
 
 // Ticket is one persisted lane task. It never stores credentials.
 type Ticket struct {
-	TicketID         string `json:"ticket_id"`
-	DispatchID       string `json:"dispatch_id"`
-	AgentType        string `json:"agent_type"`
-	WorkingDir       string `json:"working_dir"`
-	PromptRef        string `json:"prompt_ref,omitempty"`
-	Prompt           string `json:"prompt,omitempty"`
-	Model            string `json:"model,omitempty"`
-	Priority         int    `json:"priority"`
-	EstMB            int64  `json:"est_mb,omitempty"`
-	RequestedBackend string `json:"requested_backend,omitempty"`
-	State            string `json:"state"`
-	Backend          string `json:"backend,omitempty"`
-	ExternalID       string `json:"external_id,omitempty"`
-	Attempts         int    `json:"attempts"`
-	EnqueuedAtMS     int64  `json:"enqueued_at_ms"`
-	DeadlineMS       int64  `json:"deadline_ms"`
-	GrantedAtMS      int64  `json:"granted_at_ms,omitempty"`
-	DispatchedAtMS   int64  `json:"dispatched_at_ms,omitempty"`
-	FinishedAtMS     int64  `json:"finished_at_ms,omitempty"`
-	NextAttemptAtMS  int64  `json:"next_attempt_at_ms,omitempty"`
-	LastError        string `json:"last_error,omitempty"`
-	UpdatedAtMS      int64  `json:"updated_at_ms"`
+	TicketID         string   `json:"ticket_id"`
+	DispatchID       string   `json:"dispatch_id"`
+	AgentType        string   `json:"agent_type"`
+	WorkingDir       string   `json:"working_dir"`
+	PromptRef        string   `json:"prompt_ref,omitempty"`
+	Prompt           string   `json:"prompt,omitempty"`
+	Model            string   `json:"model,omitempty"`
+	Priority         int      `json:"priority"`
+	EstMB            int64    `json:"est_mb,omitempty"`
+	RequestedBackend string   `json:"requested_backend,omitempty"`
+	DependsOn        []string `json:"depends_on,omitempty"`
+	State            string   `json:"state"`
+	Backend          string   `json:"backend,omitempty"`
+	ExternalID       string   `json:"external_id,omitempty"`
+	Attempts         int      `json:"attempts"`
+	EnqueuedAtMS     int64    `json:"enqueued_at_ms"`
+	DeadlineMS       int64    `json:"deadline_ms"`
+	GrantedAtMS      int64    `json:"granted_at_ms,omitempty"`
+	DispatchedAtMS   int64    `json:"dispatched_at_ms,omitempty"`
+	FinishedAtMS     int64    `json:"finished_at_ms,omitempty"`
+	NextAttemptAtMS  int64    `json:"next_attempt_at_ms,omitempty"`
+	LastError        string   `json:"last_error,omitempty"`
+	UpdatedAtMS      int64    `json:"updated_at_ms"`
 }
 
 // Event is an append-only audit row in the queue DB.
@@ -200,6 +203,7 @@ type EnqueueRequest struct {
 	Priority         int
 	EstMB            int64
 	RequestedBackend string
+	DependsOn        []string
 	TTL              time.Duration
 	DeadlineMS       int64
 }
@@ -313,6 +317,14 @@ CREATE TABLE IF NOT EXISTS tickets (
 );
 CREATE INDEX IF NOT EXISTS idx_lane_tickets_state_order
 	ON tickets(state, priority DESC, enqueued_at_ms ASC, ticket_id ASC);
+CREATE TABLE IF NOT EXISTS ticket_deps (
+	ticket_id TEXT NOT NULL,
+	seq INTEGER NOT NULL,
+	depends_on TEXT NOT NULL,
+	PRIMARY KEY (ticket_id, seq),
+	UNIQUE (ticket_id, depends_on)
+);
+CREATE INDEX IF NOT EXISTS idx_lane_ticket_deps_depends_on ON ticket_deps(depends_on);
 CREATE TABLE IF NOT EXISTS events (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	ticket_id TEXT NOT NULL,
@@ -333,7 +345,7 @@ func (s *Store) init(ctx context.Context) error {
 		return fmt.Errorf("lanequeue: init schema: %w", err)
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES
-		('schema_version','1'),
+		('schema_version','2'),
 		('max_depth',?),
 		('default_ttl_ms',?)`,
 		fmt.Sprint(s.opts.MaxDepth), fmt.Sprint(s.opts.DefaultTTL.Milliseconds())); err != nil {
@@ -451,6 +463,213 @@ func validateEnqueue(req EnqueueRequest) error {
 	return nil
 }
 
+// normalizeDependsOn trims, validates and deduplicates dependency references
+// while preserving the caller's order.
+func normalizeDependsOn(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, raw := range in {
+		dep := strings.TrimSpace(raw)
+		if dep == "" {
+			return nil, fmt.Errorf("%w: depends_on contains an empty reference", ErrInvalid)
+		}
+		if len(dep) > maxDispatchIDBytes {
+			return nil, fmt.Errorf("%w: depends_on reference exceeds %d bytes", ErrInvalid, maxDispatchIDBytes)
+		}
+		if strings.ContainsAny(dep, "\r\n\t ") {
+			return nil, fmt.Errorf("%w: depends_on reference must not contain whitespace", ErrInvalid)
+		}
+		if _, ok := seen[dep]; ok {
+			continue
+		}
+		seen[dep] = struct{}{}
+		out = append(out, dep)
+	}
+	return out, nil
+}
+
+// depQueryer is implemented by both *sql.DB and *sql.Tx so dependency loading
+// works inside write transactions and on read-only connections.
+type depQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func isNoSuchTableError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such table")
+}
+
+// loadDeps tolerates an old queue DB that predates the ticket_deps table so
+// ReadView can still render it; writes run init() first and always have it.
+func loadDeps(ctx context.Context, q depQueryer, ticketID string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT depends_on FROM ticket_deps WHERE ticket_id=? ORDER BY seq ASC`, ticketID)
+	if err != nil {
+		if isNoSuchTableError(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("lanequeue: load dependencies: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var dep string
+		if err := rows.Scan(&dep); err != nil {
+			return nil, fmt.Errorf("lanequeue: scan dependency: %w", err)
+		}
+		out = append(out, dep)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("lanequeue: dependencies rows: %w", err)
+	}
+	return out, nil
+}
+
+func loadAllDeps(ctx context.Context, q depQueryer) (map[string][]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT ticket_id, depends_on FROM ticket_deps ORDER BY ticket_id ASC, seq ASC`)
+	if err != nil {
+		if isNoSuchTableError(err) {
+			return map[string][]string{}, nil
+		}
+		return nil, fmt.Errorf("lanequeue: load all dependencies: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string][]string)
+	for rows.Next() {
+		var id, dep string
+		if err := rows.Scan(&id, &dep); err != nil {
+			return nil, fmt.Errorf("lanequeue: scan all dependencies: %w", err)
+		}
+		out[id] = append(out[id], dep)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("lanequeue: all dependencies rows: %w", err)
+	}
+	return out, nil
+}
+
+// readyDependencyClause returns a SQLite predicate that is true when every
+// dependency of the aliased ticket is completed. References may match either
+// ticket_id or dispatch_id; unknown/forward references keep the ticket blocked.
+func readyDependencyClause(ticketAlias string) string {
+	return `NOT EXISTS (
+		SELECT 1 FROM ticket_deps d
+		WHERE d.ticket_id = ` + ticketAlias + `.ticket_id
+		AND NOT EXISTS (
+			SELECT 1 FROM tickets dep
+			WHERE dep.state = ?
+			AND (dep.ticket_id = d.depends_on OR dep.dispatch_id = d.depends_on)
+		)
+	)`
+}
+
+// checkDependencyCycleTx rejects any cycle in the full dependency graph after
+// adding the prospective ticket. Both ticket_id and dispatch_id resolve as
+// references, so forward references are checked when their target arrives.
+func checkDependencyCycleTx(ctx context.Context, tx *sql.Tx, ticketID, dispatchID string, deps []string) error {
+	type depNode struct {
+		id      string
+		aliases []string
+		deps    []string
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT ticket_id, dispatch_id FROM tickets ORDER BY ticket_id ASC`)
+	if err != nil {
+		return fmt.Errorf("lanequeue: list dependency nodes: %w", err)
+	}
+	nodes := make(map[string]*depNode)
+	order := make([]string, 0)
+	for rows.Next() {
+		var id, did string
+		if err := rows.Scan(&id, &did); err != nil {
+			rows.Close()
+			return fmt.Errorf("lanequeue: scan dependency node: %w", err)
+		}
+		nodes[id] = &depNode{id: id, aliases: []string{id, did}}
+		order = append(order, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("lanequeue: dependency nodes rows: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("lanequeue: close dependency nodes: %w", err)
+	}
+	allDeps, err := loadAllDeps(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for id, n := range nodes {
+		n.deps = allDeps[id]
+	}
+	nodes[ticketID] = &depNode{
+		id: ticketID, aliases: []string{ticketID, dispatchID},
+		deps: append([]string(nil), deps...),
+	}
+	order = append(order, ticketID)
+	sort.Strings(order)
+
+	byAlias := make(map[string][]string)
+	for _, id := range order {
+		n := nodes[id]
+		seen := make(map[string]struct{}, len(n.aliases))
+		for _, alias := range n.aliases {
+			if alias == "" {
+				continue
+			}
+			if _, ok := seen[alias]; ok {
+				continue
+			}
+			seen[alias] = struct{}{}
+			byAlias[alias] = append(byAlias[alias], id)
+		}
+	}
+
+	const (
+		unvisited uint8 = iota
+		visiting
+		visited
+	)
+	state := make(map[string]uint8, len(nodes))
+	var stack []string
+	var visit func(string) error
+	visit = func(id string) error {
+		state[id] = visiting
+		stack = append(stack, id)
+		for _, ref := range nodes[id].deps {
+			for _, target := range byAlias[ref] {
+				switch state[target] {
+				case unvisited:
+					if err := visit(target); err != nil {
+						return err
+					}
+				case visiting:
+					start := 0
+					for i, v := range stack {
+						if v == target {
+							start = i
+							break
+						}
+					}
+					cycle := append(append([]string{}, stack[start:]...), target)
+					return fmt.Errorf("%w: %s", ErrDependencyCycle, strings.Join(cycle, " -> "))
+				}
+			}
+		}
+		stack = stack[:len(stack)-1]
+		state[id] = visited
+		return nil
+	}
+	for _, id := range order {
+		if state[id] == unvisited {
+			if err := visit(id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func ticketDeadline(req EnqueueRequest, opts Options, now time.Time) (int64, error) {
 	if req.DeadlineMS > 0 {
 		if req.DeadlineMS <= now.UnixMilli() {
@@ -479,6 +698,11 @@ func (s *Store) Enqueue(ctx context.Context, req EnqueueRequest) (EnqueueResult,
 	req.PromptRef = strings.TrimSpace(req.PromptRef)
 	req.Model = strings.TrimSpace(req.Model)
 	req.RequestedBackend = strings.TrimSpace(req.RequestedBackend)
+	deps, err := normalizeDependsOn(req.DependsOn)
+	if err != nil {
+		return EnqueueResult{}, err
+	}
+	req.DependsOn = deps
 	if err := validateEnqueue(req); err != nil {
 		return EnqueueResult{}, err
 	}
@@ -520,6 +744,14 @@ func (s *Store) Enqueue(ctx context.Context, req EnqueueRequest) (EnqueueResult,
 	if err != sql.ErrNoRows {
 		return EnqueueResult{}, fmt.Errorf("lanequeue: lookup dispatch_id: %w", err)
 	}
+	if err := tx.QueryRowContext(ctx, `SELECT ticket_id FROM tickets WHERE ticket_id=?`, ticketID).Scan(&existingID); err == nil {
+		return EnqueueResult{}, fmt.Errorf("%w: ticket_id %q already exists", ErrInvalid, ticketID)
+	} else if err != sql.ErrNoRows {
+		return EnqueueResult{}, fmt.Errorf("lanequeue: lookup ticket_id: %w", err)
+	}
+	if err := checkDependencyCycleTx(ctx, tx, ticketID, req.DispatchID, req.DependsOn); err != nil {
+		return EnqueueResult{}, err
+	}
 	if err := s.CheckLedgerConflict(req.DispatchID); err != nil {
 		return EnqueueResult{}, err
 	}
@@ -544,8 +776,17 @@ func (s *Store) Enqueue(ctx context.Context, req EnqueueRequest) (EnqueueResult,
 		}
 		return EnqueueResult{}, fmt.Errorf("lanequeue: insert ticket: %w", err)
 	}
-	if err := insertEventTx(ctx, tx, ticketID, req.DispatchID, "enqueued", nowMS,
-		fmt.Sprintf("agent=%s priority=%d ttl_deadline_ms=%d", req.AgentType, req.Priority, deadline)); err != nil {
+	for seq, dep := range req.DependsOn {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ticket_deps(ticket_id, seq, depends_on) VALUES(?,?,?)`,
+			ticketID, seq, dep); err != nil {
+			return EnqueueResult{}, fmt.Errorf("lanequeue: insert dependency: %w", err)
+		}
+	}
+	detail := fmt.Sprintf("agent=%s priority=%d ttl_deadline_ms=%d", req.AgentType, req.Priority, deadline)
+	if len(req.DependsOn) > 0 {
+		detail += " depends_on=" + strings.Join(req.DependsOn, ",")
+	}
+	if err := insertEventTx(ctx, tx, ticketID, req.DispatchID, "enqueued", nowMS, detail); err != nil {
 		return EnqueueResult{}, err
 	}
 	t, err := getTicketTx(ctx, tx, ticketID)
@@ -605,6 +846,11 @@ func getTicketTx(ctx context.Context, tx *sql.Tx, ticketID string) (Ticket, erro
 	if err != nil {
 		return Ticket{}, fmt.Errorf("lanequeue: get ticket: %w", err)
 	}
+	deps, err := loadDeps(ctx, tx, ticketID)
+	if err != nil {
+		return Ticket{}, err
+	}
+	t.DependsOn = deps
 	return t, nil
 }
 
@@ -652,6 +898,11 @@ func (s *Store) Get(ctx context.Context, ref string) (Ticket, error) {
 	if err != nil {
 		return Ticket{}, fmt.Errorf("lanequeue: get: %w", err)
 	}
+	deps, err := loadDeps(ctx, s.db, t.TicketID)
+	if err != nil {
+		return Ticket{}, err
+	}
+	t.DependsOn = deps
 	return t, nil
 }
 
@@ -675,17 +926,28 @@ func (s *Store) List(ctx context.Context, state string, limit int) ([]Ticket, er
 	if err != nil {
 		return nil, fmt.Errorf("lanequeue: list: %w", err)
 	}
-	defer rows.Close()
 	out := make([]Ticket, 0)
 	for rows.Next() {
 		t, err := scanTicket(rows)
 		if err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("lanequeue: scan list: %w", err)
 		}
 		out = append(out, t)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, fmt.Errorf("lanequeue: list rows: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("lanequeue: close list rows: %w", err)
+	}
+	deps, err := loadAllDeps(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].DependsOn = deps[out[i].TicketID]
 	}
 	return out, nil
 }
@@ -763,10 +1025,11 @@ func (s *Store) Events(ctx context.Context, ticketID string) ([]Event, error) {
 func (s *Store) PeekNext(ctx context.Context) (*Ticket, error) {
 	now := s.nowMS()
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT ticket_id FROM tickets
-		WHERE state=? AND deadline_ms > ? AND (next_attempt_at_ms = 0 OR next_attempt_at_ms <= ?)
-		ORDER BY priority DESC, enqueued_at_ms ASC, ticket_id ASC LIMIT 1`,
-		StateQueued, now, now).Scan(&id)
+	err := s.db.QueryRowContext(ctx, `SELECT t.ticket_id FROM tickets t
+		WHERE t.state=? AND t.deadline_ms > ? AND (t.next_attempt_at_ms = 0 OR t.next_attempt_at_ms <= ?)
+		AND `+readyDependencyClause("t")+`
+		ORDER BY t.priority DESC, t.enqueued_at_ms ASC, t.ticket_id ASC LIMIT 1`,
+		StateQueued, now, now, StateCompleted).Scan(&id)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -777,6 +1040,11 @@ func (s *Store) PeekNext(ctx context.Context) (*Ticket, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lanequeue: peek ticket: %w", err)
 	}
+	deps, err := loadDeps(ctx, s.db, t.TicketID)
+	if err != nil {
+		return nil, err
+	}
+	t.DependsOn = deps
 	return &t, nil
 }
 
@@ -790,10 +1058,11 @@ func (s *Store) ClaimNext(ctx context.Context) (*Ticket, error) {
 	}
 	defer tx.Rollback()
 	var id string
-	err = tx.QueryRowContext(ctx, `SELECT ticket_id FROM tickets
-		WHERE state=? AND deadline_ms > ? AND (next_attempt_at_ms = 0 OR next_attempt_at_ms <= ?)
-		ORDER BY priority DESC, enqueued_at_ms ASC, ticket_id ASC LIMIT 1`,
-		StateQueued, now, now).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT t.ticket_id FROM tickets t
+		WHERE t.state=? AND t.deadline_ms > ? AND (t.next_attempt_at_ms = 0 OR t.next_attempt_at_ms <= ?)
+		AND `+readyDependencyClause("t")+`
+		ORDER BY t.priority DESC, t.enqueued_at_ms ASC, t.ticket_id ASC LIMIT 1`,
+		StateQueued, now, now, StateCompleted).Scan(&id)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -838,8 +1107,9 @@ func (s *Store) ClaimTicket(ctx context.Context, ticketID string) (*Ticket, erro
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=?, next_attempt_at_ms=0,
 		attempts=attempts+1, updated_at_ms=?, last_error='' WHERE ticket_id=? AND state=? AND deadline_ms > ?
-		AND (next_attempt_at_ms = 0 OR next_attempt_at_ms <= ?)`,
-		StateGranted, now, now, ticketID, StateQueued, now, now)
+		AND (next_attempt_at_ms = 0 OR next_attempt_at_ms <= ?)
+		AND `+readyDependencyClause("tickets"),
+		StateGranted, now, now, ticketID, StateQueued, now, now, StateCompleted)
 	if err != nil {
 		return nil, fmt.Errorf("lanequeue: grant ticket: %w", err)
 	}
@@ -1419,16 +1689,27 @@ func ReadView(path string, limit int) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer trows.Close()
 	for trows.Next() {
 		t, err := scanTicket(trows)
 		if err != nil {
+			trows.Close()
 			return nil, err
 		}
 		v.Tickets = append(v.Tickets, t)
 	}
 	if err := trows.Err(); err != nil {
+		trows.Close()
 		return nil, err
+	}
+	if err := trows.Close(); err != nil {
+		return nil, err
+	}
+	deps, err := loadAllDeps(context.Background(), db)
+	if err != nil {
+		return nil, err
+	}
+	for i := range v.Tickets {
+		v.Tickets[i].DependsOn = deps[v.Tickets[i].TicketID]
 	}
 	return v, nil
 }

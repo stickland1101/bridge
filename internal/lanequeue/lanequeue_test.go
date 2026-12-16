@@ -422,6 +422,7 @@ func TestHTTPDispatcher(t *testing.T) {
 	res, err := d.Dispatch(context.Background(), Request{
 		TicketID: "t1", DispatchID: "d1", ClaimToken: "claim", AgentType: "pi",
 		WorkingDir: "/work/x", Prompt: "hello", Backend: "colab",
+		DependsOn: []string{"dep-1", "dep-2"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -431,6 +432,9 @@ func TestHTTPDispatcher(t *testing.T) {
 	}
 	if payload.Prompt != "hello" || payload.TicketID != "t1" || payload.WorkingDir != "/work/x" {
 		t.Fatalf("payload = %+v", payload)
+	}
+	if len(payload.DependsOn) != 2 || payload.DependsOn[0] != "dep-1" || payload.DependsOn[1] != "dep-2" {
+		t.Fatalf("payload depends_on = %v", payload.DependsOn)
 	}
 
 	// fail-closed configuration
@@ -736,5 +740,383 @@ func TestClaimTicketClaimsExactPeekedTicket(t *testing.T) {
 	next, err = s.PeekNext(ctx)
 	if err != nil || next == nil || next.TicketID != high.Ticket.TicketID {
 		t.Fatalf("PeekNext after exact claim = %+v %v", next, err)
+	}
+}
+
+func dependsEnqueue(t *testing.T, s *Store, dispatchID string, priority int, deps ...string) EnqueueResult {
+	t.Helper()
+	res, err := s.Enqueue(context.Background(), EnqueueRequest{
+		DispatchID: dispatchID, AgentType: "pi", WorkingDir: "/work/x",
+		Priority: priority, DependsOn: deps, TTL: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(%s deps=%v): %v", dispatchID, deps, err)
+	}
+	return res
+}
+
+func TestDependsOnBlocksUntilAllDependenciesCompleted(t *testing.T) {
+	s, _ := testStore(t, 10)
+	ctx := context.Background()
+	a := enqueueTest(t, s, "d-dep-a", 0)
+	b := enqueueTest(t, s, "d-dep-b", 0)
+	join := dependsEnqueue(t, s, "d-dep-join", 100, a.Ticket.TicketID, b.Ticket.DispatchID)
+	wantDeps := []string{a.Ticket.TicketID, b.Ticket.DispatchID}
+	if strings.Join(join.Ticket.DependsOn, ",") != strings.Join(wantDeps, ",") {
+		t.Fatalf("enqueue depends_on = %v, want %v", join.Ticket.DependsOn, wantDeps)
+	}
+	got, err := s.Get(ctx, join.Ticket.TicketID)
+	if err != nil || strings.Join(got.DependsOn, ",") != strings.Join(wantDeps, ",") {
+		t.Fatalf("Get depends_on = %v err=%v", got.DependsOn, err)
+	}
+	list, err := s.List(ctx, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundJoin := false
+	for _, ticket := range list {
+		if ticket.TicketID == join.Ticket.TicketID {
+			foundJoin = true
+			if strings.Join(ticket.DependsOn, ",") != strings.Join(wantDeps, ",") {
+				t.Fatalf("List depends_on = %v, want %v", ticket.DependsOn, wantDeps)
+			}
+		}
+	}
+	if !foundJoin {
+		t.Fatal("List missing join ticket")
+	}
+	view, err := ReadView(s.Path(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundJoin = false
+	for _, ticket := range view.Tickets {
+		if ticket.TicketID == join.Ticket.TicketID {
+			foundJoin = true
+			if strings.Join(ticket.DependsOn, ",") != strings.Join(wantDeps, ",") {
+				t.Fatalf("ReadView depends_on = %v, want %v", ticket.DependsOn, wantDeps)
+			}
+		}
+	}
+	if !foundJoin {
+		t.Fatal("ReadView missing join ticket")
+	}
+
+	peeked, err := s.PeekNext(ctx)
+	if err != nil || peeked == nil || peeked.TicketID == join.Ticket.TicketID {
+		t.Fatalf("PeekNext before deps = %+v err=%v", peeked, err)
+	}
+	if blocked, err := s.ClaimTicket(ctx, join.Ticket.TicketID); err != nil || blocked != nil {
+		t.Fatalf("ClaimTicket(join) before deps = %+v err=%v", blocked, err)
+	}
+
+	claimedA, err := s.ClaimTicket(ctx, a.Ticket.TicketID)
+	if err != nil || claimedA == nil {
+		t.Fatalf("ClaimTicket(a) = %+v err=%v", claimedA, err)
+	}
+	if _, err := s.MarkDispatched(ctx, a.Ticket.TicketID, "colab", "ext-a", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	// dispatched is not completed: join must stay blocked and b stays next.
+	peeked, err = s.PeekNext(ctx)
+	if err != nil || peeked == nil || peeked.TicketID != b.Ticket.TicketID {
+		t.Fatalf("PeekNext with a dispatched = %+v err=%v", peeked, err)
+	}
+	if blocked, err := s.ClaimTicket(ctx, join.Ticket.TicketID); err != nil || blocked != nil {
+		t.Fatalf("ClaimTicket(join) with a dispatched = %+v err=%v", blocked, err)
+	}
+	if _, err := s.Complete(ctx, a.Ticket.DispatchID, "done"); err != nil {
+		t.Fatal(err)
+	}
+
+	claimedB, err := s.ClaimNext(ctx)
+	if err != nil || claimedB == nil || claimedB.TicketID != b.Ticket.TicketID {
+		t.Fatalf("ClaimNext b = %+v err=%v", claimedB, err)
+	}
+	if _, err := s.MarkDispatched(ctx, b.Ticket.TicketID, "colab", "ext-b", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	// b dispatched but not completed still blocks the join.
+	if peeked, err := s.PeekNext(ctx); err != nil || peeked != nil {
+		t.Fatalf("PeekNext with b dispatched = %+v err=%v", peeked, err)
+	}
+	if _, err := s.Complete(ctx, b.Ticket.DispatchID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := s.PeekNext(ctx)
+	if err != nil || ready == nil || ready.TicketID != join.Ticket.TicketID {
+		t.Fatalf("PeekNext after deps done = %+v err=%v", ready, err)
+	}
+	if strings.Join(ready.DependsOn, ",") != strings.Join(wantDeps, ",") {
+		t.Fatalf("PeekNext depends_on = %v, want %v", ready.DependsOn, wantDeps)
+	}
+	claimedJoin, err := s.ClaimNext(ctx)
+	if err != nil || claimedJoin == nil || claimedJoin.TicketID != join.Ticket.TicketID {
+		t.Fatalf("ClaimNext join = %+v err=%v", claimedJoin, err)
+	}
+	if _, err := s.MarkDispatched(ctx, claimedJoin.TicketID, "colab", "ext-join", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Complete(ctx, join.Ticket.DispatchID, "done"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDependsOnForwardReferenceDedupAndTerminalNonCompletion(t *testing.T) {
+	s, _ := testStore(t, 10)
+	ctx := context.Background()
+	join := dependsEnqueue(t, s, "d-forward-join", 100, "d-future", "d-future")
+	if len(join.Ticket.DependsOn) != 1 || join.Ticket.DependsOn[0] != "d-future" {
+		t.Fatalf("dedup depends_on = %v", join.Ticket.DependsOn)
+	}
+	if peeked, err := s.PeekNext(ctx); err != nil || peeked != nil {
+		t.Fatalf("PeekNext with forward ref = %+v err=%v", peeked, err)
+	}
+	if claimed, err := s.ClaimNext(ctx); err != nil || claimed != nil {
+		t.Fatalf("ClaimNext with forward ref = %+v err=%v", claimed, err)
+	}
+	events, err := s.Events(ctx, join.Ticket.TicketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDetail := false
+	for _, ev := range events {
+		if ev.Kind == "enqueued" && strings.Contains(ev.Detail, "depends_on=d-future") {
+			foundDetail = true
+		}
+	}
+	if !foundDetail {
+		t.Fatalf("enqueued event missing depends_on detail: %+v", events)
+	}
+
+	future := enqueueTest(t, s, "d-future", 0)
+	peeked, err := s.PeekNext(ctx)
+	if err != nil || peeked == nil || peeked.TicketID != future.Ticket.TicketID {
+		t.Fatalf("PeekNext after future enqueued = %+v err=%v", peeked, err)
+	}
+	if blocked, err := s.ClaimTicket(ctx, join.Ticket.TicketID); err != nil || blocked != nil {
+		t.Fatalf("ClaimTicket(join) while future queued = %+v err=%v", blocked, err)
+	}
+	if _, err := s.ClaimTicket(ctx, future.Ticket.TicketID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkDispatched(ctx, future.Ticket.TicketID, "colab", "ext-future", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Complete(ctx, future.Ticket.DispatchID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := s.PeekNext(ctx)
+	if err != nil || ready == nil || ready.TicketID != join.Ticket.TicketID {
+		t.Fatalf("PeekNext after future done = %+v err=%v", ready, err)
+	}
+	claimed, err := s.ClaimTicket(ctx, join.Ticket.TicketID)
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimTicket(join) after future done = %+v err=%v", claimed, err)
+	}
+	if _, err := s.MarkDispatched(ctx, join.Ticket.TicketID, "colab", "ext-join", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Complete(ctx, join.Ticket.TicketID, "done"); err != nil {
+		t.Fatal(err)
+	}
+
+	cancelled := enqueueTest(t, s, "d-cancel-dep", 0)
+	if _, err := s.Cancel(ctx, cancelled.Ticket.TicketID, "no longer needed"); err != nil {
+		t.Fatal(err)
+	}
+	blockedByCancel := dependsEnqueue(t, s, "d-blocked-cancel", 100, cancelled.Ticket.TicketID)
+	if peeked, err := s.PeekNext(ctx); err != nil || peeked != nil {
+		t.Fatalf("PeekNext with cancelled dep = %+v err=%v", peeked, err)
+	}
+	if claimed, err := s.ClaimTicket(ctx, blockedByCancel.Ticket.TicketID); err != nil || claimed != nil {
+		t.Fatalf("ClaimTicket with cancelled dep = %+v err=%v", claimed, err)
+	}
+	got, err := s.Get(ctx, blockedByCancel.Ticket.TicketID)
+	if err != nil || got.State != StateQueued {
+		t.Fatalf("blocked-by-cancel ticket = %+v err=%v", got, err)
+	}
+}
+
+func TestDependsOnCycleDetection(t *testing.T) {
+	ctx := context.Background()
+	t.Run("self_dispatch_id", func(t *testing.T) {
+		s, _ := testStore(t, 10)
+		_, err := s.Enqueue(ctx, EnqueueRequest{
+			DispatchID: "cycle-self", AgentType: "pi", WorkingDir: "/work/x",
+			DependsOn: []string{"cycle-self"}, TTL: time.Hour,
+		})
+		if !errors.Is(err, ErrDependencyCycle) {
+			t.Fatalf("err = %v, want ErrDependencyCycle", err)
+		}
+		stats, _ := s.Stats(ctx)
+		if stats.Total != 0 {
+			t.Fatalf("cycle leaked ticket: %+v", stats)
+		}
+	})
+	t.Run("self_ticket_id", func(t *testing.T) {
+		s, _ := testStore(t, 10)
+		_, err := s.Enqueue(ctx, EnqueueRequest{
+			DispatchID: "cycle-disp-self", TicketID: "cycle-ticket-self",
+			AgentType: "pi", WorkingDir: "/work/x",
+			DependsOn: []string{"cycle-ticket-self"}, TTL: time.Hour,
+		})
+		if !errors.Is(err, ErrDependencyCycle) {
+			t.Fatalf("err = %v, want ErrDependencyCycle", err)
+		}
+		stats, _ := s.Stats(ctx)
+		if stats.Total != 0 {
+			t.Fatalf("cycle leaked ticket: %+v", stats)
+		}
+	})
+	t.Run("two_node_forward_reference", func(t *testing.T) {
+		s, _ := testStore(t, 10)
+		dependsEnqueue(t, s, "cycle-a", 0, "cycle-b")
+		_, err := s.Enqueue(ctx, EnqueueRequest{
+			DispatchID: "cycle-b", AgentType: "pi", WorkingDir: "/work/x",
+			DependsOn: []string{"cycle-a"}, TTL: time.Hour,
+		})
+		if !errors.Is(err, ErrDependencyCycle) {
+			t.Fatalf("err = %v, want ErrDependencyCycle", err)
+		}
+		stats, _ := s.Stats(ctx)
+		if stats.Queued != 1 || stats.Total != 1 {
+			t.Fatalf("stats = %+v, want only cycle-a", stats)
+		}
+	})
+	t.Run("three_node_cycle", func(t *testing.T) {
+		s, _ := testStore(t, 10)
+		dependsEnqueue(t, s, "cycle-a", 0, "cycle-b")
+		dependsEnqueue(t, s, "cycle-b", 0, "cycle-c")
+		_, err := s.Enqueue(ctx, EnqueueRequest{
+			DispatchID: "cycle-c", AgentType: "pi", WorkingDir: "/work/x",
+			DependsOn: []string{"cycle-a"}, TTL: time.Hour,
+		})
+		if !errors.Is(err, ErrDependencyCycle) {
+			t.Fatalf("err = %v, want ErrDependencyCycle", err)
+		}
+		stats, _ := s.Stats(ctx)
+		if stats.Queued != 2 || stats.Total != 2 {
+			t.Fatalf("stats = %+v, want cycle-a and cycle-b", stats)
+		}
+	})
+	t.Run("dag_allowed", func(t *testing.T) {
+		s, _ := testStore(t, 10)
+		a := dependsEnqueue(t, s, "dag-a", 0)
+		dependsEnqueue(t, s, "dag-b", 0, a.Ticket.DispatchID)
+		dependsEnqueue(t, s, "dag-c", 0, a.Ticket.DispatchID, "dag-b")
+		stats, _ := s.Stats(ctx)
+		if stats.Queued != 3 {
+			t.Fatalf("stats = %+v, want 3", stats)
+		}
+	})
+	t.Run("rejects_empty_and_whitespace_refs", func(t *testing.T) {
+		s, _ := testStore(t, 10)
+		for i, deps := range [][]string{{""}, {"   "}, {"bad ref"}, {strings.Repeat("x", maxDispatchIDBytes+1)}} {
+			_, err := s.Enqueue(ctx, EnqueueRequest{
+				DispatchID: fmt.Sprintf("bad-dep-%d", i), AgentType: "pi", WorkingDir: "/work/x",
+				DependsOn: deps, TTL: time.Hour,
+			})
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("deps=%v err=%v, want ErrInvalid", deps, err)
+			}
+		}
+		stats, _ := s.Stats(ctx)
+		if stats.Total != 0 {
+			t.Fatalf("invalid deps leaked tickets: %+v", stats)
+		}
+	})
+}
+
+func TestEngineDependsOnSkipsBlockedUntilComplete(t *testing.T) {
+	s, _ := testStore(t, 10)
+	ctx := context.Background()
+	dep := enqueueTest(t, s, "d-engine-dep", 0)
+	join := dependsEnqueue(t, s, "d-engine-join", 100, dep.Ticket.DispatchID)
+	capacity := &fakeCapacity{slots: []Slot{{Backend: "colab", Free: 5}}}
+	disp := &fakeDispatcher{res: Result{ExternalID: "ext"}}
+	eng := &Engine{Store: s, Dispatcher: disp, Capacity: capacity, MaxBatch: 10}
+
+	res, err := eng.Tick(ctx)
+	if err != nil {
+		t.Fatalf("Tick 1: %v", err)
+	}
+	if len(res.Dispatched) != 1 || disp.calls != 1 || res.Dispatched[0].DispatchID != dep.Ticket.DispatchID {
+		t.Fatalf("Tick 1 = %+v calls=%d reqs=%+v", res, disp.calls, disp.reqs)
+	}
+	got, err := s.Get(ctx, join.Ticket.TicketID)
+	if err != nil || got.State != StateQueued || got.Attempts != 0 {
+		t.Fatalf("blocked join after Tick 1 = %+v err=%v", got, err)
+	}
+	if _, err := s.Complete(ctx, dep.Ticket.DispatchID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	res, err = eng.Tick(ctx)
+	if err != nil {
+		t.Fatalf("Tick 2: %v", err)
+	}
+	if len(res.Dispatched) != 1 || disp.calls != 2 || res.Dispatched[0].DispatchID != join.Ticket.DispatchID {
+		t.Fatalf("Tick 2 = %+v calls=%d reqs=%+v", res, disp.calls, disp.reqs)
+	}
+	if len(disp.reqs) != 2 || len(disp.reqs[1].DependsOn) != 1 ||
+		disp.reqs[1].DependsOn[0] != dep.Ticket.DispatchID {
+		t.Fatalf("join dispatch request depends_on = %+v", disp.reqs)
+	}
+}
+
+func TestReadViewOldSchemaWithoutDepsTable(t *testing.T) {
+	s, _ := testStore(t, 10)
+	enq := enqueueTest(t, s, "d-old-schema", 0)
+	if _, err := s.db.Exec(`DROP TABLE ticket_deps`); err != nil {
+		t.Fatalf("drop ticket_deps: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	view, err := ReadView(s.Path(), 10)
+	if err != nil {
+		t.Fatalf("ReadView(old schema): %v", err)
+	}
+	if len(view.Tickets) != 1 || view.Tickets[0].TicketID != enq.Ticket.TicketID {
+		t.Fatalf("old schema view tickets = %+v", view.Tickets)
+	}
+	if len(view.Tickets[0].DependsOn) != 0 {
+		t.Fatalf("old schema depends_on = %v, want empty", view.Tickets[0].DependsOn)
+	}
+}
+
+func TestUnifiedShadowMirrorPreservesDependsOn(t *testing.T) {
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, "lane-queue.db")
+	unifiedPath := filepath.Join(dir, "bridge.db")
+	s, err := Open(Options{
+		Path: legacyPath, MaxDepth: 10, UnifiedPath: unifiedPath,
+		LedgerPath: filepath.Join(dir, "dispatches.jsonl"),
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	dep := dependsEnqueue(t, s, "d-uni-dep", 0)
+	join := dependsEnqueue(t, s, "d-uni-join", 10, dep.Ticket.DispatchID)
+	if err := s.MirrorError(); err != nil {
+		t.Fatalf("MirrorError: %v", err)
+	}
+	view, err := ReadUnifiedView(ctx, unifiedPath, 10, 0)
+	if err != nil {
+		t.Fatalf("ReadUnifiedView: %v", err)
+	}
+	found := false
+	for _, ticket := range view.Tickets {
+		if ticket.TicketID == join.Ticket.TicketID {
+			found = true
+			if len(ticket.DependsOn) != 1 || ticket.DependsOn[0] != dep.Ticket.DispatchID {
+				t.Fatalf("unified depends_on = %v", ticket.DependsOn)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("unified view missing join ticket: %+v", view.Tickets)
 	}
 }
