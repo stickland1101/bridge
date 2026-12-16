@@ -44,7 +44,7 @@ func TestMailboxMigrationUpgradesSchemaV1InPlace(t *testing.T) {
 	}
 	defer s.Close()
 	h := s.Health(context.Background())
-	if h.Status != "ok" || h.SchemaVersion != 2 || h.BinarySchemaVersion != 2 {
+	if h.Status != "ok" || h.SchemaVersion != 3 || h.BinarySchemaVersion != 3 {
 		t.Fatalf("health=%+v", h)
 	}
 	var preserved int
@@ -58,8 +58,8 @@ func TestMailboxMigrationUpgradesSchemaV1InPlace(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 2 {
-		t.Fatalf("schema_migrations=%d want 2", migrations)
+	if migrations != 3 {
+		t.Fatalf("schema_migrations=%d want 3", migrations)
 	}
 	for _, table := range []string{
 		"lane_bindings", "messages", "message_deliveries", "message_acks",

@@ -172,7 +172,7 @@ func TestNewerSchemaDegradesReadersAndWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := w.db.Exec(`INSERT INTO schema_migrations(version,name,checksum,applied_at,applied_by)
-		VALUES((SELECT MAX(version)+1 FROM schema_migrations),'future_migration','deadbeef',1,'test')`); err != nil {
+		VALUES(?,'future_migration','deadbeef',1,'test')`, CurrentSchemaVersion+1); err != nil {
 		t.Fatal(err)
 	}
 	_ = w.Close()

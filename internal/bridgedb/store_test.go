@@ -75,8 +75,8 @@ func TestStandaloneInitIdempotentAndAllTables(t *testing.T) {
 			if err := s2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
 				t.Fatal(err)
 			}
-			if migrations != 2 {
-				t.Fatalf("schema_migrations=%d want 2", migrations)
+			if migrations != CurrentSchemaVersion {
+				t.Fatalf("schema_migrations=%d want %d", migrations, CurrentSchemaVersion)
 			}
 			st, err := os.Stat(filepath.Join(dir, "bridge.db"))
 			if err != nil {
@@ -154,8 +154,7 @@ func TestNewerSchemaStartsDegraded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`INSERT INTO schema_migrations(version,name,checksum,applied_at,applied_by)
-		VALUES((SELECT MAX(version)+1 FROM schema_migrations),'future','x',1,'test')`); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO schema_migrations(version,name,checksum,applied_at,applied_by) VALUES(?,'future','x',1,'test')`, CurrentSchemaVersion+1); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
@@ -242,6 +241,93 @@ func TestLaneQueueClaimHeartbeatComplete(t *testing.T) {
 	}
 	if _, err := s.ClaimLane(ctx, "worker-3", time.Minute); !errors.Is(err, ErrNoTicket) {
 		t.Fatalf("expired/future claim err=%v", err)
+	}
+}
+
+func TestLaneDoubleHeartbeatExpirySemantics(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	nowMS := func() int64 { return now.UnixMilli() }
+	s, err := Open(context.Background(), Options{
+		Path: filepath.Join(dir, "bridge.db"), Role: "laneq", Source: SourceBridge,
+		NoRegister: true, Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if _, _, err := s.EnqueueLane(ctx, LaneEnqueueInput{DispatchID: "d-double"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ClaimLaneWithTTLs(ctx, "worker-1", 10*time.Second, 60*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LeaseHeartbeatAt != LeaseHeartbeat(nowMS()) || got.ProgressHeartbeatAt != ProgressHeartbeat(nowMS()) {
+		t.Fatalf("claim heartbeat fields=%+v", got)
+	}
+	if got.LeaseExpiresAt != nowMS()+10_000 || got.ProgressExpiresAt != nowMS()+60_000 {
+		t.Fatalf("claim expiry fields=%+v", got)
+	}
+	token := got.ClaimToken
+	if token == "" {
+		t.Fatal("claim did not return a token")
+	}
+
+	now = now.Add(20 * time.Second)
+	sweep, err := s.SweepLaneClaims(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sweep.Released) != 0 || len(sweep.LivenessExpiredOnly) != 1 {
+		t.Fatalf("liveness-only sweep=%+v", sweep)
+	}
+	if sweep.LivenessExpiredOnly[0].State != "granted" {
+		t.Fatalf("liveness-only ticket state=%s", sweep.LivenessExpiredOnly[0].State)
+	}
+
+	if err := s.HeartbeatLaneProgress(ctx, got.TicketID, token, 60*time.Second); err != nil {
+		t.Fatalf("progress heartbeat after liveness expiry: %v", err)
+	}
+	var leaseExp, progressExp int64
+	if err := s.db.QueryRowContext(ctx, `SELECT lease_expires_at, progress_expires_at FROM lane_queue WHERE ticket_id=?`, got.TicketID).Scan(&leaseExp, &progressExp); err != nil {
+		t.Fatal(err)
+	}
+	if leaseExp != nowMS()-10_000 || progressExp != nowMS()+60_000 {
+		t.Fatalf("after progress heartbeat lease_exp=%d progress_exp=%d", leaseExp, progressExp)
+	}
+
+	now = now.Add(61 * time.Second)
+	sweep, err = s.SweepLaneClaims(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sweep.Released) != 1 || sweep.Released[0].TicketID != got.TicketID {
+		t.Fatalf("progress-expiry sweep=%+v", sweep)
+	}
+	rel := sweep.Released[0]
+	if rel.State != "queued" || rel.OwnerInstanceID != "" || rel.ClaimToken != "" ||
+		rel.GrantedAt != 0 || rel.LeaseExpiresAt != 0 || rel.ProgressExpiresAt != 0 ||
+		rel.LeaseHeartbeatAt != 0 || rel.ProgressHeartbeatAt != 0 {
+		t.Fatalf("released ticket=%+v", rel)
+	}
+	var storedHash string
+	if err := s.db.QueryRowContext(ctx, `SELECT claim_token_hash FROM lane_queue WHERE ticket_id=?`, got.TicketID).Scan(&storedHash); err != nil {
+		t.Fatal(err)
+	}
+	if storedHash != "" {
+		t.Fatalf("released ticket kept token hash %q", storedHash)
+	}
+	if err := s.HeartbeatLane(ctx, got.TicketID, token, time.Minute); !errors.Is(err, ErrConflict) {
+		t.Fatalf("heartbeat old released token err=%v", err)
+	}
+	got2, err := s.ClaimLaneWithTTLs(ctx, "worker-2", 10*time.Second, 60*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.TicketID != got.TicketID || got2.ClaimToken == token || got2.Attempts != 2 {
+		t.Fatalf("reclaim=%+v original token=%q", got2, token)
 	}
 }
 

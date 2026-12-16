@@ -36,13 +36,14 @@ const (
 	sqliteBusyTimeoutMS = 5000
 	sqliteReadBusyTOMS  = 2000
 	// CurrentSchemaVersion is the largest migration this binary understands.
-	CurrentSchemaVersion = 2
+	CurrentSchemaVersion = 3
 
-	defaultLaneTTL       = 45 * time.Minute
-	defaultGrantLease    = 2 * time.Minute
-	defaultMaxAttempts   = 5
-	maxLanePayloadBytes  = 1 << 20
-	maxEventPayloadBytes = 16 << 10
+	defaultLaneTTL              = 45 * time.Minute
+	defaultGrantLease           = 2 * time.Minute
+	defaultProgressHeartbeatTTL = 2 * time.Minute
+	defaultMaxAttempts          = 5
+	maxLanePayloadBytes         = 1 << 20
+	maxEventPayloadBytes        = 16 << 10
 )
 
 var (
@@ -642,32 +643,45 @@ func (s *Store) QueryEvents(ctx context.Context, q EventQuery) ([]Event, error) 
 	return out, nil
 }
 
+// LeaseHeartbeat is the Unix-millisecond timestamp of a lease/liveness
+// heartbeat. It is deliberately a distinct Go type from ProgressHeartbeat so
+// callers cannot mix the two domains by accident.
+type LeaseHeartbeat int64
+
+// ProgressHeartbeat is the Unix-millisecond timestamp of a lane progress
+// heartbeat. Progress is what proves useful work is advancing; liveness alone
+// only proves the worker/lease process is still around.
+type ProgressHeartbeat int64
+
 // LaneTicket is one lane_queue row.
 type LaneTicket struct {
-	TicketID        string `json:"ticket_id"`
-	DispatchID      string `json:"dispatch_id"`
-	LaneID          string `json:"lane_id,omitempty"`
-	AgentType       string `json:"agent_type,omitempty"`
-	WorkingDir      string `json:"working_dir,omitempty"`
-	PromptRef       string `json:"prompt_ref,omitempty"`
-	PayloadJSON     string `json:"payload_json,omitempty"`
-	Priority        int    `json:"priority"`
-	EstMB           int64  `json:"est_mb,omitempty"`
-	State           string `json:"state"`
-	Backend         string `json:"backend,omitempty"`
-	OwnerInstanceID string `json:"owner_instance_id,omitempty"`
-	ClaimToken      string `json:"claim_token,omitempty"`
-	Attempts        int    `json:"attempts"`
-	MaxAttempts     int    `json:"max_attempts"`
-	EnqueuedAt      int64  `json:"enqueued_at"`
-	UpdatedAt       int64  `json:"updated_at"`
-	NotBeforeAt     int64  `json:"not_before_at,omitempty"`
-	ExpiresAt       int64  `json:"expires_at,omitempty"`
-	GrantedAt       int64  `json:"granted_at,omitempty"`
-	LeaseExpiresAt  int64  `json:"lease_expires_at,omitempty"`
-	DispatchedAt    int64  `json:"dispatched_at,omitempty"`
-	FinishedAt      int64  `json:"finished_at,omitempty"`
-	LastError       string `json:"last_error,omitempty"`
+	TicketID            string            `json:"ticket_id"`
+	DispatchID          string            `json:"dispatch_id"`
+	LaneID              string            `json:"lane_id,omitempty"`
+	AgentType           string            `json:"agent_type,omitempty"`
+	WorkingDir          string            `json:"working_dir,omitempty"`
+	PromptRef           string            `json:"prompt_ref,omitempty"`
+	PayloadJSON         string            `json:"payload_json,omitempty"`
+	Priority            int               `json:"priority"`
+	EstMB               int64             `json:"est_mb,omitempty"`
+	State               string            `json:"state"`
+	Backend             string            `json:"backend,omitempty"`
+	OwnerInstanceID     string            `json:"owner_instance_id,omitempty"`
+	ClaimToken          string            `json:"claim_token,omitempty"`
+	Attempts            int               `json:"attempts"`
+	MaxAttempts         int               `json:"max_attempts"`
+	EnqueuedAt          int64             `json:"enqueued_at"`
+	UpdatedAt           int64             `json:"updated_at"`
+	NotBeforeAt         int64             `json:"not_before_at,omitempty"`
+	ExpiresAt           int64             `json:"expires_at,omitempty"`
+	GrantedAt           int64             `json:"granted_at,omitempty"`
+	LeaseHeartbeatAt    LeaseHeartbeat    `json:"lease_heartbeat_at,omitempty"`
+	LeaseExpiresAt      int64             `json:"lease_expires_at,omitempty"`
+	ProgressHeartbeatAt ProgressHeartbeat `json:"progress_heartbeat_at,omitempty"`
+	ProgressExpiresAt   int64             `json:"progress_expires_at,omitempty"`
+	DispatchedAt        int64             `json:"dispatched_at,omitempty"`
+	FinishedAt          int64             `json:"finished_at,omitempty"`
+	LastError           string            `json:"last_error,omitempty"`
 }
 
 // LaneEnqueueInput is POST /v1/lane-queue/tickets.
@@ -687,7 +701,7 @@ type LaneEnqueueInput struct {
 	NotBeforeMS int64
 }
 
-const laneTicketCols = `ticket_id,dispatch_id,lane_id,agent_type,working_dir,prompt_ref,payload_json,priority,est_mb,state,backend,owner_instance_id,claim_token_hash,attempts,max_attempts,enqueued_at,updated_at,not_before_at,expires_at,granted_at,lease_expires_at,dispatched_at,finished_at,last_error`
+const laneTicketCols = `ticket_id,dispatch_id,lane_id,agent_type,working_dir,prompt_ref,payload_json,priority,est_mb,state,backend,owner_instance_id,claim_token_hash,attempts,max_attempts,enqueued_at,updated_at,not_before_at,expires_at,granted_at,lease_heartbeat_at,lease_expires_at,progress_heartbeat_at,progress_expires_at,dispatched_at,finished_at,last_error`
 
 func scanLaneTicket(row interface{ Scan(...any) error }) (LaneTicket, error) {
 	var t LaneTicket
@@ -696,7 +710,8 @@ func scanLaneTicket(row interface{ Scan(...any) error }) (LaneTicket, error) {
 		&t.WorkingDir, &t.PromptRef, &t.PayloadJSON, &t.Priority, &t.EstMB,
 		&t.State, &t.Backend, &t.OwnerInstanceID, &claimHash, &t.Attempts,
 		&t.MaxAttempts, &t.EnqueuedAt, &t.UpdatedAt, &t.NotBeforeAt,
-		&t.ExpiresAt, &t.GrantedAt, &t.LeaseExpiresAt, &t.DispatchedAt,
+		&t.ExpiresAt, &t.GrantedAt, &t.LeaseHeartbeatAt, &t.LeaseExpiresAt,
+		&t.ProgressHeartbeatAt, &t.ProgressExpiresAt, &t.DispatchedAt,
 		&t.FinishedAt, &t.LastError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LaneTicket{}, ErrNotFound
@@ -707,7 +722,7 @@ func scanLaneTicket(row interface{ Scan(...any) error }) (LaneTicket, error) {
 	return t, nil
 }
 
-// EnqueueLane inserts a ticket. dispatch_id is the idempotency key: re-enqueue
+// EnqueueLane inserts a ticket. dispatch_id is the idempotency key; re-enqueue
 // returns the original ticket and dedup=true.
 func (s *Store) EnqueueLane(ctx context.Context, in LaneEnqueueInput) (ticket LaneTicket, dedup bool, err error) {
 	if s.degraded != "" {
@@ -778,6 +793,12 @@ func (s *Store) EnqueueLane(ctx context.Context, in LaneEnqueueInput) (ticket La
 
 // ClaimLane atomically grants the highest-priority claimable queued ticket.
 func (s *Store) ClaimLane(ctx context.Context, ownerInstanceID string, leaseTTL time.Duration) (LaneTicket, error) {
+	return s.ClaimLaneWithTTLs(ctx, ownerInstanceID, leaseTTL, defaultProgressHeartbeatTTL)
+}
+
+// ClaimLaneWithTTLs claims a ticket with independent liveness (lease) and
+// progress heartbeat deadlines. Both heartbeats start at claim time.
+func (s *Store) ClaimLaneWithTTLs(ctx context.Context, ownerInstanceID string, leaseTTL, progressTTL time.Duration) (LaneTicket, error) {
 	if s.degraded != "" {
 		return LaneTicket{}, fmt.Errorf("bridgedb: degraded: %s", s.degraded)
 	}
@@ -786,6 +807,9 @@ func (s *Store) ClaimLane(ctx context.Context, ownerInstanceID string, leaseTTL 
 	}
 	if leaseTTL <= 0 {
 		leaseTTL = defaultGrantLease
+	}
+	if progressTTL <= 0 {
+		progressTTL = defaultProgressHeartbeatTTL
 	}
 	now := s.nowMS()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -805,10 +829,12 @@ func (s *Store) ClaimLane(ctx context.Context, ownerInstanceID string, leaseTTL 
 	}
 	token := newUUID()
 	leaseExpires := now + leaseTTL.Milliseconds()
+	progressExpires := now + progressTTL.Milliseconds()
 	res, err := tx.ExecContext(ctx,
-		`UPDATE lane_queue SET state='granted',owner_instance_id=?,claim_token_hash=?,attempts=attempts+1,granted_at=?,lease_expires_at=?,updated_at=?
+		`UPDATE lane_queue SET state='granted',owner_instance_id=?,claim_token_hash=?,attempts=attempts+1,
+		 granted_at=?,lease_heartbeat_at=?,lease_expires_at=?,progress_heartbeat_at=?,progress_expires_at=?,updated_at=?
 		 WHERE ticket_id=? AND state='queued'`,
-		ownerInstanceID, tokenHash(token), now, leaseExpires, now, t.TicketID)
+		ownerInstanceID, tokenHash(token), now, now, leaseExpires, now, progressExpires, now, t.TicketID)
 	if err != nil {
 		return LaneTicket{}, fmt.Errorf("bridgedb: claim lane ticket: %w", err)
 	}
@@ -824,12 +850,18 @@ func (s *Store) ClaimLane(ctx context.Context, ownerInstanceID string, leaseTTL 
 	t.ClaimToken = token
 	t.Attempts++
 	t.GrantedAt = now
+	t.LeaseHeartbeatAt = LeaseHeartbeat(now)
 	t.LeaseExpiresAt = leaseExpires
+	t.ProgressHeartbeatAt = ProgressHeartbeat(now)
+	t.ProgressExpiresAt = progressExpires
 	t.UpdatedAt = now
 	return t, nil
 }
 
-// HeartbeatLane extends the claim lease for a granted ticket.
+// HeartbeatLane records a lease/liveness heartbeat for an active claim. It
+// extends only the liveness deadline, never the lane progress deadline. A
+// lapsed liveness deadline alone does not invalidate the claim, so renewal is
+// allowed while progress is still fresh.
 func (s *Store) HeartbeatLane(ctx context.Context, ticketID, claimToken string, ttl time.Duration) error {
 	if s.degraded != "" {
 		return fmt.Errorf("bridgedb: degraded: %s", s.degraded)
@@ -839,9 +871,10 @@ func (s *Store) HeartbeatLane(ctx context.Context, ticketID, claimToken string, 
 	}
 	now := s.nowMS()
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE lane_queue SET lease_expires_at=?, updated_at=?
-		 WHERE ticket_id=? AND state='granted' AND claim_token_hash=? AND lease_expires_at>=?`,
-		now+ttl.Milliseconds(), now, ticketID, tokenHash(claimToken), now)
+		`UPDATE lane_queue SET lease_heartbeat_at=?, lease_expires_at=?, updated_at=?
+		 WHERE ticket_id=? AND state IN ('granted','dispatched') AND claim_token_hash=?
+		   AND (progress_expires_at=0 OR progress_expires_at>?)`,
+		now, now+ttl.Milliseconds(), now, ticketID, tokenHash(claimToken), now)
 	if err != nil {
 		return fmt.Errorf("bridgedb: heartbeat lane ticket: %w", err)
 	}
@@ -850,6 +883,124 @@ func (s *Store) HeartbeatLane(ctx context.Context, ticketID, claimToken string, 
 		return ErrConflict
 	}
 	return nil
+}
+
+// HeartbeatLaneProgress records a lane progress heartbeat for an active claim.
+// It extends only the progress deadline. It intentionally does not require the
+// lease/liveness deadline to still be fresh: liveness expiry alone must not
+// block a progressing lane or release its claim.
+func (s *Store) HeartbeatLaneProgress(ctx context.Context, ticketID, claimToken string, ttl time.Duration) error {
+	if s.degraded != "" {
+		return fmt.Errorf("bridgedb: degraded: %s", s.degraded)
+	}
+	if ttl <= 0 {
+		ttl = defaultProgressHeartbeatTTL
+	}
+	now := s.nowMS()
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE lane_queue SET progress_heartbeat_at=?, progress_expires_at=?, updated_at=?
+		 WHERE ticket_id=? AND state IN ('granted','dispatched') AND claim_token_hash=?
+		   AND (progress_expires_at=0 OR progress_expires_at>?)`,
+		now, now+ttl.Milliseconds(), now, ticketID, tokenHash(claimToken), now)
+	if err != nil {
+		return fmt.Errorf("bridgedb: heartbeat lane progress: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+
+// LaneClaimSweep is the result of one claim-expiry sweep.
+type LaneClaimSweep struct {
+	// Released are tickets whose progress heartbeat expired; their claim
+	// ownership/token was cleared and the ticket returned to queued.
+	Released []LaneTicket `json:"released,omitempty"`
+	// LivenessExpiredOnly are tickets with an expired liveness heartbeat
+	// whose progress heartbeat is still fresh. Their claims were not released.
+	LivenessExpiredOnly []LaneTicket `json:"liveness_expired_only,omitempty"`
+}
+
+// SweepLaneClaims enforces double-heartbeat expiry semantics:
+//   - progress deadline expired -> release the claim (back to queued)
+//   - liveness deadline expired alone -> keep the claim; report it as
+//     LivenessExpiredOnly for observability
+func (s *Store) SweepLaneClaims(ctx context.Context) (LaneClaimSweep, error) {
+	var out LaneClaimSweep
+	if s.degraded != "" {
+		return out, fmt.Errorf("bridgedb: degraded: %s", s.degraded)
+	}
+	now := s.nowMS()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return out, fmt.Errorf("bridgedb: begin sweep lane claims: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT `+laneTicketCols+` FROM lane_queue
+		WHERE state='granted' ORDER BY updated_at ASC, ticket_id ASC`)
+	if err != nil {
+		return out, fmt.Errorf("bridgedb: query lane claims: %w", err)
+	}
+	var tickets []LaneTicket
+	for rows.Next() {
+		t, scanErr := scanLaneTicket(rows)
+		if scanErr != nil {
+			rows.Close()
+			return out, scanErr
+		}
+		tickets = append(tickets, t)
+	}
+	if err := rows.Close(); err != nil {
+		return out, err
+	}
+	if err := rows.Err(); err != nil {
+		return out, fmt.Errorf("bridgedb: iterate lane claims: %w", err)
+	}
+	for _, t := range tickets {
+		progressExpires := t.ProgressExpiresAt
+		if progressExpires == 0 && t.GrantedAt > 0 {
+			// Migrated pre-v3 granted rows: fall back to claim time + default.
+			progressExpires = t.GrantedAt + defaultProgressHeartbeatTTL.Milliseconds()
+		}
+		leaseExpires := t.LeaseExpiresAt
+		if leaseExpires == 0 && t.GrantedAt > 0 {
+			leaseExpires = t.GrantedAt + defaultGrantLease.Milliseconds()
+		}
+		progressExpired := progressExpires > 0 && progressExpires <= now
+		livenessExpired := leaseExpires > 0 && leaseExpires <= now
+		if !progressExpired {
+			if livenessExpired {
+				out.LivenessExpiredOnly = append(out.LivenessExpiredOnly, t)
+			}
+			continue
+		}
+		reason := "progress heartbeat expired; claim released"
+		res, err := tx.ExecContext(ctx,
+			`UPDATE lane_queue SET state='queued', owner_instance_id='', claim_token_hash='',
+			 granted_at=0, lease_heartbeat_at=0, lease_expires_at=0,
+			 progress_heartbeat_at=0, progress_expires_at=0,
+			 updated_at=?, last_error=?
+			 WHERE ticket_id=? AND state='granted'`,
+			now, reason, t.TicketID)
+		if err != nil {
+			return out, fmt.Errorf("bridgedb: release expired lane claim: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			continue
+		}
+		released, err := scanLaneTicket(tx.QueryRowContext(ctx,
+			`SELECT `+laneTicketCols+` FROM lane_queue WHERE ticket_id=?`, t.TicketID))
+		if err != nil {
+			return out, err
+		}
+		out.Released = append(out.Released, released)
+	}
+	if err := tx.Commit(); err != nil {
+		return out, fmt.Errorf("bridgedb: commit sweep lane claims: %w", err)
+	}
+	return out, nil
 }
 
 // CompleteLane moves a granted/dispatched ticket to a terminal state.
@@ -866,8 +1017,9 @@ func (s *Store) CompleteLane(ctx context.Context, ticketID, claimToken, state, l
 	now := s.nowMS()
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE lane_queue SET state=?, finished_at=?, last_error=?, updated_at=?
-		 WHERE ticket_id=? AND claim_token_hash=? AND state IN ('granted','dispatched')`,
-		state, now, lastError, now, ticketID, tokenHash(claimToken))
+		 WHERE ticket_id=? AND claim_token_hash=? AND state IN ('granted','dispatched')
+		   AND (progress_expires_at=0 OR progress_expires_at>?)`,
+		state, now, lastError, now, ticketID, tokenHash(claimToken), now)
 	if err != nil {
 		return fmt.Errorf("bridgedb: complete lane ticket: %w", err)
 	}

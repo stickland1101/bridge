@@ -684,6 +684,144 @@ func TestRecoverStaleDispatchedToUnknown(t *testing.T) {
 	}
 }
 
+func TestDoubleHeartbeatExpirySemantics(t *testing.T) {
+	s, nowp := testStore(t, 10)
+	ctx := context.Background()
+	enq := enqueueTest(t, s, "d-double", 0)
+	now := *nowp
+	claimed, err := s.ClaimTicketWithTTLs(ctx, enq.Ticket.TicketID, 10*time.Second, 60*time.Second)
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimTicketWithTTLs = %+v %v", claimed, err)
+	}
+	if claimed.ClaimToken == "" {
+		t.Fatal("claim did not return a token")
+	}
+	if int64(claimed.LeaseHeartbeatAtMS) != now.UnixMilli() ||
+		int64(claimed.ProgressHeartbeatAtMS) != now.UnixMilli() ||
+		claimed.LeaseExpiresAtMS != now.UnixMilli()+10_000 ||
+		claimed.ProgressExpiresAtMS != now.UnixMilli()+60_000 {
+		t.Fatalf("claim heartbeat fields = %+v", claimed)
+	}
+	var storedHash string
+	if err := s.db.QueryRowContext(ctx, `SELECT claim_token_hash FROM tickets WHERE ticket_id=?`, claimed.TicketID).Scan(&storedHash); err != nil {
+		t.Fatal(err)
+	}
+	if storedHash == "" || storedHash == claimed.ClaimToken {
+		t.Fatalf("claim token hash=%q token=%q", storedHash, claimed.ClaimToken)
+	}
+	if err := s.HeartbeatLease(ctx, claimed.TicketID, "wrong", time.Minute); !errors.Is(err, ErrClaimConflict) {
+		t.Fatalf("wrong token lease heartbeat err=%v", err)
+	}
+	if err := s.HeartbeatProgress(ctx, claimed.TicketID, "wrong", time.Minute); !errors.Is(err, ErrClaimConflict) {
+		t.Fatalf("wrong token progress heartbeat err=%v", err)
+	}
+
+	// Liveness expires first; progress is still fresh. Sweep must report it
+	// without releasing the claim.
+	now = now.Add(20 * time.Second)
+	*nowp = now
+	rec, err := s.RecoverStaleClaims(ctx, 10*time.Second, 60*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Released != 0 || rec.LivenessExpiredOnly != 1 {
+		t.Fatalf("liveness-only recovery = %+v", rec)
+	}
+	got, err := s.Get(ctx, claimed.TicketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != StateGranted || got.GrantedAtMS != now.Add(-20*time.Second).UnixMilli() {
+		t.Fatalf("claim after liveness expiry = %+v", got)
+	}
+
+	// Progress heartbeat works after liveness expiry and moves only progress.
+	if err := s.HeartbeatProgress(ctx, claimed.TicketID, claimed.ClaimToken, 60*time.Second); err != nil {
+		t.Fatalf("progress heartbeat after liveness expiry: %v", err)
+	}
+	got, err = s.Get(ctx, claimed.TicketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LeaseHeartbeatAtMS != LeaseHeartbeatMS(now.Add(-20*time.Second).UnixMilli()) ||
+		got.LeaseExpiresAtMS != now.Add(-10*time.Second).UnixMilli() ||
+		got.ProgressHeartbeatAtMS != ProgressHeartbeatMS(now.UnixMilli()) ||
+		got.ProgressExpiresAtMS != now.Add(60*time.Second).UnixMilli() {
+		t.Fatalf("progress heartbeat changed wrong fields: %+v", got)
+	}
+
+	// Progress expiry releases the claim and clears token/heartbeat state.
+	now = now.Add(61 * time.Second)
+	*nowp = now
+	rec, err = s.RecoverStaleClaims(ctx, 10*time.Second, 60*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Released != 1 || rec.LivenessExpiredOnly != 0 {
+		t.Fatalf("progress-expiry recovery = %+v", rec)
+	}
+	got, err = s.Get(ctx, claimed.TicketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != StateQueued || got.GrantedAtMS != 0 || got.ClaimToken != "" ||
+		got.LeaseHeartbeatAtMS != 0 || got.LeaseExpiresAtMS != 0 ||
+		got.ProgressHeartbeatAtMS != 0 || got.ProgressExpiresAtMS != 0 {
+		t.Fatalf("released ticket = %+v", got)
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT claim_token_hash FROM tickets WHERE ticket_id=?`, claimed.TicketID).Scan(&storedHash); err != nil {
+		t.Fatal(err)
+	}
+	if storedHash != "" {
+		t.Fatalf("released ticket kept token hash %q", storedHash)
+	}
+	if err := s.HeartbeatLease(ctx, claimed.TicketID, claimed.ClaimToken, time.Minute); !errors.Is(err, ErrClaimConflict) {
+		t.Fatalf("old token after release err=%v", err)
+	}
+	reclaimed, err := s.ClaimTicketWithTTLs(ctx, claimed.TicketID, 10*time.Second, 60*time.Second)
+	if err != nil || reclaimed == nil {
+		t.Fatalf("reclaim = %+v %v", reclaimed, err)
+	}
+	if reclaimed.ClaimToken == claimed.ClaimToken || reclaimed.Attempts != 2 {
+		t.Fatalf("reclaimed = %+v", reclaimed)
+	}
+}
+
+func TestEngineSeparatesLivenessAndProgressWindows(t *testing.T) {
+	s, now := testStore(t, 10)
+	ctx := context.Background()
+	enq := enqueueTest(t, s, "d-engine-double", 0)
+	claimed, err := s.ClaimTicketWithTTLs(ctx, enq.Ticket.TicketID, 10*time.Second, 60*time.Second)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim = %+v %v", claimed, err)
+	}
+	eng := &Engine{Store: s, LeaseTTL: 10 * time.Second, ProgressTTL: 60 * time.Second}
+	*now = now.Add(20 * time.Second)
+	res, err := eng.Tick(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Recovered != 0 || res.LivenessExpiredOnly != 1 {
+		t.Fatalf("liveness-only tick = %+v", res)
+	}
+	got, err := s.Get(ctx, claimed.TicketID)
+	if err != nil || got.State != StateGranted {
+		t.Fatalf("claim was released on liveness expiry alone: %+v err=%v", got, err)
+	}
+	*now = now.Add(70 * time.Second)
+	res, err = eng.Tick(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Recovered != 1 || res.LivenessExpiredOnly != 0 {
+		t.Fatalf("progress-expiry tick = %+v", res)
+	}
+	got, err = s.Get(ctx, claimed.TicketID)
+	if err != nil || got.State != StateQueued {
+		t.Fatalf("progress expiry did not release claim: %+v err=%v", got, err)
+	}
+}
+
 func TestCompleteKeepsCompletedOutOfStaleRecovery(t *testing.T) {
 	s, now := testStore(t, 10)
 	ctx := context.Background()
