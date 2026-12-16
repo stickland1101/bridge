@@ -31,6 +31,7 @@ DOCKER = os.environ.get("RELAY_SPEC_GUARD_DOCKER", "docker")
 CURL = os.environ.get("RELAY_SPEC_GUARD_CURL", "curl")
 ENV_FILE = "/home/collin/.config/bridge/relay.env"
 REPLACES_LABEL = 'org.stickland.bridge.relay-previous'
+STATE_UNKNOWN = 75  # tell the staged deploy not to race a pending Docker mutation
 RELAY_REPO = "ghcr.io/stickland1101/bridge-relay"
 CONFIG = "/home/bridge/.config/bridge"
 STATE = "/home/bridge/.local/state/bridge"
@@ -82,6 +83,10 @@ class GuardError(Exception):
     pass
 
 
+class DockerStateUnknown(GuardError):
+    pass
+
+
 def now_stamp() -> str:
     return _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).strftime("%Y%m%dT%H%M%S%z")
 
@@ -98,8 +103,12 @@ def run(cmd: list[str], *, timeout: float = 60) -> tuple[int, str, str]:
     try:
         proc = subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=timeout)
         return proc.returncode, proc.stdout, proc.stderr
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return 1, "", f"{cmd[0]} unavailable or timed out: {type(exc).__name__}"
+    except subprocess.TimeoutExpired:
+        if cmd[0] == DOCKER and cmd[1] in {'run', 'rename', 'stop', 'start', 'rm'}:
+            raise DockerStateUnknown(f'docker {cmd[1]} timed out; inspect before retrying') from None
+        return 1, '', f'{cmd[0]} timed out'
+    except OSError as exc:
+        return 1, '', f'{cmd[0]} unavailable: {type(exc).__name__}'
 
 
 def load_spec(path: Path) -> dict[str, Any]:
@@ -292,7 +301,21 @@ def as_list(value: Any) -> list[str]:
 
 
 def inspect_container(container: str) -> tuple[int, str, str]:
-    return run([DOCKER, "inspect", container])
+    return run([DOCKER, 'container', 'inspect', container])
+
+
+def container_or_missing(name: str) -> dict[str, Any] | None:
+    rc, raw, stderr = inspect_container(name)
+    if rc and 'no such container' in stderr.lower():
+        return None
+    if not rc:
+        try:
+            doc = json.loads(raw)[0]
+            if re.fullmatch(r'[a-f0-9]{64}', doc['Id']):
+                return doc
+        except (KeyError, IndexError, TypeError, ValueError):
+            pass
+    raise DockerStateUnknown(f'cannot establish Docker container state for {name}')
 
 
 def inspect_diffs(spec: dict[str, Any], raw: str) -> list[str]:
@@ -426,21 +449,27 @@ def smoke_container(spec: dict[str, Any]) -> None:
     """Start the real entrypoint as 1000:1000, with isolated ports/state."""
     if not re.fullmatch(re.escape(RELAY_REPO) + r"@sha256:[a-f0-9]{64}", resolved_image(spec)):
         raise GuardError("IMAGE-REJECT: smoke/rebuild requires BRIDGE_RELAY_IMAGE=<GHCR digest>")
-    name = "bridge-relay-smoke-" + uuid.uuid4().hex[:12]
+    name = 'bridge-relay-smoke-' + uuid.uuid4().hex[:12]
     try:
         rc, _, _ = run([DOCKER, *docker_run_args(spec, smoke_name=name)])
+    except DockerStateUnknown:
+        raise DockerStateUnknown(f'{name} may still be starting; inspect before cleanup') from None
+    try:
         if rc:
             raise GuardError("RELAY-SMOKE-FAIL: check local digest, relay.env and policy mount")
         for _ in range(15):
             rc, _, _ = run([DOCKER, "exec", name, "/bin/sh", "-ec",
                             f'test -s "{spec["env"]["RELAY_STATUS"]}" && /usr/local/bin/healthcheck'], timeout=8)
             if rc == 0:
-                out("RELAY-SMOKE-OK: isolated listener set, uid=1000:1000")
-                return
+                break
             time.sleep(1)
-        raise GuardError("RELAY-SMOKE-FAIL: isolated relay did not serve every declared port")
+        else:
+            raise GuardError('RELAY-SMOKE-FAIL: isolated relay did not serve every declared port')
     finally:
-        run([DOCKER, "rm", "-f", name])
+        rc, _, stderr = run([DOCKER, 'rm', '-f', name])
+        if rc and 'no such container' not in stderr.lower():
+            raise DockerStateUnknown(f'could not clean up isolated smoke container {name}')
+    out('RELAY-SMOKE-OK: isolated listener set, uid=1000:1000')
 
 
 def cmd_smoke(spec: dict[str, Any], args: argparse.Namespace) -> int:
@@ -451,7 +480,7 @@ def cmd_smoke(spec: dict[str, Any], args: argparse.Namespace) -> int:
 
 
 def do_rebuild(spec: dict[str, Any], evidence_dir: Path, reason: str | None,
-               previous: str | None = None) -> int:
+               previous: str | None = None, expected_id: str | None = None) -> int:
     if reason:
         err(f"MANUAL-BYPASS reason={reason!r} (explicit fallback marker recorded)")
     name = spec['container']
@@ -459,15 +488,22 @@ def do_rebuild(spec: dict[str, Any], evidence_dir: Path, reason: str | None,
     args = [DOCKER, 'run', '--label', f'{REPLACES_LABEL}={saved}', *docker_run_args(spec)[1:]]
     smoke_container(spec)
     make_snapshot(spec, evidence_dir)
-    # Keep the old container, not just its tag. A failed start/probe must not
-    # require reconstructing its env or fetching a mutable image to recover.
-    rc, _, _ = run([DOCKER, "rename", name, saved])
+    # Keep the old container, not just its tag. Use its ID so name reuse by
+    # another launcher cannot cause us to stop or remove the wrong relay.
+    original = container_or_missing(name)
+    if original is None or (expected_id and
+                            (original['Id'] != expected_id or not original['State']['Running'])):
+        raise GuardError('REBUILD-FAIL: incumbent missing or changed; no replacement started')
+    if any(k.startswith('com.docker.compose.') for k in (original['Config'].get('Labels') or {})):
+        raise GuardError('REBUILD-FAIL: refusing to replace a Compose-managed relay')
+    original_id = original['Id']
+    rc, _, _ = run([DOCKER, 'rename', original_id, saved])
     if rc:
-        raise GuardError("REBUILD-FAIL: cannot reserve existing relay; no replacement started")
-    rc, _, _ = run([DOCKER, "stop", saved])
+        raise GuardError('REBUILD-FAIL: cannot reserve existing relay; no replacement started')
+    rc, _, _ = run([DOCKER, 'stop', original_id])
     if rc:
-        run([DOCKER, "rename", saved, name])
-        raise GuardError("REBUILD-FAIL: cannot stop old relay")
+        run([DOCKER, 'rename', original_id, name])
+        raise GuardError(f'REBUILD-FAIL: cannot stop old relay; original ID={original_id}')
     out(f"REBUILD docker-run {shlex.join(args)}")
     rc, _, _ = run(args)
     if not rc:
@@ -481,21 +517,18 @@ def do_rebuild(spec: dict[str, Any], evidence_dir: Path, reason: str | None,
         return 0
     # A separate launcher might have taken the name after our rename. Never
     # remove or start an unowned container when recovering a failed run.
-    inspect_rc, raw, _ = inspect_container(name)
-    if not inspect_rc:
-        try:
-            labels = json.loads(raw)[0]['Config'].get('Labels') or {}
-        except (KeyError, IndexError, TypeError, ValueError):
-            labels = {}
+    replacement = container_or_missing(name)
+    if replacement is not None:
+        labels = replacement['Config'].get('Labels') or {}
         if labels.get(REPLACES_LABEL) != saved:
             raise GuardError(f'REBUILD-FAIL: unexpected container at {name}; original retained as {saved}')
-        rm_rc, _, _ = run([DOCKER, 'rm', '-f', name])
+        rm_rc, _, _ = run([DOCKER, 'rm', '-f', replacement['Id']])
         if rm_rc:
             raise GuardError(f'REBUILD-FAIL: cannot remove replacement; original retained as {saved}')
-    rename_rc, _, _ = run([DOCKER, 'rename', saved, name])
-    if rename_rc and inspect_container(name)[0] == 0:
+    rename_rc, _, _ = run([DOCKER, 'rename', original_id, name])
+    if rename_rc and container_or_missing(name) is not None:
         raise GuardError(f'REBUILD-FAIL: {name} still exists; original retained as {saved}')
-    start_rc, _, _ = run([DOCKER, 'start', saved if rename_rc else name])
+    start_rc, _, _ = run([DOCKER, 'start', original_id])
     err(f"REBUILD-FAIL: relay restore rename_rc={rename_rc} start_rc={start_rc}; saved={saved}")
     return 2
 
@@ -561,7 +594,7 @@ def cmd_rebuild(spec: dict[str, Any], args: argparse.Namespace) -> int:
     rc = validate_spec(spec)
     if rc:
         return rc
-    return do_rebuild(spec, args.evidence_dir, args.manual_bypass, args.previous)
+    return do_rebuild(spec, args.evidence_dir, args.manual_bypass, args.previous, args.expected_id)
 
 
 def cmd_guard(spec: dict[str, Any], args: argparse.Namespace) -> int:
@@ -590,10 +623,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--evidence-dir", type=Path, default=DEFAULT_EVIDENCE)
     p.add_argument("--manual-bypass", help="explicit reason for emergency manual fallback")
     p.add_argument("--previous", help="reserve the stopped relay under bridge-relay-previous-<12 hex>")
+    p.add_argument('--expected-id', help='rebuild only if the incumbent container ID matches')
     args = p.parse_args(argv)
     if args.previous and (args.mode != 'rebuild' or not re.fullmatch(
             r'bridge-relay-previous-[a-f0-9]{12}', args.previous)):
         p.error('--previous requires rebuild and bridge-relay-previous-<12 hex>')
+    if args.expected_id and (args.mode != 'rebuild' or not re.fullmatch(r'[a-f0-9]{64}', args.expected_id)):
+        p.error('--expected-id requires rebuild and a full container ID')
     if args.spec and os.environ.get("RELAY_SPEC_GUARD_TEST_MODE") != "1":
         p.error("--spec is test-only; set RELAY_SPEC_GUARD_TEST_MODE=1")
     return args
@@ -621,6 +657,9 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         return handlers[args.mode](spec, args)
+    except DockerStateUnknown as exc:
+        err(f'RELAY-STATE-UNKNOWN: {exc}')
+        return STATE_UNKNOWN
     except GuardError as exc:
         err(str(exc))
         return 2

@@ -22,7 +22,7 @@ SPEC = ROOT / "deploy" / "watchdog" / "canonical" / "relay-rebuild-spec.json"
 
 CANDIDATE = 'ghcr.io/stickland1101/bridge-relay@sha256:' + 'a' * 64
 FAKE_DOCKER = r'''#!__PYTHON__
-import json, shlex, sys
+import hashlib, json, shlex, sys
 from pathlib import Path
 
 op, *args = sys.argv[1:]
@@ -31,11 +31,17 @@ with (root / 'docker.log').open('a') as log:
     print(shlex.join([op, *args]), file=log)
 
 def path(name):
-    assert name.startswith('bridge-relay'), name
+    if not name.startswith('bridge-relay'):
+        for p in root.glob('bridge-relay*.json'):
+            if json.loads(p.read_text())['Id'] == name:
+                return p
+        print('Error: No such container: ' + name, file=sys.stderr)
+        raise SystemExit(1)
     return root / (name + '.json')
 
 def load(name):
     if not path(name).exists():
+        print('Error: No such container: ' + name, file=sys.stderr)
         raise SystemExit(1)
     return json.loads(path(name).read_text())
 
@@ -45,8 +51,9 @@ def save(name, doc):
 def failed(key):
     return (root / key).exists()
 
-if op == 'inspect':
-    print(json.dumps([load(args[0])]))
+if op == 'container':
+    assert args[0] == 'inspect'
+    print(json.dumps([load(args[1])]))
 elif op == 'ps':
     print('fake-ps-bridge-relay')
 elif op == 'rename':
@@ -94,6 +101,7 @@ elif op == 'run':
         _, src, dst, *ro = spec.split(',')
         mounts.append(dict(Type='bind', Source=src[4:], Destination=dst[4:], RW=not ro))
     save(name, {
+        'Id': hashlib.sha256(name.encode()).hexdigest(),
         'Config': {'User': val('--user'), 'Env': opts['-e'],
                    'Labels': dict(x.split('=', 1) for x in opts.get('--label', [])),
                    'Entrypoint': opts['--entrypoint'], 'Cmd': args[i + 1:], 'Image': args[i],
@@ -138,6 +146,7 @@ def write_text(path: Path, text: str, mode: int = 0o644) -> None:
 def good_state() -> dict[str, Any]:
     spec = json.loads(SPEC.read_text())
     return {
+        'Id': 'c' * 64,
         "Config": {
             "User": "1000:1000",
             "Env": [f"{key}={value}" for key, value in spec['env'].items()],
@@ -168,13 +177,10 @@ def good_state() -> dict[str, Any]:
 
 def drift_state() -> dict[str, Any]:
     doc = good_state()
-    # Reproduces the known bad rebuild shape: root, no HOME, compose-managed labels.
+    # Drift in a docker-run instance. Taking over a Compose-owned instance
+    # has a separate refusal test below.
     doc["Config"]["User"] = "root"
     doc["Config"]["Env"] = ["RELAY_HEALTH_PORTS=19000,19001"]
-    doc["Config"]["Labels"] = {
-        "com.docker.compose.project": "bridge",
-        "com.docker.compose.service": "relay",
-    }
     doc["Config"]["Entrypoint"] = ["/usr/local/bin/bridge"]
     doc["Config"]["Cmd"] = ["control"]
     doc["HostConfig"]["NetworkMode"] = "bridge"
@@ -383,7 +389,7 @@ def main() -> int:
     line('private old inspect snapshot retained', bool(snapshots) and snapshots[0].stat().st_mode & 0o077 == 0)
     line('one isolated smoke before one production run', run_count == 2
          and next(i for i, c in enumerate(commands) if c.startswith('rm -f bridge-relay-smoke-'))
-         < next(i for i, c in enumerate(commands) if c.startswith('rename bridge-relay '))
+         < next(i for i, c in enumerate(commands) if c.startswith('rename '))
          < next(i for i, c in enumerate(commands) if c.startswith('run ') and '--network host' in c))
     line('old relay is retained stopped', len(list(tmp.glob('bridge-relay-previous-*.json'))) == 1
          and not json.loads(next(tmp.glob('bridge-relay-previous-*.json')).read_text())['State']['Running'])
@@ -427,6 +433,16 @@ def main() -> int:
          and not (tmp / 'docker.log').exists())
     rc, _, stderr = capture_guard(tmp, 'rebuild', extra=['--previous', 'other'], image=CANDIDATE)
     line('invalid rollback name rejected', rc != 0 and '--previous requires rebuild' in stderr)
+    rc, _, stderr = capture_guard(tmp, 'rebuild', extra=extra + ['--expected-id', 'd' * 64], image=CANDIDATE)
+    line('changed incumbent rejected', rc != 0 and 'incumbent missing or changed' in stderr
+         and not (tmp / (previous + '.json')).exists())
+    compose_owned = good_state()
+    compose_owned['Config']['Labels']['com.docker.compose.project'] = 'fixture'
+    set_state(tmp, compose_owned)
+    rc, _, stderr = capture_guard(tmp, 'rebuild', extra=extra, image=CANDIDATE)
+    line('Compose-owned incumbent not taken over', rc != 0 and 'Compose-managed relay' in stderr
+         and json.loads((tmp / 'bridge-relay.json').read_text()) == compose_owned)
+    set_state(tmp, old)
     (tmp / 'smoke-start-fail').touch()
     rc, _, stderr = capture_guard(tmp, 'rebuild', extra=extra, image=CANDIDATE)
     line('failed smoke never renames/stops old relay', rc != 0 and 'RELAY-SMOKE-FAIL' in stderr

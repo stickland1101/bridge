@@ -13,9 +13,20 @@
 
 1. 先确定拓扑与所有启动所有者：canonical `docker run` 的 `bridge-relay`、原 control Compose 项目、Colab 原项目（历史线索 `~/colab`，不能凭此推断 Compose 文件/服务/健康端口）。查宿主 systemd/cron/watchdog 是否会重建、自动调度或刷新租约；检查 release 任务不会重启旧镜像。这个入口只接管已运行的单副本 Compose 服务，不黑箱接收 standalone legacy control、迁移项目名、开新服务/租约或切 ingress。若现场拓扑不符，保持旧服务，先给 keeper 一份适用拓扑的审阅变更与回滚方案。
 2. 约 1.8 GiB / 8.7 GiB 是派单时值，不是本次实测。检查 `free`、Docker root `df`、`docker stats --no-stream`、OOM/磁盘日志、活跃/暂停的会话、正在执行或状态 `unknown` 的 lane 派发、当前 lease epoch 与轮换。预检至少 4 GiB 初始 Docker root 空间，pull/smoke/切换保留至少 2 GiB，串行 smoke 时至少 512 MiB `MemAvailable`。control/Colab 的 site 覆盖按实测限定并发和容器上限；不并跑两套生产栈，不 `docker system prune`，保留旧容器和镜像。仅在短维护窗口且能恢复旧栈才继续。
-3. 用原项目目录、原 `-f` 链、原 `--env-file`、原 `-p` 及相同 Compose 版本导出两份 `docker compose … --profile '*' config --format json`，并记录原部署命令、健康入口与运行规格；脚本用旧容器 Compose config-hash 核对导出。需要修改 Colab 健康/launch spec 时提供同项目经评审的 `--candidate-colab` JSON；不从 Bridge 端口推断 Colab 健康。control 的 `--control-env` 是 **Compose 插值**，不是将任意 env 导入容器；必要的宿主 site 覆盖用 `--control-site`（例如 dash 对 Colab executor 配置目录、必要的只读/Writable mount 与资源上限）。确认各服务保留其权限/用户、必要的状态卷/配置/密钥文件及入口。不要把 site 配置或 secrets 添加到 Git。
+3. 用原项目目录、原 `-f` 链、原 `--env-file`、原 `-p` 及相同 Compose v2 版本导出两份 `docker compose … --profile '*' config --format json`。保留 Compose 输出的 `$$`，不用 `--no-interpolate` / `--no-env-resolution`，不要手工反转义。脚本将回放规格算出的 hash 与旧容器 `com.docker.compose.config-hash` 比较；不匹配须查清，不能绕过。记录原部署命令、健康入口与运行规格；只切单副本，不改项目、网络或命名卷，匿名/继承卷另行制定回滚方案。若须调整 Colab 健康/launch spec，提供同项目经评审的 `--candidate-colab` JSON；不从 Bridge 端口推断 Colab 健康。control 的 `--control-env` 是 **Compose 插值**，不是将任意 env 导入容器；必要的宿主 site 覆盖用 `--control-site`（例如 dash 对 Colab executor 配置目录、必要的挂载或资源上限）。确认各服务保留其权限/用户、必要的状态卷/配置/密钥文件及入口。不要把 site 配置或 secrets 添加到 Git。
 4. `umask 077`，以同一部署用户、默认本地 Docker context 建持久私有目录（别用 `/tmp`，切换后 mcp-relay 仍挂载其中的单文件）。备份原站点文件与原始启动入口，记录每个启动用户及 root 的 cron/timer 状态；脚本保存调用用户的 `crontab -l` 或“无表”记录，**不改任何 cron**。实际 `relay.env` 与 `control` 插值文件自动备份；用 `--track-config` 补关键小文件（relay 控制/lease 相关配置、实际 ingress/canonical 配置、现用 override 等）。另由 keeper 安全备份 Colab 的未渲染 compose/env、原挂载目标、相关凭据文件、启动配置；若将另升 ACP 包，保留 `$DIST/rollback-$OLD_VER/` 内原 tarball、校验和及分发指针（见 `docs/acp-remote-control-image-20261214.md`）。证据目录不可对外共享：`docker inspect`、Compose JSON 和 cron 可能包含密钥。保留现有 `mcp-relay.secret`、`ui-proxy.auth`、`dash-tasks.auth` 的文件模式/所有权，不把值放进命令行或日志。
 5. 统一 DB、cred/capability bootstrap、gitrelay ingress、lane 消费与热加载 **不随二进制替换自动开启**。先保持与首轮兼容的权威 JSON，评审 `BRIDGE_DB_ENABLE`/`BRIDGE_DB_DUAL_WRITE`、读写域和 SQLite 一致性快照（在线用 SQLite backup，不能单拷贝正在写的 DB 文件）。确认新旧组件可并存，避免旧写入者踩新状态；先影子比对再读切换。按 `docs/cred-broker-control-image-20261214.md` 和 `reports/cred-beta-push-scope-20261216.md` 单独评审启用/回退；cap mint 只开已审定的仓/分支范围。`/v1/git/` 上线须审阅 canonical nginx 的回环 `127.0.0.1:18996`、流式转发和 Authorization 透传，先做配置检查，未获准不 reload。热加载验证只重读 control/策略，不拿 SIGHUP 替代镜像切换。
+
+## 源码层回归（无需 Docker daemon）
+
+```sh
+python3 -B deploy/relay-spec-guard-regress.py
+python3 -B -m unittest deploy.test_second_deploy deploy.test_mcp_relay_override_persist deploy.test_lane_notify_inbox
+# 可选：用现场同版本的 Compose v2 独立可执行文件检查渲染往返。
+SECOND_DEPLOY_TEST_COMPOSE=/path/to/docker-compose python3 -B -m unittest deploy.test_second_deploy
+```
+
+离线 Compose 检查只调用 `config`（已用 v2.39.4 验证），另用模拟 Docker 检查切换顺序和 journal；都不能替代现场候选 smoke、生产验收或回滚演练。
 
 ## 预检 → 明确切换
 
@@ -77,6 +88,6 @@ Executor digest 的通道是与 Colab 已审阅的租约发布配置一致；con
 
 ## 回滚
 
-1. 任一前置失败：保留旧栈和 cron，只留预检失效记录/镜像；不要运行 switch。切换子项明确失败时按 journal 回退；超时、人工中断等状态不明时先确认 Docker 操作已结束再回退。处理过的服务、旧容器 ID、保留名、旧镜像和 JSON 固化在 `$BUNDLE`。崩溃/租约迁移/验收失败时，由 keeper 持相同持久 bundle 恢复；先停止新派发与新租约轮换，确认没有另一个重建进程。
+1. 任一前置失败：保留旧栈和 cron，只留预检失效记录/镜像；不要运行 switch。切换子项明确失败时按 journal 回退；遇 `CUTOVER STATE UNKNOWN`、relay guard 的 `RELAY-STATE-UNKNOWN`、超时或中断，先看 `$BUNDLE/receipt.json`、私有 `relay-*.log` 和现场 Docker，确认没有未完成的变更后再回退。处理过的服务、旧容器 ID、保留名、旧镜像和 JSON 固化在 `$BUNDLE`。崩溃/租约迁移/验收失败时，由 keeper 持相同持久 bundle 恢复；先停止新派发与新租约轮换，确认没有另一个重建进程。
 2. 恢复站点实配/原挂载路径（如有改动，经变更评审先恢复；不要覆盖在线状态/secret），再执行 `python3 deploy/docker/second-deploy.py rollback --host "$HOST" --bundle "$BUNDLE"`。按记录倒序复原旧 Compose 规格和旧 image ID；relay 校验保留容器 ID、移除本次替换容器、给旧 relay 改回原名并启动；不重拼旧 env、不从可变标签 pull。不要清理有回退用途的 tag、保留容器或 mcp override 路径。
 3. `ROLLBACK INCOMPLETE` 或保留容器/镜像、文件校验失败：保留故障证据，不重复暴力重建。由 keeper 对照 `*.inspect.json`、`*.old.json` 和现场 ID 逐项恢复（Compose 仅明确服务、`--pull never --no-build --no-deps`）；若异常容器占名，先识别所有者，不删除未知实例。最后重跑旧健康/鉴权/端口，核对新旧 lease、任务 dedup、dash 计数和当前用户及 root 的 cron/timer；仅还原本窗口变更的条目，避免批量覆盖其他作业。SQLite/持久数据按有写入的变更单独对账，不把镜像回滚当数据回滚。恢复旧执行端分发指针（若曾更新），用新旧版本报告确认；验收以前不要恢复全量派发。

@@ -6,7 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import socket
@@ -23,6 +23,7 @@ REGISTRY = 'ghcr.io/stickland1101/'
 REPOS = dict(control='bridge-control', relay='bridge-relay', executor='bridge-executor', colab='colab-lab')
 RELAY_ENV = Path('/home/collin/.config/bridge/relay.env')
 RELAY_REPLACES_LABEL = 'org.stickland.bridge.relay-previous'  # canonical guard's ownership marker
+RELAY_STATE_UNKNOWN = 75  # canonical guard's indeterminate-mutation exit status
 BRANCH = 'refs/heads/feat/second-deploy-gpt62sol-20261216'
 SHA = r'[a-f0-9]{40}'
 CONTROL_ORDER = ('mcp-relay', 'mcp-bridge', 'dash', 'dash-tasks', 'ui-proxy', 'executor-link',
@@ -155,7 +156,7 @@ def room(docker_root, gib):
 
 def inspect(name, optional=False):
     p = run('docker', 'container', 'inspect', name, check=False)
-    if p.returncode and optional and b'No such container' in p.stderr:
+    if p.returncode and optional and b'no such container' in p.stderr.lower():
         return None
     require(p.returncode == 0, f'cannot inspect container {name}')
     return json.loads(p.stdout)[0]
@@ -167,17 +168,23 @@ def compose(bundle, file, *args, **kwargs):
 
 
 def compose_write(bundle, filename, spec):
-    # Compose config JSON is already interpolated. Quote dollars so a second
-    # parse cannot expand secrets, shell syntax, or host environment variables.
-    def escape(item):
+    # Compose v2 config already escapes literal dollars as $$. Re-escaping
+    # them changes the live environment/commands (and the service hash).
+    # Refuse hand-rendered/unsupported models rather than guessing which
+    # strings Compose would expand. Compose interpolates values, not keys.
+    def validate(item):
         if isinstance(item, str):
-            return item.replace('$', '$$')
-        if isinstance(item, list):
-            return [escape(v) for v in item]
-        if isinstance(item, dict):
-            return {k: escape(v) for k, v in item.items()}
-        return item
-    write_json(bundle / filename, escape(spec))
+            require('$' not in item.replace('$$', ''),
+                    f'{filename}: use Compose config --format json with escaped dollars')
+        elif isinstance(item, list):
+            for value in item:
+                validate(value)
+        elif isinstance(item, dict):
+            require(not any('$' in k for k in item), f'{filename}: cannot replay dollar signs in Compose keys')
+            for value in item.values():
+                validate(value)
+    validate(spec)
+    write_json(bundle / filename, spec)
 
 
 def service_container(bundle, file, service, *, optional=False):
@@ -187,6 +194,10 @@ def service_container(bundle, file, service, *, optional=False):
     require(len(ids) == 1, f'{service}: need exactly one Compose container')
     doc = inspect(ids[0])
     require(doc.get('Name') != '/bridge-relay', 'canonical bridge-relay is never a Compose target')
+    labels = doc['Config'].get('Labels') or {}
+    require(labels.get('com.docker.compose.service') == service
+            and labels.get('com.docker.compose.oneoff', '').lower() == 'false',
+            f'{service}: not a regular Compose service container')
     return doc
 
 
@@ -200,9 +211,14 @@ def running_service(bundle, file, service, *, healthy=False):
 
 
 def bind_paths(service):
+    env = service.get('environment') or {}
+    require(not service.get('env_file') and not service.get('label_file')
+            and isinstance(env, dict) and all(value is not None for value in env.values()),
+            'render service env and labels before capturing rollback JSON')
     for mount in service.get('volumes', []):
         if mount['type'] == 'bind':
-            path = Path(mount['source'])
+            # Compose's saved JSON doubles literal dollars; stat the real path.
+            path = Path(mount['source'].replace('$$', '$'))
             require(path.is_absolute() and path.exists(), 'rendered bind sources must exist and be absolute')
             mount.setdefault('bind', {})['create_host_path'] = False
 
@@ -210,17 +226,52 @@ def bind_paths(service):
 def verify_mcp_service(service, override):
     env = service['environment']
     require(env.get('CODEG_MCP_BIN') == BAKED_PATH and service.get('pid') == 'host'
+            and service.get('entrypoint') == ['python3', '/usr/local/bin/codeg-mcp-relay']
             and env.get('CODEG_MCP_RELAY_BLOCKED_TOOLS') == ','.join(EXPECTED_BLOCKED)
             and not env.get('CODEG_MCP_RELAY_SKIP_AGGREGATOR_CHECK'), 'candidate MCP startup contract changed')
-    mounts = [m for m in service['volumes'] if m['target'] == BAKED_PATH]
-    require(len(mounts) == 1 and mounts[0].get('read_only') is True
-            and mounts[0]['type'] == 'bind' and mounts[0]['source'] == str(override),
+    volumes = service['volumes']
+    mounts = [m for m in volumes
+              if m['target'] == BAKED_PATH or PurePosixPath(m['target']) in PurePosixPath(BAKED_PATH).parents]
+    require(len(mounts) == 1 and mounts[0]['target'] == BAKED_PATH
+            and mounts[0].get('read_only') is True and mounts[0]['type'] == 'bind'
+            and mounts[0]['source'].replace('$$', '$') == str(override),
             'candidate mcp-relay must keep the verified single-file read-only override')
+    for path, ro in (('/tmp', False), ('/usr/local/bin/codeg-mcp', True), ('/home/collin/bridge', False)):
+        binds = [m for m in volumes if m['target'] == path]
+        require(len(binds) == 1 and binds[0]['type'] == 'bind' and binds[0]['source'] == path
+                and binds[0].get('read_only', False) == ro, f'candidate mcp-relay lost required {path} bind')
+
+
+def named_mounts(service):
+    mounts = [m for m in service.get('volumes', []) if m['type'] == 'volume']
+    require(all(m.get('source') for m in mounts) and not service.get('volumes_from'),
+            'anonymous or inherited volumes require a keeper-reviewed plan')
+    return {m['target']: m for m in mounts}
+
+
+def verify_compose_service(group, name, old, new, live):
+    for spec in (old, new):
+        svc = spec['services'][name]
+        require(svc.get('scale', 1) == 1 and (svc.get('deploy') or {}).get('replicas', 1) == 1,
+                f'{group}/{name}: only single-replica service definitions are supported')
+    before, after = (spec['services'][name] for spec in (old, new))
+    old_name = before.get('container_name')
+    require(old_name != 'bridge-relay' and old_name == after.get('container_name'),
+            f'{group}/{name}: cannot change container name or use canonical bridge-relay')
+    require((before.get('network_mode'), before.get('networks')) ==
+            (after.get('network_mode'), after.get('networks')), f'{group}/{name}: network attachment would change')
+    volumes = named_mounts(before)
+    require(volumes == named_mounts(after), f'{group}/{name}: named volume attachment would change')
+    expected = {dst: old['volumes'][m['source']]['name'].replace('$$', '$') for dst, m in volumes.items()}
+    actual = {m['Destination']: m['Name'] for m in live.get('Mounts', []) if m['Type'] == 'volume'}
+    require(actual == expected, f'{group}/{name}: live volume names differ from the saved Compose spec')
 
 
 def prepare_compose(bundle, group, old, new, services, ref, token):
     require(re.fullmatch(r'[a-z0-9][a-z0-9_-]*', old['name']) and old['name'] == new['name'],
             f'{group}: invalid or changed Compose project name')
+    for key in ('networks', 'volumes'):
+        require(old.get(key, {}) == new.get(key, {}), f'{group}: existing Compose {key} cannot change')
     compose_write(bundle, f'{group}.current.json', old)
     records = {}
     for service in services:
@@ -228,10 +279,11 @@ def prepare_compose(bundle, group, old, new, services, ref, token):
         doc = running_service(bundle, f'{group}.current.json', service)
         labels = doc['Config'].get('Labels') or {}
         hashes = compose(bundle, f'{group}.current.json', 'config', '--hash', service).split()
-        require(len(hashes) == 2 and labels.get('com.docker.compose.config-hash') == hashes[1],
+        require(labels.get('com.docker.compose.project') == old['name']
+                and len(hashes) == 2 and hashes[0] == service and re.fullmatch(r'[a-f0-9]{64}', hashes[1])
+                and labels.get('com.docker.compose.config-hash') == hashes[1],
                 f'{group}/{service}: running configuration does not match rollback input')
-        require(old['services'][service].get('container_name') == new['services'][service].get('container_name'),
-                f'{group}/{service}: container name would change')
+        verify_compose_service(group, service, old, new, doc)
         health = new['services'][service].get('healthcheck') or {}
         test = health.get('test') or (image_info(ref)['Config'].get('Healthcheck') or {}).get('Test')
         require(not health.get('disable') and test and test[0] != 'NONE',
@@ -255,9 +307,19 @@ def prepare_compose(bundle, group, old, new, services, ref, token):
 
 
 def relay_guard(bundle, ref, mode, *args):
-    output = text(sys.executable, ROOT / 'deploy/relay-spec-guard.py', mode,
-                  '--evidence-dir', bundle, *args, extra_env={'BRIDGE_RELAY_IMAGE': ref}, timeout=420)
-    print(output, flush=True)
+    proc = run(sys.executable, ROOT / 'deploy/relay-spec-guard.py', mode,
+               '--evidence-dir', bundle, *args, extra_env={'BRIDGE_RELAY_IMAGE': ref}, timeout=420, check=False)
+    if proc.returncode:
+        log = bundle / f'relay-{mode}-{uuid.uuid4().hex[:8]}.log'
+        try:
+            log.write_bytes(proc.stdout + b'\n' + proc.stderr)
+            detail = f'see {log}'
+        except OSError:
+            detail = 'could not write private relay log'
+        if proc.returncode == RELAY_STATE_UNKNOWN:
+            raise Indeterminate(f'relay {mode} state unknown; {detail}')
+        raise Blocked(f'relay {mode} failed (exit {proc.returncode}); {detail}')
+    print(proc.stdout.decode().strip(), flush=True)
 
 
 def smoke(bundle, cfg, override, docker_root):
@@ -382,19 +444,23 @@ def up(bundle, group, version, service):
 def restore_relay(state):
     current = inspect('bridge-relay', optional=True)
     if current is not None and current['Id'] == state['relay_id']:
-        if not current['State']['Running']:
-            text('docker', 'start', 'bridge-relay')
-        return
-    saved = inspect(state['previous'])
-    require(saved['Id'] == state['relay_id'], 'preserved relay ID mismatch; recover manually')
-    if current is not None:
-        labels = current['Config'].get('Labels') or {}
-        require(current['Image'] == state['image_ids']['relay']
-                and labels.get(RELAY_REPLACES_LABEL) == state['previous'],
-                'unexpected relay; refusing to remove it')
-        text('docker', 'rm', '-f', current['Id'])
-    text('docker', 'rename', state['previous'], 'bridge-relay')
-    text('docker', 'start', 'bridge-relay')
+        if current['State']['Running']:
+            return
+        text('docker', 'start', current['Id'])
+    else:
+        saved = inspect(state['previous'])
+        require(saved['Id'] == state['relay_id'], 'preserved relay ID mismatch; recover manually')
+        if current is not None:
+            labels = current['Config'].get('Labels') or {}
+            require(current['Image'] == state['image_ids']['relay']
+                    and labels.get(RELAY_REPLACES_LABEL) == state['previous'],
+                    'unexpected relay; refusing to remove it')
+            text('docker', 'rm', '-f', current['Id'])
+        text('docker', 'rename', saved['Id'], 'bridge-relay')
+        text('docker', 'start', saved['Id'])
+    restored = inspect('bridge-relay')
+    require(restored['Id'] == state['relay_id'] and restored['State']['Running'],
+            'original relay was not restored')
 
 
 def rollback(bundle, state):
@@ -455,9 +521,16 @@ def switch(args, bundle, state, docker_root):
     refs = state['cfg']['images']
     try:
         journal('relay', 'bridge-relay')
-        relay_guard(bundle, refs['relay'], 'rebuild', '--previous', state['previous'])
+        relay_guard(bundle, refs['relay'], 'rebuild', '--previous', state['previous'],
+                    '--expected-id', state['relay_id'])
+        relay = inspect('bridge-relay')
+        require(relay['State']['Running'] and relay['Image'] == state['image_ids']['relay']
+                and (relay['Config'].get('Labels') or {}).get(RELAY_REPLACES_LABEL) == state['previous']
+                and inspect(state['previous'])['Id'] == state['relay_id'],
+                'relay replacement or preserved container does not match the receipt')
         for group, service in ([('control', name) for name in state['control_services']]
                                + [('colab', state['cfg']['colab_service'])]):
+            room(docker_root, 2)
             journal(group, service)
             up(bundle, group, 'new', service)
             doc = running_service(bundle, f'{group}.new.json', service, healthy=True)
@@ -503,6 +576,7 @@ def main():
                 setattr(args, key, getattr(args, key).resolve(strict=True))
         args.track_config = [p.resolve(strict=True) for p in args.track_config]
         require(args.host == socket.gethostname(), '--host must identify this local Docker host')
+        require(',' not in str(bundle) and '\n' not in str(bundle), 'bundle path is not safe for the Docker bind')
         require(not os.environ.get('DOCKER_CONTEXT') and not os.environ.get('DOCKER_HOST')
                 and text('docker', 'context', 'show') == 'default', 'use the default local Docker context')
         daemon, docker_root = text('docker', 'info', '--format', '{{.ID}}\t{{.DockerRootDir}}').split('\t')
