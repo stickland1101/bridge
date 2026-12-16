@@ -24,6 +24,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/stickland1101/bridge/internal/dispatch"
+	"github.com/stickland1101/bridge/internal/envsep"
 )
 
 // Ticket states.
@@ -42,8 +43,12 @@ const (
 const (
 	DefaultMaxDepth     = 26
 	DefaultHardMaxDepth = 512
-	DefaultTTL          = 45 * time.Minute
-	DefaultGrantLease   = 2 * time.Minute
+	// Backtest tickets have their own queue quota so a pile of backtests can
+	// never consume the production lane queue depth.
+	DefaultMaxBacktestDepth     = 4
+	DefaultHardMaxBacktestDepth = 64
+	DefaultTTL                  = 45 * time.Minute
+	DefaultGrantLease           = 2 * time.Minute
 	// DefaultDispatchedTTL bounds how long a ticket may sit in dispatched
 	// without a completion receipt before it is marked unknown for manual
 	// verification. It is deliberately not an automatic retry window.
@@ -71,6 +76,7 @@ var (
 type QueueFullError struct {
 	Depth      int
 	MaxDepth   int
+	Tier       string
 	RetryAfter time.Duration
 }
 
@@ -79,19 +85,25 @@ func (e *QueueFullError) Error() string {
 	if retry <= 0 {
 		retry = DefaultRetryAfter
 	}
-	return fmt.Sprintf("queue full (429): depth=%d max_depth=%d retry_after=%s", e.Depth, e.MaxDepth, retry)
+	tier := e.Tier
+	if tier == "" {
+		tier = string(envsep.TierProd)
+	}
+	return fmt.Sprintf("queue full (429): tier=%s depth=%d max_depth=%d retry_after=%s", tier, e.Depth, e.MaxDepth, retry)
 }
 
 func (e *QueueFullError) Unwrap() error { return ErrQueueFull }
 
 // Options configures a Store. Zero values take safe defaults.
 type Options struct {
-	Path         string
-	MaxDepth     int
-	HardMaxDepth int
-	DefaultTTL   time.Duration
-	LedgerPath   string
-	Now          func() time.Time
+	Path             string
+	MaxDepth         int
+	HardMaxDepth     int
+	MaxBacktestDepth int
+	DefaultTTL       time.Duration
+	LedgerPath       string
+	EnvPolicy        envsep.Policy
+	Now              func() time.Time
 }
 
 // DefaultPath returns BRIDGE_LANE_QUEUE or ~/.local/state/bridge/lane-queue.db.
@@ -118,6 +130,10 @@ func normalizeOptions(o Options) Options {
 	if o.MaxDepth <= 0 {
 		o.MaxDepth = DefaultMaxDepth
 	}
+	if o.MaxBacktestDepth <= 0 {
+		o.MaxBacktestDepth = DefaultMaxBacktestDepth
+	}
+	o.EnvPolicy = o.EnvPolicy.Normalize()
 	if o.DefaultTTL <= 0 {
 		o.DefaultTTL = DefaultTTL
 	}
@@ -135,7 +151,14 @@ type Ticket struct {
 	TicketID         string `json:"ticket_id"`
 	DispatchID       string `json:"dispatch_id"`
 	AgentType        string `json:"agent_type"`
+	EnvTier          string `json:"env_tier"`
+	LaneID           string `json:"lane_id,omitempty"`
 	WorkingDir       string `json:"working_dir"`
+	SessionTmp       string `json:"session_tmp,omitempty"`
+	MaxMemMB         int64  `json:"max_mem_mb,omitempty"`
+	MaxCPUPct        int    `json:"max_cpu_pct,omitempty"`
+	MaxDiskMB        int64  `json:"max_disk_mb,omitempty"`
+	MaxRuntimeS      int    `json:"max_runtime_s,omitempty"`
 	PromptRef        string `json:"prompt_ref,omitempty"`
 	Prompt           string `json:"prompt,omitempty"`
 	Model            string `json:"model,omitempty"`
@@ -168,18 +191,21 @@ type Event struct {
 
 // Stats summarizes queue state for list/stats/dash.
 type Stats struct {
-	Total          int   `json:"total"`
-	Queued         int   `json:"queued"`
-	Granted        int   `json:"granted"`
-	Dispatched     int   `json:"dispatched"`
-	Completed      int   `json:"completed"`
-	Cancelled      int   `json:"cancelled"`
-	Expired        int   `json:"expired"`
-	Failed         int   `json:"failed"`
-	Unknown        int   `json:"unknown"`
-	Depth          int   `json:"depth"`
-	MaxDepth       int   `json:"max_depth"`
-	OldestQueuedMS int64 `json:"oldest_queued_ms,omitempty"`
+	Total            int   `json:"total"`
+	Queued           int   `json:"queued"`
+	Granted          int   `json:"granted"`
+	Dispatched       int   `json:"dispatched"`
+	Completed        int   `json:"completed"`
+	Cancelled        int   `json:"cancelled"`
+	Expired          int   `json:"expired"`
+	Failed           int   `json:"failed"`
+	Unknown          int   `json:"unknown"`
+	Depth            int   `json:"depth"`
+	MaxDepth         int   `json:"max_depth"`
+	BacktestQueued   int   `json:"backtest_queued"`
+	BacktestDepth    int   `json:"backtest_depth"`
+	MaxBacktestDepth int   `json:"max_backtest_depth"`
+	OldestQueuedMS   int64 `json:"oldest_queued_ms,omitempty"`
 }
 
 // EnqueueRequest describes a task to enqueue.
@@ -187,6 +213,8 @@ type EnqueueRequest struct {
 	DispatchID       string
 	TicketID         string
 	AgentType        string
+	EnvTier          string
+	LaneID           string
 	WorkingDir       string
 	PromptRef        string
 	Prompt           string
@@ -221,6 +249,10 @@ func Open(opts Options) (*Store, error) {
 	opts = normalizeOptions(opts)
 	if opts.MaxDepth > opts.HardMaxDepth {
 		return nil, fmt.Errorf("%w: max_depth %d exceeds hard limit %d", ErrInvalid, opts.MaxDepth, opts.HardMaxDepth)
+	}
+	if opts.MaxBacktestDepth > DefaultHardMaxBacktestDepth {
+		return nil, fmt.Errorf("%w: max_backtest_depth %d exceeds hard limit %d",
+			ErrInvalid, opts.MaxBacktestDepth, DefaultHardMaxBacktestDepth)
 	}
 	abs, err := filepath.Abs(opts.Path)
 	if err != nil {
@@ -287,7 +319,14 @@ CREATE TABLE IF NOT EXISTS tickets (
 	finished_at_ms INTEGER NOT NULL DEFAULT 0,
 	next_attempt_at_ms INTEGER NOT NULL DEFAULT 0,
 	last_error TEXT NOT NULL DEFAULT '',
-	updated_at_ms INTEGER NOT NULL
+	updated_at_ms INTEGER NOT NULL,
+	env_tier TEXT NOT NULL DEFAULT 'prod',
+	lane_id TEXT NOT NULL DEFAULT '',
+	session_tmp TEXT NOT NULL DEFAULT '',
+	max_mem_mb INTEGER NOT NULL DEFAULT 0,
+	max_cpu_pct INTEGER NOT NULL DEFAULT 0,
+	max_disk_mb INTEGER NOT NULL DEFAULT 0,
+	max_runtime_s INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_lane_tickets_state_order
 	ON tickets(state, priority DESC, enqueued_at_ms ASC, ticket_id ASC);
@@ -310,8 +349,11 @@ func (s *Store) init(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("lanequeue: init schema: %w", err)
 	}
+	if err := s.migrateTicketColumns(ctx); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES
-		('schema_version','1'),
+		('schema_version','2'),
 		('max_depth',?),
 		('default_ttl_ms',?)`,
 		fmt.Sprint(s.opts.MaxDepth), fmt.Sprint(s.opts.DefaultTTL.Milliseconds())); err != nil {
@@ -359,6 +401,47 @@ func isSQLiteBusy(err error) bool {
 	default:
 		return false
 	}
+}
+
+// migrateTicketColumns upgrades pre-tier (schema v1) databases in place.
+func (s *Store) migrateTicketColumns(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(tickets)`)
+	if err != nil {
+		return fmt.Errorf("lanequeue: inspect tickets schema: %w", err)
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("lanequeue: scan tickets schema: %w", err)
+		}
+		have[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	cols := []struct{ name, ddl string }{
+		{"env_tier", `ALTER TABLE tickets ADD COLUMN env_tier TEXT NOT NULL DEFAULT 'prod'`},
+		{"lane_id", `ALTER TABLE tickets ADD COLUMN lane_id TEXT NOT NULL DEFAULT ''`},
+		{"session_tmp", `ALTER TABLE tickets ADD COLUMN session_tmp TEXT NOT NULL DEFAULT ''`},
+		{"max_mem_mb", `ALTER TABLE tickets ADD COLUMN max_mem_mb INTEGER NOT NULL DEFAULT 0`},
+		{"max_cpu_pct", `ALTER TABLE tickets ADD COLUMN max_cpu_pct INTEGER NOT NULL DEFAULT 0`},
+		{"max_disk_mb", `ALTER TABLE tickets ADD COLUMN max_disk_mb INTEGER NOT NULL DEFAULT 0`},
+		{"max_runtime_s", `ALTER TABLE tickets ADD COLUMN max_runtime_s INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, c := range cols {
+		if have[c.name] {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, c.ddl); err != nil {
+			return fmt.Errorf("lanequeue: migrate column %s: %w", c.name, err)
+		}
+	}
+	return nil
 }
 
 // Close closes the underlying database.
@@ -444,8 +527,33 @@ func (s *Store) Enqueue(ctx context.Context, req EnqueueRequest) (EnqueueResult,
 	req.PromptRef = strings.TrimSpace(req.PromptRef)
 	req.Model = strings.TrimSpace(req.Model)
 	req.RequestedBackend = strings.TrimSpace(req.RequestedBackend)
+	req.LaneID = strings.TrimSpace(req.LaneID)
+	tier, err := envsep.ParseTier(req.EnvTier)
+	if err != nil {
+		return EnqueueResult{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	req.EnvTier = string(tier)
 	if err := validateEnqueue(req); err != nil {
 		return EnqueueResult{}, err
+	}
+	if err := s.opts.EnvPolicy.ValidateWorkspace(tier, req.WorkingDir, req.LaneID); err != nil {
+		return EnqueueResult{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	var limits envsep.Limits
+	var sessionTmp string
+	if tier == envsep.TierBacktest {
+		if req.EstMB > 0 && req.EstMB > s.opts.EnvPolicy.BacktestMaxMemMB {
+			return EnqueueResult{}, fmt.Errorf("%w: est_mb=%d exceeds backtest cap %d",
+				ErrInvalid, req.EstMB, s.opts.EnvPolicy.BacktestMaxMemMB)
+		}
+		limits, err = s.opts.EnvPolicy.LimitsFor(tier, envsep.Limits{})
+		if err != nil {
+			return EnqueueResult{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		sessionTmp, err = s.opts.EnvPolicy.SessionTmpDir(tier, req.LaneID)
+		if err != nil {
+			return EnqueueResult{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
 	}
 	now := s.opts.Now()
 	deadline, err := ticketDeadline(req, s.opts, now)
@@ -487,19 +595,27 @@ func (s *Store) Enqueue(ctx context.Context, req EnqueueRequest) (EnqueueResult,
 	if err := s.CheckLedgerConflict(req.DispatchID); err != nil {
 		return EnqueueResult{}, err
 	}
-	var depth int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state=?`, StateQueued).Scan(&depth); err != nil {
-		return EnqueueResult{}, fmt.Errorf("lanequeue: count depth: %w", err)
+	depth, err := queuedDepthTx(ctx, tx, req.EnvTier)
+	if err != nil {
+		return EnqueueResult{}, err
 	}
-	if depth >= s.opts.MaxDepth {
-		return EnqueueResult{}, &QueueFullError{Depth: depth, MaxDepth: s.opts.MaxDepth, RetryAfter: DefaultRetryAfter}
+	maxDepth := s.opts.MaxDepth
+	if tier == envsep.TierBacktest {
+		maxDepth = s.opts.MaxBacktestDepth
+	}
+	if depth >= maxDepth {
+		return EnqueueResult{}, &QueueFullError{Depth: depth, MaxDepth: maxDepth, Tier: req.EnvTier, RetryAfter: DefaultRetryAfter}
 	}
 	nowMS := now.UnixMilli()
 	_, err = tx.ExecContext(ctx, `INSERT INTO tickets(
-		ticket_id, dispatch_id, agent_type, working_dir, prompt_ref, prompt, model,
+		ticket_id, dispatch_id, agent_type, env_tier, lane_id, working_dir, session_tmp,
+		max_mem_mb, max_cpu_pct, max_disk_mb, max_runtime_s,
+		prompt_ref, prompt, model,
 		priority, est_mb, requested_backend, state, enqueued_at_ms, deadline_ms, updated_at_ms
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		ticketID, req.DispatchID, req.AgentType, req.WorkingDir, req.PromptRef, req.Prompt,
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		ticketID, req.DispatchID, req.AgentType, req.EnvTier, req.LaneID, req.WorkingDir, sessionTmp,
+		limits.MaxMemMB, limits.MaxCPUPct, limits.MaxDiskMB, limits.MaxRuntimeS,
+		req.PromptRef, req.Prompt,
 		req.Model, req.Priority, req.EstMB, req.RequestedBackend, StateQueued,
 		nowMS, deadline, nowMS)
 	if err != nil {
@@ -540,7 +656,9 @@ func (s *Store) CheckLedgerConflict(dispatchID string) error {
 	return nil
 }
 
-const ticketCols = `ticket_id, dispatch_id, agent_type, working_dir, prompt_ref, prompt, model,
+const ticketCols = `ticket_id, dispatch_id, agent_type, env_tier, lane_id, working_dir,
+	session_tmp, max_mem_mb, max_cpu_pct, max_disk_mb, max_runtime_s,
+	prompt_ref, prompt, model,
 	priority, est_mb, requested_backend, state, backend, external_id, attempts,
 	enqueued_at_ms, deadline_ms, granted_at_ms, dispatched_at_ms, finished_at_ms,
 	next_attempt_at_ms, last_error, updated_at_ms`
@@ -552,10 +670,12 @@ type rowScanner interface {
 func scanTicket(sc rowScanner) (Ticket, error) {
 	var t Ticket
 	err := sc.Scan(
-		&t.TicketID, &t.DispatchID, &t.AgentType, &t.WorkingDir, &t.PromptRef, &t.Prompt,
-		&t.Model, &t.Priority, &t.EstMB, &t.RequestedBackend, &t.State, &t.Backend,
-		&t.ExternalID, &t.Attempts, &t.EnqueuedAtMS, &t.DeadlineMS, &t.GrantedAtMS,
-		&t.DispatchedAtMS, &t.FinishedAtMS, &t.NextAttemptAtMS, &t.LastError, &t.UpdatedAtMS,
+		&t.TicketID, &t.DispatchID, &t.AgentType, &t.EnvTier, &t.LaneID, &t.WorkingDir,
+		&t.SessionTmp, &t.MaxMemMB, &t.MaxCPUPct, &t.MaxDiskMB, &t.MaxRuntimeS,
+		&t.PromptRef, &t.Prompt, &t.Model, &t.Priority, &t.EstMB, &t.RequestedBackend,
+		&t.State, &t.Backend, &t.ExternalID, &t.Attempts, &t.EnqueuedAtMS, &t.DeadlineMS,
+		&t.GrantedAtMS, &t.DispatchedAtMS, &t.FinishedAtMS, &t.NextAttemptAtMS,
+		&t.LastError, &t.UpdatedAtMS,
 	)
 	return t, err
 }
@@ -571,22 +691,42 @@ func getTicketTx(ctx context.Context, tx *sql.Tx, ticketID string) (Ticket, erro
 	return t, nil
 }
 
+func queuedDepthTx(ctx context.Context, tx *sql.Tx, tier string) (int, error) {
+	var depth int
+	var err error
+	if tier == string(envsep.TierBacktest) {
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state=? AND env_tier=?`,
+			StateQueued, string(envsep.TierBacktest)).Scan(&depth)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state=? AND env_tier<>?`,
+			StateQueued, string(envsep.TierBacktest)).Scan(&depth)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("lanequeue: count depth: %w", err)
+	}
+	return depth, nil
+}
+
 func positionTx(ctx context.Context, tx *sql.Tx, t Ticket) (int, int, error) {
+	depth, err := queuedDepthTx(ctx, tx, t.EnvTier)
+	if err != nil {
+		return 0, 0, err
+	}
 	if t.State != StateQueued {
-		var depth int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state=?`, StateQueued).Scan(&depth); err != nil {
-			return 0, 0, fmt.Errorf("lanequeue: count depth: %w", err)
-		}
 		return 0, depth, nil
 	}
-	var ahead, depth int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state=? AND (
-		priority > ? OR (priority = ? AND (enqueued_at_ms < ? OR (enqueued_at_ms = ? AND ticket_id < ?))))`,
-		StateQueued, t.Priority, t.Priority, t.EnqueuedAtMS, t.EnqueuedAtMS, t.TicketID).Scan(&ahead); err != nil {
-		return 0, 0, fmt.Errorf("lanequeue: compute position: %w", err)
+	var ahead int
+	if t.EnvTier == string(envsep.TierBacktest) {
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state=? AND env_tier=? AND (
+			priority > ? OR (priority = ? AND (enqueued_at_ms < ? OR (enqueued_at_ms = ? AND ticket_id < ?))))`,
+			StateQueued, t.EnvTier, t.Priority, t.Priority, t.EnqueuedAtMS, t.EnqueuedAtMS, t.TicketID).Scan(&ahead)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state=? AND env_tier<>? AND (
+			priority > ? OR (priority = ? AND (enqueued_at_ms < ? OR (enqueued_at_ms = ? AND ticket_id < ?))))`,
+			StateQueued, string(envsep.TierBacktest), t.Priority, t.Priority, t.EnqueuedAtMS, t.EnqueuedAtMS, t.TicketID).Scan(&ahead)
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state=?`, StateQueued).Scan(&depth); err != nil {
-		return 0, 0, fmt.Errorf("lanequeue: count depth: %w", err)
+	if err != nil {
+		return 0, 0, fmt.Errorf("lanequeue: compute position: %w", err)
 	}
 	return ahead + 1, depth, nil
 }
@@ -655,22 +795,25 @@ func (s *Store) List(ctx context.Context, state string, limit int) ([]Ticket, er
 
 // Stats returns per-state counts and configured max depth.
 func (s *Store) Stats(ctx context.Context) (Stats, error) {
-	st := Stats{MaxDepth: s.opts.MaxDepth}
-	rows, err := s.db.QueryContext(ctx, `SELECT state, COUNT(*) FROM tickets GROUP BY state`)
+	st := Stats{MaxDepth: s.opts.MaxDepth, MaxBacktestDepth: s.opts.MaxBacktestDepth}
+	rows, err := s.db.QueryContext(ctx, `SELECT state, COUNT(*),
+		COALESCE(SUM(CASE WHEN env_tier=? THEN 1 ELSE 0 END),0)
+		FROM tickets GROUP BY state`, string(envsep.TierBacktest))
 	if err != nil {
 		return st, fmt.Errorf("lanequeue: stats: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var state string
-		var n int
-		if err := rows.Scan(&state, &n); err != nil {
+		var n, bt int
+		if err := rows.Scan(&state, &n, &bt); err != nil {
 			return st, fmt.Errorf("lanequeue: scan stats: %w", err)
 		}
 		st.Total += n
 		switch state {
 		case StateQueued:
 			st.Queued = n
+			st.BacktestQueued = bt
 		case StateGranted:
 			st.Granted = n
 		case StateDispatched:
@@ -690,7 +833,8 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	if err := rows.Err(); err != nil {
 		return st, fmt.Errorf("lanequeue: stats rows: %w", err)
 	}
-	st.Depth = st.Queued
+	st.BacktestDepth = st.BacktestQueued
+	st.Depth = st.Queued - st.BacktestQueued
 	var oldest sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, `SELECT MIN(enqueued_at_ms) FROM tickets WHERE state=?`, StateQueued).Scan(&oldest); err != nil && err != sql.ErrNoRows {
 		return st, fmt.Errorf("lanequeue: stats oldest: %w", err)
@@ -730,6 +874,38 @@ func (s *Store) PeekNext(ctx context.Context) (*Ticket, error) {
 		WHERE state=? AND deadline_ms > ? AND (next_attempt_at_ms = 0 OR next_attempt_at_ms <= ?)
 		ORDER BY priority DESC, enqueued_at_ms ASC, ticket_id ASC LIMIT 1`,
 		StateQueued, now, now).Scan(&id)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lanequeue: peek next: %w", err)
+	}
+	t, err := scanTicket(s.db.QueryRowContext(ctx, `SELECT `+ticketCols+` FROM tickets WHERE ticket_id=?`, id))
+	if err != nil {
+		return nil, fmt.Errorf("lanequeue: peek ticket: %w", err)
+	}
+	return &t, nil
+}
+
+// PeekNextExcluding returns the next eligible queued ticket whose env_tier is
+// not in excluded. The engine uses it to skip a tier with no capacity without
+// blocking tickets from other tiers behind it.
+func (s *Store) PeekNextExcluding(ctx context.Context, excluded map[string]bool) (*Ticket, error) {
+	now := s.nowMS()
+	q := `SELECT ticket_id FROM tickets
+		WHERE state=? AND deadline_ms > ? AND (next_attempt_at_ms = 0 OR next_attempt_at_ms <= ?)`
+	args := []any{StateQueued, now, now}
+	if len(excluded) > 0 {
+		placeholders := make([]string, 0, len(excluded))
+		for tier := range excluded {
+			placeholders = append(placeholders, "?")
+			args = append(args, tier)
+		}
+		q += ` AND env_tier NOT IN (` + strings.Join(placeholders, ",") + `)`
+	}
+	q += ` ORDER BY priority DESC, enqueued_at_ms ASC, ticket_id ASC LIMIT 1`
+	var id string
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&id)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
