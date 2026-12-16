@@ -549,6 +549,30 @@ func (r *acpRunner) mcpTakeoverGate(raw []byte) error {
 	return r.mcpReadyGate(raw)
 }
 
+// laneNotifyProviderProblem 检查「已装好 MCP 隧道 wrapper 的 Pi 会话」
+// 是否还带着 codeg-mcp（lane_notify 的唯一提供方）。
+//
+// 迁移路径已有 mcpTakeoverGate；这里补的是新租约 bootstrap：wrapper 已生效
+// 但 session/new 的 mcpServers 为空/只有原生 server 时，之前会静默放行成
+// 一个没有 lane_notify 的会话（5591/5592 的工具集只剩 file/bash/edit/write）。
+// 只有 eff != "" 时才判失败：wrapper 没装时既有 MCP-WRAPPER 分支会按需
+// fail-closed，且不把「本来就没配 MCP」的 Pi 会话一刀切拒绝。
+func (r *acpRunner) laneNotifyProviderProblem(servers []mcpServerConfig) error {
+	if r == nil || r.f == nil || !r.f.mcpTunnel || r.cfg == nil ||
+		sched.Class(r.cfg.agent) != "pi" {
+		return nil
+	}
+	eff, _ := r.mcpWrapperEffective.Load().(string)
+	if eff == "" {
+		return nil
+	}
+	_, skipped := probeableMCPServers(servers, r.mcpCanonical, eff)
+	if len(skipped) > 0 {
+		return nil
+	}
+	return fmt.Errorf("MCP tunnel wrapper (codeg-mcp) missing from session mcpServers (%d servers); refusing to start without the lane_notify provider", len(servers))
+}
+
 // mcpReadyGate 在放行一行 session/new（新建）或 session/load（恢复）之前做就绪探活；无 MCP server、
 // 已关闭门、或无活动执行端时放行（本地回退没有远端可探）。
 //
@@ -566,6 +590,17 @@ func (r *acpRunner) mcpReadyGate(raw []byte) error {
 		return nil
 	}
 	servers := parseMCPServers(raw)
+	if err := r.laneNotifyProviderProblem(servers); err != nil {
+		trace := ""
+		if r.cfg != nil {
+			trace = r.cfg.trace
+		}
+		if r.logf != nil {
+			r.logf("MCP-LANE-PROVIDER-FAIL trace=%s %v", trace, err)
+		}
+		fmt.Fprintf(os.Stderr, "[acp-remote] MCP-LANE-PROVIDER-FAIL trace=%s %v\n", trace, err)
+		return err
+	}
 	if len(servers) == 0 {
 		return nil
 	}

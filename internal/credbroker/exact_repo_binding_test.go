@@ -146,8 +146,11 @@ func TestLeaseDeclarationRefAllowSubsetValidation(t *testing.T) {
 }
 
 // TestLeaseProductionBridgeRefAllowBootstrapsAndRenews pins the production
-// bridge lease shape: one exact repo, the fix/feat/beta/crawl ref_allow subset
-// with allow_integration, a successful bootstrap and a successful renewal.
+// bridge lease shape: one exact repo, the single-source BridgeLeaseRefAllow
+// subset (fix/feat/investigate + beta + crawl/*) with allow_integration, a
+// successful bootstrap and a successful renewal. The declaration below also
+// names investigate/* so declaration-subset validation covers the lane
+// prefix that used to drift out of sync between code, ceiling and lease.
 func TestLeaseProductionBridgeRefAllowBootstrapsAndRenews(t *testing.T) {
 	f := newLeaseFixture(t, true)
 	now := time.Date(2026, 12, 16, 3, 0, 0, 0, time.UTC)
@@ -164,7 +167,7 @@ func TestLeaseProductionBridgeRefAllowBootstrapsAndRenews(t *testing.T) {
 	spec.Grants = []Grant{{
 		Entry:            "git/test",
 		Ops:              []string{OpFetch, OpPush},
-		RefAllow:         []string{"refs/heads/fix/*", "refs/heads/feat/*", "refs/heads/beta", "refs/heads/crawl/*"},
+		RefAllow:         BridgeLeaseRefAllow(),
 		AllowIntegration: true,
 	}}
 	if err := spec.Validate(nil); err != nil {
@@ -182,7 +185,7 @@ func TestLeaseProductionBridgeRefAllowBootstrapsAndRenews(t *testing.T) {
 		Grants: []Grant{{
 			Entry:            "git/test",
 			Ops:              []string{OpFetch, OpPush},
-			RefAllow:         []string{"refs/heads/fix/*", "refs/heads/beta"},
+			RefAllow:         []string{"refs/heads/fix/*", "refs/heads/investigate/*", "refs/heads/beta"},
 			AllowIntegration: true,
 		}},
 	}

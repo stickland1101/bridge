@@ -272,3 +272,115 @@ func TestKeepAliveDuplicateWatcherRefusedWithoutRenewingOrRevoking(t *testing.T)
 		t.Fatalf("owner end calls = %d, want exactly 1 (lease-end by owner)", got)
 	}
 }
+
+// TestLeaseWatcherKeyIsPerLeaseLane pins the single-flight granularity: the
+// renewal budget belongs to the lease/lane resource, so rival handles for the
+// same lease/lane share a key even with different tokens/ids, while another
+// lane (its own capability and budget) stays independent. An unknown lease
+// falls back to the handle identity.
+func TestLeaseWatcherKeyIsPerLeaseLane(t *testing.T) {
+	sess := func(token, id, lease, lane string) *LeaseSession {
+		return &LeaseSession{Token: token, Cap: &Capability{ID: id, Lease: lease, Lane: lane}}
+	}
+	a := sess("cbt_a", "cap-a", "lease-1", "lane-1")
+	b := sess("cbt_b", "cap-b", "lease-1", "lane-1")
+	if leaseWatcherKey(a) != leaseWatcherKey(b) {
+		t.Fatalf("rival handles on one lease/lane must share a watcher key: %q vs %q",
+			leaseWatcherKey(a), leaseWatcherKey(b))
+	}
+	c := sess("cbt_c", "cap-c", "lease-1", "lane-2")
+	if leaseWatcherKey(a) == leaseWatcherKey(c) {
+		t.Fatalf("different lanes must not share a watcher key: %q", leaseWatcherKey(a))
+	}
+	d := sess("cbt_d", "cap-d", "", "")
+	e := sess("cbt_e", "cap-e", "", "")
+	if leaseWatcherKey(d) == leaseWatcherKey(e) {
+		t.Fatalf("unknown lease must fall back to handle identity: %q", leaseWatcherKey(d))
+	}
+}
+
+// TestKeepAliveRivalWatcherOnSameLeaseRefused covers the case the handle-level
+// key missed: two watchers independently bootstrapped for the same lease/lane
+// carry different tokens and ids, but they renew the same lease record and
+// spend the same MaxRenews budget. The second must be refused with
+// ErrDuplicateLeaseWatcher, must never reach the broker, and must not end the
+// lease the first watcher owns.
+func TestKeepAliveRivalWatcherOnSameLeaseRefused(t *testing.T) {
+	var mu sync.Mutex
+	renews := map[string]int{}
+	var ends atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/lease/renew", func(w http.ResponseWriter, r *http.Request) {
+		var req leaseRenewRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		renews[req.Token]++
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "cap-owner", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"max_expires_at": time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339),
+			"renew_count":    1, "max_renews": 4,
+		})
+	})
+	mux.HandleFunc("/v1/lease/end", func(w http.ResponseWriter, r *http.Request) {
+		ends.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]int{"revoked": 1})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	newSess := func(token, id string) *LeaseSession {
+		return &LeaseSession{
+			Client: newLeaseClientForURL(srv.URL, nil),
+			Token:  token, TTL: time.Minute,
+			Cap: &Capability{ID: id, Lease: "lease-1", Lane: "lane-1",
+				ExpiresAt: time.Now().Add(time.Minute)},
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- newSess("cbt_owner", "cap-owner").KeepAlive(ctx, 10*time.Millisecond, nil) }()
+
+	// Wait until the owner proved it is the renewing watcher.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := renews["cbt_owner"]
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("owner watcher never renewed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Bounded context so a missing guard fails the test instead of hanging.
+	rivalCtx, rivalCancel := context.WithTimeout(context.Background(), time.Second)
+	defer rivalCancel()
+	err := newSess("cbt_rival", "cap-rival").KeepAlive(rivalCtx, time.Hour, nil)
+	if !errors.Is(err, ErrDuplicateLeaseWatcher) {
+		t.Fatalf("rival watcher err = %v, want ErrDuplicateLeaseWatcher", err)
+	}
+	mu.Lock()
+	rivalRenews := renews["cbt_rival"]
+	mu.Unlock()
+	if rivalRenews != 0 {
+		t.Fatalf("rival watcher renewed %d times, want 0 (MaxRenews protected)", rivalRenews)
+	}
+	if got := ends.Load(); got != 0 {
+		t.Fatalf("rival watcher ended the lease %d times, want 0", got)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("owner clean end: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("owner KeepAlive did not stop after cancel")
+	}
+}

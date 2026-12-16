@@ -20,6 +20,9 @@ package sched
 //  3. 一个槽位释放后立即进入 resetting，只有 CompleteReset 才能回到 ready；
 //     reset 未完成时 Acquire 返回 ErrWarmResetIncomplete，绝不派发到旧状态。
 //  4. 任何异常都可以 Invalidate 置为 invalid；EvictInvalid 负责从池中驱除。
+//  5. 暖池租约必须携带 /work checkout：checkout 路径必须在 /work 下，且只有
+//     真实的 git checkout（HEAD 可解析）才能让槽位进入 ready；派发前会再次
+//     探测，checkout 丢失/漂移时绝不派发旧状态。
 //
 // 本文件不改现有 colab lease 的默认回收/轮转策略：Manager.WarmPool 是可选
 // 组件，nil 时所有既有路径行为逐字不变。
@@ -28,7 +31,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -77,6 +82,8 @@ var (
 	ErrWarmHermeticInputsMissing   = errors.New("warmpool: hermetic task must declare inputs")
 	ErrWarmHermeticInputInvalid    = errors.New("warmpool: invalid input declaration")
 	ErrWarmHermeticInputUndeclared = errors.New("warmpool: undeclared hermetic input")
+	ErrWarmCheckoutRequired        = errors.New("warmpool: warm lease must carry a /work checkout")
+	ErrWarmCheckoutNotReady        = errors.New("warmpool: /work checkout not ready")
 )
 
 // WarmInput 是任务级 hermetic 输入声明的一项。Hermetic=true 的任务里，
@@ -207,24 +214,57 @@ func validWarmSHA256(raw string) bool {
 	return err == nil
 }
 
+// DefaultWarmWorkRoot 是暖池 checkout 必须落在其下的工作区根。
+const DefaultWarmWorkRoot = "/work"
+
+// WarmCheckout 是暖池租约携带的 /work checkout 声明。
+//
+// Path 必须是 /work 下的绝对路径；Branch/Head 可选，给出时作为就绪断言
+// （Head 允许 >=4 位十六进制的缩写，大小写不敏感）。
+type WarmCheckout struct {
+	Path   string `json:"path"`
+	Branch string `json:"branch,omitempty"`
+	Head   string `json:"head,omitempty"`
+}
+
+// Empty 报告是否没有携带 checkout 路径。
+func (c WarmCheckout) Empty() bool { return strings.TrimSpace(c.Path) == "" }
+
+// WarmCheckoutState 是一次 checkout 探测得到的实际状态。
+type WarmCheckoutState struct {
+	Path   string `json:"path"`
+	Branch string `json:"branch,omitempty"`
+	Head   string `json:"head"`
+}
+
+// WarmCheckoutProbe 可注入 checkout 探测（测试/执行端）；nil 时使用
+// ProbeWarmCheckout(WorkRoot, checkout)。
+type WarmCheckoutProbe func(WarmCheckout) (WarmCheckoutState, error)
+
 // WarmPoolSlot 是 warm pool 中的一个可用空壳槽位。
 type WarmPoolSlot struct {
-	ID             string        `json:"id"`
-	Backend        string        `json:"backend,omitempty"`
-	LeaseID        string        `json:"lease_id,omitempty"`
-	State          WarmPoolState `json:"state"`
-	Generation     int64         `json:"generation"`
-	AcquireCount   int64         `json:"acquire_count"`
-	ResetCount     int64         `json:"reset_count"`
-	CurrentTask    string        `json:"current_task,omitempty"`
-	LastTask       string        `json:"last_task,omitempty"`
-	PreheatedAt    int64         `json:"preheated_at,omitempty"`
-	ReadyAt        int64         `json:"ready_at,omitempty"`
-	ResettingSince int64         `json:"resetting_since,omitempty"`
-	LastResetAt    int64         `json:"last_reset_at,omitempty"`
-	UpdatedAt      int64         `json:"updated_at,omitempty"`
-	InvalidReason  string        `json:"invalid_reason,omitempty"`
-	InvalidatedAt  int64         `json:"invalidated_at,omitempty"`
+	ID             string       `json:"id"`
+	Backend        string       `json:"backend,omitempty"`
+	LeaseID        string       `json:"lease_id,omitempty"`
+	Checkout       WarmCheckout `json:"checkout"`
+	CheckoutHead   string       `json:"checkout_head,omitempty"`
+	CheckoutBranch string       `json:"checkout_branch,omitempty"`
+	// CheckoutReadyAt/CheckedAt 记录 checkout 通过就绪门和最近一次探测的时间。
+	CheckoutReadyAt   int64         `json:"checkout_ready_at,omitempty"`
+	CheckoutCheckedAt int64         `json:"checkout_checked_at,omitempty"`
+	State             WarmPoolState `json:"state"`
+	Generation        int64         `json:"generation"`
+	AcquireCount      int64         `json:"acquire_count"`
+	ResetCount        int64         `json:"reset_count"`
+	CurrentTask       string        `json:"current_task,omitempty"`
+	LastTask          string        `json:"last_task,omitempty"`
+	PreheatedAt       int64         `json:"preheated_at,omitempty"`
+	ReadyAt           int64         `json:"ready_at,omitempty"`
+	ResettingSince    int64         `json:"resetting_since,omitempty"`
+	LastResetAt       int64         `json:"last_reset_at,omitempty"`
+	UpdatedAt         int64         `json:"updated_at,omitempty"`
+	InvalidReason     string        `json:"invalid_reason,omitempty"`
+	InvalidatedAt     int64         `json:"invalidated_at,omitempty"`
 }
 
 // WarmPool 是并发安全的内存状态机。所有写法都以“当前时间 now”注入，
@@ -232,11 +272,32 @@ type WarmPoolSlot struct {
 type WarmPool struct {
 	mu    sync.Mutex
 	slots map[string]*WarmPoolSlot
+	// WorkRoot 是允许的 checkout 根；空值等价 DefaultWarmWorkRoot。
+	WorkRoot string
+	// CheckoutProbe 可注入探测；nil 时使用 ProbeWarmCheckout(WorkRoot, ...)。
+	CheckoutProbe WarmCheckoutProbe
 }
 
 // NewWarmPool 创建空池。
 func NewWarmPool() *WarmPool {
 	return &WarmPool{slots: map[string]*WarmPoolSlot{}}
+}
+
+func (p *WarmPool) workRoot() string {
+	if p == nil || strings.TrimSpace(p.WorkRoot) == "" {
+		return DefaultWarmWorkRoot
+	}
+	return filepath.Clean(p.WorkRoot)
+}
+
+func (p *WarmPool) probeCheckout(c WarmCheckout) (WarmCheckoutState, error) {
+	if c.Empty() {
+		return WarmCheckoutState{}, ErrWarmCheckoutRequired
+	}
+	if p != nil && p.CheckoutProbe != nil {
+		return p.CheckoutProbe(c)
+	}
+	return ProbeWarmCheckout(p.workRoot(), c)
 }
 
 func warmNow(now time.Time) time.Time {
@@ -254,13 +315,24 @@ func unixOrZero(t time.Time) int64 {
 }
 
 // AddPreheat 注册一个新的预热中（preheat）空壳槽位。
-func (p *WarmPool) AddPreheat(id, backend, leaseID string, now time.Time) (WarmPoolSlot, error) {
+func (p *WarmPool) AddPreheat(id, backend, leaseID string, checkout WarmCheckout, now time.Time) (WarmPoolSlot, error) {
 	if p == nil {
 		return WarmPoolSlot{}, ErrWarmPoolUnavailable
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return WarmPoolSlot{}, fmt.Errorf("%w: slot id 不能为空", ErrWarmInvalidTransition)
+	}
+	checkout.Path = strings.TrimSpace(checkout.Path)
+	checkout.Branch = strings.TrimSpace(checkout.Branch)
+	checkout.Head = strings.TrimSpace(checkout.Head)
+	if checkout.Empty() {
+		return WarmPoolSlot{}, fmt.Errorf("%w: slot %q", ErrWarmCheckoutRequired, id)
+	}
+	// 结构性校验（绝对路径、位于 /work 下、Head 形态）在入池时就做；
+	// checkout 是否真的就绪留到 CompletePreheat/派发时探测。
+	if err := validateWarmCheckoutShape(p.workRoot(), checkout); err != nil {
+		return WarmPoolSlot{}, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -275,6 +347,7 @@ func (p *WarmPool) AddPreheat(id, backend, leaseID string, now time.Time) (WarmP
 		ID:          id,
 		Backend:     strings.TrimSpace(backend),
 		LeaseID:     strings.TrimSpace(leaseID),
+		Checkout:    checkout,
 		State:       WarmPoolPreheat,
 		PreheatedAt: ts.Unix(),
 		UpdatedAt:   ts.Unix(),
@@ -298,9 +371,17 @@ func (p *WarmPool) CompletePreheat(id string, now time.Time) (WarmPoolSlot, erro
 		return WarmPoolSlot{}, fmt.Errorf("%w: %q %s -> ready 不允许（仅 preheat 可完成预热）",
 			ErrWarmInvalidTransition, id, s.State)
 	}
+	st, err := p.probeCheckout(s.Checkout)
+	if err != nil {
+		return WarmPoolSlot{}, fmt.Errorf("%w: slot %q: %v", ErrWarmCheckoutNotReady, id, err)
+	}
 	ts := warmNow(now).Unix()
 	s.State = WarmPoolReady
 	s.ReadyAt = ts
+	s.CheckoutHead = st.Head
+	s.CheckoutBranch = st.Branch
+	s.CheckoutReadyAt = ts
+	s.CheckoutCheckedAt = ts
 	s.UpdatedAt = ts
 	return *s, nil
 }
@@ -359,13 +440,24 @@ func (p *WarmPool) pickReadyLocked() (*WarmPoolSlot, error) {
 			preheating = append(preheating, s.ID)
 		}
 	}
+	var checkoutErrs []string
 	if len(ready) > 0 {
 		sort.Slice(ready, func(i, j int) bool { return ready[i].ID < ready[j].ID })
-		return ready[0], nil
+		for _, s := range ready {
+			if _, err := p.probeCheckout(s.Checkout); err != nil {
+				checkoutErrs = append(checkoutErrs, fmt.Sprintf("%s(%v)", s.ID, err))
+				continue
+			}
+			return s, nil
+		}
 	}
+	// reset 未完成优先级最高：即使 checkout 也坏了，也要先说明 reset 门禁。
 	if len(resetting) > 0 {
 		sort.Strings(resetting)
 		return nil, fmt.Errorf("%w: resetting slots=%s", ErrWarmResetIncomplete, strings.Join(resetting, ","))
+	}
+	if len(checkoutErrs) > 0 {
+		return nil, fmt.Errorf("%w: ready slots=%s", ErrWarmCheckoutNotReady, strings.Join(checkoutErrs, "; "))
 	}
 	if len(preheating) > 0 {
 		sort.Strings(preheating)
@@ -419,6 +511,12 @@ func (p *WarmPool) CompleteReset(id string, now time.Time) (WarmPoolSlot, error)
 		return WarmPoolSlot{}, fmt.Errorf("%w: %q %s -> ready 不允许（仅 resetting 可完成 reset）",
 			ErrWarmInvalidTransition, id, s.State)
 	}
+	// reset 之后同样必须重新确认 checkout 就绪；失败时保持 resetting，
+	// 由调用方 Invalidate/EvictInvalid，绝不能带着旧 checkout 回 ready。
+	st, err := p.probeCheckout(s.Checkout)
+	if err != nil {
+		return WarmPoolSlot{}, fmt.Errorf("%w: slot %q reset 完成但 checkout 未就绪: %v", ErrWarmCheckoutNotReady, id, err)
+	}
 	ts := warmNow(now).Unix()
 	s.State = WarmPoolReady
 	s.Generation++
@@ -426,6 +524,10 @@ func (p *WarmPool) CompleteReset(id string, now time.Time) (WarmPoolSlot, error)
 	s.ResettingSince = 0
 	s.ReadyAt = ts
 	s.LastResetAt = ts
+	s.CheckoutHead = st.Head
+	s.CheckoutBranch = st.Branch
+	s.CheckoutReadyAt = ts
+	s.CheckoutCheckedAt = ts
 	s.UpdatedAt = ts
 	return *s, nil
 }
@@ -521,4 +623,198 @@ func (m *Manager) DispatchWarmTask(task WarmTask, observedInputs []string, now t
 		return WarmPoolSlot{}, err
 	}
 	return m.WarmPool.Acquire(task, now)
+}
+
+// validateWarmCheckoutShape 做不落盘的 checkout 声明校验：路径必须绝对且在
+// workRoot 下（词法层面，拒绝 .. 逃逸），可选的 Head 必须是合法十六进制。
+func validateWarmCheckoutShape(workRoot string, c WarmCheckout) error {
+	root := filepath.Clean(workRoot)
+	if !filepath.IsAbs(root) {
+		return fmt.Errorf("%w: work root %q 不是绝对路径", ErrWarmCheckoutNotReady, workRoot)
+	}
+	p := strings.TrimSpace(c.Path)
+	if p == "" {
+		return ErrWarmCheckoutRequired
+	}
+	if !filepath.IsAbs(p) {
+		return fmt.Errorf("%w: checkout path %q 不是绝对路径", ErrWarmCheckoutNotReady, c.Path)
+	}
+	clean := filepath.Clean(p)
+	rel, err := filepath.Rel(root, clean)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%w: checkout path %q 不在 %s 下", ErrWarmCheckoutNotReady, c.Path, root)
+	}
+	if h := strings.TrimSpace(c.Head); h != "" && !validWarmHeadHex(h) {
+		return fmt.Errorf("%w: checkout head %q 不是十六进制 commit", ErrWarmCheckoutNotReady, c.Head)
+	}
+	return nil
+}
+
+// ProbeWarmCheckout 验证 checkout 确实位于 workRoot 下（含符号链接解析后）、
+// 是目录、是 git checkout 且 HEAD 可解析；可选的 Branch/Head 声明必须与实际
+// 一致。失败统一包装 ErrWarmCheckoutNotReady，调用方用 errors.Is 判定。
+func ProbeWarmCheckout(workRoot string, c WarmCheckout) (WarmCheckoutState, error) {
+	if err := validateWarmCheckoutShape(workRoot, c); err != nil {
+		return WarmCheckoutState{}, err
+	}
+	rootReal, err := filepath.EvalSymlinks(filepath.Clean(workRoot))
+	if err != nil {
+		return WarmCheckoutState{}, fmt.Errorf("%w: work root %q: %v", ErrWarmCheckoutNotReady, workRoot, err)
+	}
+	pathReal, err := filepath.EvalSymlinks(filepath.Clean(c.Path))
+	if err != nil {
+		return WarmCheckoutState{}, fmt.Errorf("%w: checkout %q: %v", ErrWarmCheckoutNotReady, c.Path, err)
+	}
+	rel, err := filepath.Rel(rootReal, pathReal)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return WarmCheckoutState{}, fmt.Errorf("%w: checkout 实际路径 %q 逃出 %s", ErrWarmCheckoutNotReady, pathReal, rootReal)
+	}
+	fi, err := os.Stat(pathReal)
+	if err != nil {
+		return WarmCheckoutState{}, fmt.Errorf("%w: checkout %q: %v", ErrWarmCheckoutNotReady, c.Path, err)
+	}
+	if !fi.IsDir() {
+		return WarmCheckoutState{}, fmt.Errorf("%w: checkout %q 不是目录", ErrWarmCheckoutNotReady, c.Path)
+	}
+	gitDir, err := warmGitDir(pathReal)
+	if err != nil {
+		return WarmCheckoutState{}, fmt.Errorf("%w: %v", ErrWarmCheckoutNotReady, err)
+	}
+	branch, head, err := warmCheckoutHead(gitDir)
+	if err != nil {
+		return WarmCheckoutState{}, fmt.Errorf("%w: %v", ErrWarmCheckoutNotReady, err)
+	}
+	if want := strings.TrimSpace(c.Branch); want != "" && !warmBranchMatches(want, branch) {
+		return WarmCheckoutState{}, fmt.Errorf("%w: checkout branch=%q，声明=%q", ErrWarmCheckoutNotReady, branch, c.Branch)
+	}
+	if want := strings.TrimSpace(c.Head); want != "" && !warmHeadMatches(want, head) {
+		return WarmCheckoutState{}, fmt.Errorf("%w: checkout head=%q，声明=%q", ErrWarmCheckoutNotReady, head, c.Head)
+	}
+	return WarmCheckoutState{Path: pathReal, Branch: branch, Head: head}, nil
+}
+
+// warmGitDir 返回 checkout 的 git dir；.git 既可以是目录，也可以是 linked
+// worktree 的 "gitdir: ..." 文件。
+func warmGitDir(checkout string) (string, error) {
+	dotGit := filepath.Join(checkout, ".git")
+	fi, err := os.Stat(dotGit)
+	if err != nil {
+		return "", fmt.Errorf("%q 不是 git checkout（缺 .git）: %v", checkout, err)
+	}
+	if fi.IsDir() {
+		return dotGit, nil
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%q 的 .git 既不是目录也不是文件", checkout)
+	}
+	raw, err := os.ReadFile(dotGit)
+	if err != nil {
+		return "", fmt.Errorf("读 %q 失败: %v", dotGit, err)
+	}
+	line := strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	const prefix = "gitdir:"
+	if len(line) < len(prefix) || !strings.EqualFold(line[:len(prefix)], prefix) {
+		return "", fmt.Errorf("%q 不是合法的 gitdir 指针", dotGit)
+	}
+	gd := strings.TrimSpace(line[len(prefix):])
+	if gd == "" {
+		return "", fmt.Errorf("%q 的 gitdir 为空", dotGit)
+	}
+	if !filepath.IsAbs(gd) {
+		gd = filepath.Join(checkout, gd)
+	}
+	gd = filepath.Clean(gd)
+	fi, err = os.Stat(gd)
+	if err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("gitdir %q 不可用: %v", gd, err)
+	}
+	return gd, nil
+}
+
+// warmCheckoutHead 解析 HEAD：分支引用返回 branch+commit，detached HEAD 只
+// 返回 commit。引用可以来自 loose ref、packed-refs 或 worktree 的 commondir。
+func warmCheckoutHead(gitDir string) (branch, head string, err error) {
+	raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return "", "", fmt.Errorf("读 %q 失败: %v", filepath.Join(gitDir, "HEAD"), err)
+	}
+	line := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(line, "ref:") {
+		ref := strings.TrimSpace(strings.TrimPrefix(line, "ref:"))
+		if ref == "" {
+			return "", "", fmt.Errorf("%q 的 HEAD 引用为空", gitDir)
+		}
+		branch = strings.TrimPrefix(ref, "refs/heads/")
+		head, err = warmResolveRef(gitDir, ref)
+		if err != nil {
+			return branch, "", err
+		}
+		return branch, head, nil
+	}
+	if !validWarmCommit(line) {
+		return "", "", fmt.Errorf("%q 的 HEAD 不是合法 commit: %q", gitDir, line)
+	}
+	return "", strings.ToLower(line), nil
+}
+
+// warmResolveRef 在 gitDir（必要时经 commondir 到公共对象目录）解析 ref。
+func warmResolveRef(gitDir, ref string) (string, error) {
+	common := gitDir
+	if raw, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		if d := strings.TrimSpace(string(raw)); d != "" {
+			if !filepath.IsAbs(d) {
+				d = filepath.Join(gitDir, d)
+			}
+			common = filepath.Clean(d)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(common, filepath.FromSlash(ref))); err == nil {
+		if v := strings.TrimSpace(string(raw)); validWarmCommit(v) {
+			return strings.ToLower(v), nil
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(common, "packed-refs")); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "^") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) == 2 && fields[1] == ref && validWarmCommit(fields[0]) {
+				return strings.ToLower(fields[0]), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("ref %q 尚未解析到 commit（checkout 未就绪）", ref)
+}
+
+func validWarmCommit(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func validWarmHeadHex(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 4 || len(s) > 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func warmHeadMatches(expected, actual string) bool {
+	e := strings.ToLower(strings.TrimSpace(expected))
+	a := strings.ToLower(strings.TrimSpace(actual))
+	return e != "" && strings.HasPrefix(a, e)
+}
+
+func warmBranchMatches(expected, actual string) bool {
+	normalize := func(b string) string {
+		return strings.TrimPrefix(strings.TrimSpace(b), "refs/heads/")
+	}
+	return normalize(expected) == normalize(actual)
 }

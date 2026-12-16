@@ -82,7 +82,7 @@ func TestSelectDispatchRepoFromFolder(t *testing.T) {
 	}
 
 	declared := "stickland1101/bridge.git"
-	repo, source, err := selectDispatchRepo(context.Background(), colab, declared, false)
+	repo, source, err := selectDispatchRepo(context.Background(), "", colab, declared, false, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestSelectDispatchRepoFromFolder(t *testing.T) {
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	repo, source, err = selectDispatchRepo(context.Background(), sub, declared, false)
+	repo, source, err = selectDispatchRepo(context.Background(), "", sub, declared, false, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestSelectDispatchRepoFromFolder(t *testing.T) {
 	}
 	// The bridge folder stays exact; a wildcard declaration never leaks into
 	// the folder binding.
-	repo, source, err = selectDispatchRepo(context.Background(), bridge, "stickland1101/*.git", false)
+	repo, source, err = selectDispatchRepo(context.Background(), "", bridge, "stickland1101/*.git", false, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestSelectDispatchRepoFromFolder(t *testing.T) {
 		t.Fatalf("folder binding was widened to a wildcard: %q", repo)
 	}
 	// A non-git folder keeps the declaration fallback (legacy behavior).
-	repo, source, err = selectDispatchRepo(context.Background(), plain, declared, false)
+	repo, source, err = selectDispatchRepo(context.Background(), "", plain, declared, false, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestSelectDispatchRepoFromFolder(t *testing.T) {
 		t.Fatalf("plain folder selected repo=%q source=%q", repo, source)
 	}
 	// An explicit operator pin wins over the folder.
-	repo, source, err = selectDispatchRepo(context.Background(), colab, declared, true)
+	repo, source, err = selectDispatchRepo(context.Background(), "", colab, declared, true, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestSelectDispatchRepoOwnerGuard(t *testing.T) {
 	root := t.TempDir()
 	fork := filepath.Join(root, "colab-lab")
 	initGitRepoWithOrigin(t, fork, "https://github.com/someone-else/colab-lab.git")
-	_, _, err := selectDispatchRepo(context.Background(), fork, "stickland1101/bridge.git", false)
+	_, _, err := selectDispatchRepo(context.Background(), "", fork, "stickland1101/bridge.git", false, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "owner") {
 		t.Fatalf("different-owner folder accepted: %v", err)
 	}
@@ -301,5 +301,256 @@ func TestIssueDispatchFolderSelectsExactRepo(t *testing.T) {
 	}
 	if h.Lease != "lease-7" || h.Lane != "lane-b" {
 		t.Fatalf("child binding wrong: %+v", h)
+	}
+}
+
+func TestSessionCwdFromSessionFrames(t *testing.T) {
+	r := &acpRunner{}
+	if got := r.currentSessionCwd(); got != "" {
+		t.Fatalf("unexpected initial session cwd %q", got)
+	}
+	newLine := []byte(`{"method":"session/new","params":{"cwd":"/home/collin/colab-lab","sessionId":"s1"}}`)
+	if cwd := sessionCwdFromLine(newLine); cwd != "/home/collin/colab-lab" {
+		t.Fatalf("session/new cwd = %q", cwd)
+	} else {
+		r.noteSessionCwd(cwd)
+	}
+	if got := r.currentSessionCwd(); got != "/home/collin/colab-lab" {
+		t.Fatalf("captured session cwd = %q", got)
+	}
+	loadLine := []byte(`{"method":"session/load","params":{"sessionId":"s1","cwd":"/home/collin/one-agent"}}`)
+	if cwd := sessionCwdFromLine(loadLine); cwd != "/home/collin/one-agent" {
+		t.Fatalf("session/load cwd = %q", cwd)
+	} else {
+		r.noteSessionCwd(cwd)
+	}
+	if got := r.currentSessionCwd(); got != "/home/collin/one-agent" {
+		t.Fatalf("session/load did not replace cwd: %q", got)
+	}
+	// A relative or unrelated line never changes the binding.
+	r.noteSessionCwd("relative/path")
+	if cwd := sessionCwdFromLine([]byte(`{"method":"session/prompt","params":{"cwd":"/x"}}`)); cwd != "" {
+		t.Fatalf("unrelated line produced cwd %q", cwd)
+	}
+	if got := r.currentSessionCwd(); got != "/home/collin/one-agent" {
+		t.Fatalf("relative cwd changed binding: %q", got)
+	}
+}
+
+// TestSelectDispatchRepoPerTaskTargets pins the per-task repo choice for the
+// production repositories: a git workspace binds through its origin, and a
+// non-git workspace (newapi on the control plane) binds through the explicit
+// folder map. The declaration is bridge in every case; only the task target
+// decides the exact repo.
+func TestSelectDispatchRepoPerTaskTargets(t *testing.T) {
+	root := t.TempDir()
+	declared := "stickland1101/bridge.git"
+	folders := map[string]string{}
+	for _, name := range []string{"bridge", "colab-lab", "one-agent", "okx"} {
+		dir := filepath.Join(root, name)
+		initGitRepoWithOrigin(t, dir, "https://github.com/stickland1101/"+name+".git")
+		folders[name] = dir
+	}
+	newapi := filepath.Join(root, "newapi")
+	if err := os.MkdirAll(newapi, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	folders["newapi"] = newapi
+	folderRepos := map[string]string{newapi: "stickland1101/newapi.git"}
+
+	for name, dir := range folders {
+		want := "stickland1101/" + name + ".git"
+		repo, source, err := selectDispatchRepo(context.Background(), dir, "/tmp", declared, false, folderRepos, true)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if repo != want {
+			t.Fatalf("%s bound to %q, want %q", name, repo, want)
+		}
+		wantSource := dispatchRepoSourceFolder
+		if name == "newapi" {
+			wantSource = dispatchRepoSourceFolderMap
+		}
+		if source != wantSource {
+			t.Fatalf("%s source = %q, want %q", name, source, wantSource)
+		}
+		if strings.Contains(repo, "*") {
+			t.Fatalf("%s produced a wildcard binding %q", name, repo)
+		}
+	}
+	// Subdirectory of a mapped non-git folder resolves by prefix.
+	sub := filepath.Join(newapi, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if repo, source, err := selectDispatchRepo(context.Background(), sub, "/tmp", declared, false, folderRepos, true); err != nil ||
+		repo != "stickland1101/newapi.git" || source != dispatchRepoSourceFolderMap {
+		t.Fatalf("newapi subdir repo=%q source=%q err=%v", repo, source, err)
+	}
+	// Session cwd beats the production /tmp placeholder.
+	repo, source, err := selectDispatchRepo(context.Background(), folders["colab-lab"], "/tmp", declared, false, nil, false)
+	if err != nil || repo != "stickland1101/colab-lab.git" || source != dispatchRepoSourceFolder {
+		t.Fatalf("session cwd lost to placeholder: repo=%q source=%q err=%v", repo, source, err)
+	}
+}
+
+func TestSelectDispatchRepoMultiRepoRefusesDeclarationFallback(t *testing.T) {
+	plain := t.TempDir()
+	declared := "stickland1101/bridge.git"
+	if _, _, err := selectDispatchRepo(context.Background(), plain, "/tmp", declared, false, nil, true); err == nil ||
+		!strings.Contains(err.Error(), plain) || !strings.Contains(err.Error(), declared) {
+		t.Fatalf("multi-repo unresolved workspace err = %v, want refusal naming folder and declaration", err)
+	}
+	repo, source, err := selectDispatchRepo(context.Background(), plain, "/tmp", declared, false, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo != declared || source != dispatchRepoSourceDeclaration {
+		t.Fatalf("legacy fallback repo=%q source=%q", repo, source)
+	}
+}
+
+func TestParseFolderRepoMap(t *testing.T) {
+	got, err := parseFolderRepoMap(`{"version":1,"folders":{"/work/colab-lab":"stickland1101/Colab-Lab"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["/work/colab-lab"] != "stickland1101/colab-lab.git" {
+		t.Fatalf("folder map not normalized: %+v", got)
+	}
+	if m, err := parseFolderRepoMap(""); err != nil || m != nil {
+		t.Fatalf("empty map = %+v, %v", m, err)
+	}
+	bad := []string{
+		`{"folders":{"/work/x":"owner/*.git"}}`,
+		`{"folders":{"relative/path":"owner/repo.git"}}`,
+		`{"folders":{"/work//x":"owner/repo.git"}}`,
+		`{"folders":{"/":"owner/repo.git"}}`,
+		`{"folders":{}}`,
+		`{"folders":{"/work/x":"owner/repo.git"},"extra":true}`,
+		`{"folders":{"/work/x":"owner/repo.git"}} {}`,
+	}
+	for _, raw := range bad {
+		if _, err := parseFolderRepoMap(raw); err == nil {
+			t.Fatalf("accepted invalid folder map: %s", raw)
+		}
+	}
+}
+
+func TestLeaseTokenFileForFolderMapSource(t *testing.T) {
+	cfg := credDispatchConfig{
+		Spec:            credbroker.DispatchSpec{Repo: "owner/bridge.git"},
+		LeaseTokenFiles: map[string]string{"owner/colab-lab.git": "/colab.token"},
+	}
+	if got, err := cfg.leaseTokenFileForRepo("owner/colab-lab.git", dispatchRepoSourceFolderMap); err != nil || got != "/colab.token" {
+		t.Fatalf("mapped folder-map token = %q, %v", got, err)
+	}
+	if _, err := cfg.leaseTokenFileForRepo("owner/one-agent.git", dispatchRepoSourceFolderMap); err == nil {
+		t.Fatal("unmapped folder-map repo silently reused another token")
+	}
+	// No folder evidence and no declared repo: the parent lease decides the
+	// repo, so the single fallback token is still valid.
+	cfg.LeaseTokenFile = "/fallback.token"
+	if got, err := cfg.leaseTokenFileForRepo("", ""); err != nil || got != "/fallback.token" {
+		t.Fatalf("inherited parent token = %q, %v", got, err)
+	}
+}
+
+// TestIssueDispatchFourReposBindTheirOwnLease is the issuance regression: four
+// exact parent leases exist, the declaration is bridge, and each task folder
+// must mint a capability bound to its own repo. bridge is the control case.
+func TestIssueDispatchFourReposBindTheirOwnLease(t *testing.T) {
+	_, sock, lc := stage7Broker(t)
+	root := t.TempDir()
+	declared := "owner/bridge.git"
+	repos := []string{"bridge", "colab-lab", "one-agent", "newapi"}
+	tokenFiles := map[string]string{}
+	folders := map[string]string{}
+	folderRepos := map[string]string{}
+	for _, name := range repos {
+		repo := "owner/" + name + ".git"
+		spec := stage7LeaseSpec()
+		spec.Trace = "tr-parent-" + name
+		spec.Session = "sess-parent-" + name
+		spec.Lane = "lane-parent-" + name
+		spec.Lease = "lease-" + name
+		spec.Repo = repo
+		parent, err := lc.Bootstrap(context.Background(), spec)
+		if err != nil {
+			t.Fatalf("%s bootstrap: %v", name, err)
+		}
+		tokenFiles[repo] = writeLeaseTokenFile(t, parent.Token)
+		dir := filepath.Join(root, name)
+		if name == "newapi" {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			folderRepos[dir] = repo
+		} else {
+			initGitRepoWithOrigin(t, dir, "https://github.com/"+repo)
+		}
+		folders[repo] = dir
+	}
+
+	cfg := credDispatchConfig{
+		AdminSocket: sock, BrokerURL: "https://cred.example/v1",
+		Spec:            credbroker.DispatchSpec{Repo: declared},
+		Mode:            credDispatchModeLease,
+		LeaseTokenFiles: tokenFiles,
+		FolderRepos:     folderRepos,
+		CapabilityOnly:  true,
+	}
+	for _, name := range repos {
+		repo := "owner/" + name + ".git"
+		r := stage7Runner(cfg, "tr-child-"+name, "lane-child-"+name)
+		r.cfg.localCwd = "/tmp"
+		r.noteSessionCwd(folders[repo])
+		_, h, err := r.issueDispatchCredentialHandle(context.Background(), stage7Target("lease-"+name), nil)
+		if err != nil {
+			t.Fatalf("%s issue: %v", name, err)
+		}
+		if h == nil || h.Repo != repo {
+			t.Fatalf("%s handle = %+v, want repo %q", name, h, repo)
+		}
+		if strings.Contains(h.Repo, "*") {
+			t.Fatalf("%s minted a wildcard: %q", name, h.Repo)
+		}
+	}
+}
+
+// TestIssueDispatchCrossRepoLeaseRejected proves the mint side still enforces
+// the exact single-repo binding: a colab task cannot spend a bridge lease even
+// if the token map is misconfigured to hand it that token.
+func TestIssueDispatchCrossRepoLeaseRejected(t *testing.T) {
+	_, sock, lc := stage7Broker(t)
+	spec := stage7LeaseSpec()
+	spec.Trace, spec.Session, spec.Lane, spec.Lease = "tr-parent-cross", "sess-parent-cross", "lane-parent-cross", "lease-bridge"
+	spec.Repo = "owner/bridge.git"
+	parent, err := lc.Bootstrap(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := writeLeaseTokenFile(t, parent.Token)
+
+	root := t.TempDir()
+	colab := filepath.Join(root, "colab-lab")
+	initGitRepoWithOrigin(t, colab, "https://github.com/owner/colab-lab.git")
+
+	cfg := credDispatchConfig{
+		AdminSocket: sock, BrokerURL: "https://cred.example/v1",
+		Spec:            credbroker.DispatchSpec{Repo: "owner/bridge.git"},
+		Mode:            credDispatchModeLease,
+		LeaseTokenFiles: map[string]string{"owner/colab-lab.git": tokenFile},
+		CapabilityOnly:  true,
+	}
+	r := stage7Runner(cfg, "tr-child-cross", "lane-child-cross")
+	r.cfg.localCwd = "/tmp"
+	r.noteSessionCwd(colab)
+	_, h, err := r.issueDispatchCredentialHandle(context.Background(), stage7Target("lease-bridge"), nil)
+	if err == nil || h != nil {
+		t.Fatalf("cross-repo lease minted a capability: h=%+v err=%v", h, err)
+	}
+	if !strings.Contains(err.Error(), "outside the lease binding") {
+		t.Fatalf("cross-repo error = %v, want outside the lease binding", err)
 	}
 }

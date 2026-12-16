@@ -20,11 +20,12 @@ import (
 )
 
 type unifiedLanePayload struct {
-	Legacy           string `json:"legacy,omitempty"`
-	Model            string `json:"model,omitempty"`
-	RequestedBackend string `json:"requested_backend,omitempty"`
-	ExternalID       string `json:"external_id,omitempty"`
-	PromptSHA256     string `json:"prompt_sha256,omitempty"`
+	Legacy           string   `json:"legacy,omitempty"`
+	Model            string   `json:"model,omitempty"`
+	RequestedBackend string   `json:"requested_backend,omitempty"`
+	ExternalID       string   `json:"external_id,omitempty"`
+	PromptSHA256     string   `json:"prompt_sha256,omitempty"`
+	DependsOn        []string `json:"depends_on,omitempty"`
 }
 
 // UnifiedLaneTicketForExport exposes the prompt-free mapping for db import.
@@ -36,6 +37,7 @@ func ticketToUnified(t Ticket) bridgedb.LaneTicket {
 	p := unifiedLanePayload{
 		Legacy: "lanequeue", Model: t.Model,
 		RequestedBackend: t.RequestedBackend, ExternalID: t.ExternalID,
+		DependsOn: append([]string(nil), t.DependsOn...),
 	}
 	if t.Prompt != "" {
 		sum := sha256.Sum256([]byte(t.Prompt))
@@ -70,7 +72,7 @@ func unifiedToTicket(u bridgedb.LaneTicket) Ticket {
 		DeadlineMS: u.ExpiresAt, GrantedAtMS: u.GrantedAt,
 		DispatchedAtMS: u.DispatchedAt, FinishedAtMS: u.FinishedAt,
 		NextAttemptAtMS: u.NotBeforeAt, LastError: u.LastError,
-		UpdatedAtMS: u.UpdatedAt,
+		UpdatedAtMS: u.UpdatedAt, DependsOn: append([]string(nil), p.DependsOn...),
 	}
 }
 

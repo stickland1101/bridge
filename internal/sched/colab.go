@@ -90,6 +90,12 @@ type ColabHealth struct {
 	CooldownUntil       int64  `json:"cooldown_until"`
 	LastError           string `json:"last_error,omitempty"`
 	UpdatedAt           int64  `json:"updated_at"`
+	// 放置前 checkout 就绪门的隔离标记。与冷却不同，它没有到期时间：
+	// 只能由一次就绪探测后的 ClearCheckoutQuarantine 清除。
+	CheckoutQuarantined bool   `json:"checkout_quarantined,omitempty"`
+	CheckoutPath        string `json:"checkout_path,omitempty"`
+	CheckoutReason      string `json:"checkout_reason,omitempty"`
+	CheckoutSince       int64  `json:"checkout_since,omitempty"`
 }
 
 type colabHealthFile struct {
@@ -643,6 +649,10 @@ func (m *Manager) colabAdmissionMem(c Candidate, now time.Time, sessionSlots boo
 		}
 		ctl = m.Colab.Control[c.Name]
 		health = m.Colab.Health[c.Name]
+		// 通用类别名（colab）上的候选可能实际落到具名租约（colab-a）：
+		// 隔离记在真实租约名下，只合并隔离字段，冷却/失败计数仍以
+		// 候选名为准（PENDING_EDITS 的设计）。
+		mergeCheckoutQuarantine(&health, m.Colab.Health[lease.Backend])
 	}
 	adm := ColabAdmission{Lease: lease, Drain: ctl, Health: health, RemainingS: -1}
 	reject := func(code, reason string) ColabAdmission {
@@ -770,6 +780,17 @@ func (m *Manager) colabAdmissionMem(c Candidate, now time.Time, sessionSlots boo
 		}
 		return reject(WaitReasonLeaseDraining, label+" drain: "+reason+"（"+
 			shortDuration(ctl.DrainUntil-now.Unix())+" left）")
+	}
+
+	if health.CheckoutQuarantined {
+		reason := label + " checkout not ready"
+		if health.CheckoutPath != "" {
+			reason += ": " + health.CheckoutPath
+		}
+		if health.CheckoutReason != "" {
+			reason += "（" + health.CheckoutReason + "）"
+		}
+		return reject(WaitReasonCheckoutNotReady, reason)
 	}
 
 	if health.CooldownUntil > now.Unix() {
@@ -904,6 +925,15 @@ func (s *ColabRuntimeState) NoteSuccess(backend string) error {
 			}
 			if _, ok := f.Backends[backend]; !ok {
 				return errNoWrite
+			}
+			h := f.Backends[backend]
+			// 隔离不能因为一次成功就消失：它只由就绪探测清除。
+			if h.CheckoutQuarantined {
+				h.ConsecutiveFailures = 0
+				h.CooldownUntil = 0
+				h.LastError = ""
+				f.Backends[backend] = h
+				return nil
 			}
 			delete(f.Backends, backend)
 			return nil

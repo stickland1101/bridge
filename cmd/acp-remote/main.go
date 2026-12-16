@@ -1853,6 +1853,8 @@ type acpRunner struct {
 	sleepFn func(time.Duration) bool
 	// Stage4：派发时能力票接线（默认关闭；见 cred_dispatch.go）。
 	credDispatch *credDispatchIssuer
+	// 心跳驱动的滑动续期（与 credDispatch 同时创建；见 credHeartbeat）。
+	credRenew *credHeartbeat
 	// 派发路径上的租约凭据刷新（见 cred_refresh.go）。
 	credRefresh credRefreshConfig
 	// Stage7b：租约非正常死亡时的 cred-lease end 钩子（默认关闭；见
@@ -1865,15 +1867,20 @@ type acpRunner struct {
 	dispatchMu         sync.Mutex
 	migrationInit      []byte
 	migrationMCP       json.RawMessage
-	dispatchID         string         // prompt 首行 [dispatch:id:token] 标记里的 id
-	dispatchToken      string         // 同标记里的 token（绑定派发脚本那次调用）
-	dispatchExternalID string         // session/new 的 sessionId（codeg external_id）
-	dispatchChecked    bool           // 首个 prompt 的 claim 已做
-	dispatchRefused    bool           // 已拒绝（duplicate/收据复用），进程即将退出
-	promptForwarded    bool           // 至少一个 session/prompt 已到达（accepted 判定用）
-	lastPromptText     string         // 最近一次 session/prompt 的文本（迁移后继续时给 agent 定位）
-	welcome            *proto.Welcome // 首个 Welcome（OnWelcome 存）
-	welcomeAccepted    bool           // Welcome accepted 行已写
+	dispatchID         string // prompt 首行 [dispatch:id:token] 标记里的 id
+	dispatchToken      string // 同标记里的 token（绑定派发脚本那次调用）
+	dispatchExternalID string // session/new 的 sessionId（codeg external_id）
+	// sessionCwd 是 codeg 在 session/new（或 session/load）里声明的真实工作区。
+	// 生产 -cwd 可能是 "/tmp" 占位符，因此它比 r.cfg.localCwd 更可信；
+	// 只在 repo 选择时使用，不改变工作区同步/路径映射。
+	sessionCwdMu    sync.Mutex
+	sessionCwd      string
+	dispatchChecked bool           // 首个 prompt 的 claim 已做
+	dispatchRefused bool           // 已拒绝（duplicate/收据复用），进程即将退出
+	promptForwarded bool           // 至少一个 session/prompt 已到达（accepted 判定用）
+	lastPromptText  string         // 最近一次 session/prompt 的文本（迁移后继续时给 agent 定位）
+	welcome         *proto.Welcome // 首个 Welcome（OnWelcome 存）
+	welcomeAccepted bool           // Welcome accepted 行已写
 
 	// —— ROOTFIX-L3：会话状态持续同步 + 跨租约迁移 ——
 	opts preflight.Options // 预检选项（迁移时复用它重新准入）
@@ -2006,6 +2013,11 @@ func newAcpRunner(f *acpFlags, cfg *acpConfig, mgr *sched.Manager, envPairs []st
 	// environment; process-env-only lookup silently ignored production config.
 	r.credRefresh = parseCredRefreshConfig(f.lookupEnv)
 	r.credDispatch = newCredDispatchIssuer(f.lookupEnv, f.envFile, r.logf)
+	if r.credDispatch != nil {
+		// Sliding renewal rides the session heartbeat (same ticker as ping):
+		// near-expiry only, single flight, broker retry_after backoff.
+		r.credRenew = newCredHeartbeat(r.activeDispatchCred, r.renewDispatchCredHandle, r.credDispatch.cfg.Spec.TTL, r.logf)
+	}
 	if r.credDispatch == nil {
 		if raw := strings.TrimSpace(f.lookupEnv(envCredDispatch)); raw != "" {
 			r.logf("CRED-DISPATCH-SKIP trace=%s reason=dispatch-%s", cfg.trace, raw)
@@ -2136,6 +2148,11 @@ func (r *acpRunner) setupIO(stdin io.Reader, stdout io.Writer) {
 		}
 	})
 	rwReader.OnRawLine = func(line []byte) {
+		// 记录 codeg 声明的真实工作区，供 capability 的 per-task repo 选择。
+		// session/new 与 session/load 都带 cwd；进程 -cwd 可能只是占位符。
+		if cwd := sessionCwdFromLine(line); cwd != "" {
+			r.noteSessionCwd(cwd)
+		}
 		// ROOTFIX-L5R5-ITEM4：冷启动窗口内记录 codeg 的未应答请求（只读观测），
 		// 到预算点本地应答 initialize、超预算逐条回显式错误。
 		if r.cold != nil {
@@ -2869,6 +2886,24 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			continue
 		}
 
+		// 放置前 checkout 就绪门（2026-12-16 P0）：工作区推上去不等于目标
+		// 目录是可用 checkout。空仓/缺 origin/HEAD 无效/origin 不可达时不
+		// 绑定，先重推一次修复；仍坏就隔离该租约并换下一个。推送失败仍走
+		// 上面的 handleStepError，绑定被阻断。
+		if err := r.ensureCheckoutReady(ctx, c, b.Name, r.cfg.remoteCwd); err != nil {
+			if errors.Is(err, errCheckoutQuarantined) {
+				r.logf("DISPATCH-CHECKOUT-NEXT trace=%s backend=%s reason=%s",
+					r.cfg.trace, b.Name, err)
+				r.endAttempt(1, err.Error(), "checkout_not_ready")
+				r.inflight.releaseAll()
+				continue
+			}
+			if s := r.handleStepError(b.Name, err, "sync_failed", i, len(targets), pushStep); s.action != stepNext {
+				return s.code, s.fatal
+			}
+			continue
+		}
+
 		// ACP 会话不走 shim：轮转后的全新运行时上没有 pi 认证时，建会话前
 		// 在这里同步一次，否则 Pi 在 session/new 报 authRequired 起不来。
 		// 与 shim 的 prepareBackend 同款门控；失败只记日志、不阻塞建会话。
@@ -3053,6 +3088,13 @@ func (r *acpRunner) maybePushWorkspace(ctx context.Context, c workspaceSyncClien
 	if !pushWorkspace {
 		return nil
 	}
+	return r.pushWorkspaceNow(ctx, c, local)
+}
+
+// pushWorkspaceNow 无条件把本地工作区推到远端并核对（调用方已经决定要推）。
+// 放置前 checkout 就绪门的“修复一次”也复用它：manifest 一致也可能缺
+// .git，只有真跑一次推送才能确认修不好。
+func (r *acpRunner) pushWorkspaceNow(ctx context.Context, c workspaceSyncClient, local *archive.WorkspaceManifest) error {
 	if local == nil {
 		lman, err := buildLocalWorkspaceManifest(r.cfg.localCwd)
 		if err != nil {
@@ -3151,6 +3193,168 @@ func verifyRemoteWorkspace(ctx context.Context, c workspaceSyncClient, remoteCwd
 		return fmt.Errorf("远端清单读回不一致（local=%s remote=%s）", shortHash(local.Hash), shortHash(rh))
 	}
 	return nil
+}
+
+// —— 放置前 checkout 就绪门（2026-12-16 P0）——
+//
+// 根因：workspace_sync 只推会话 HOME（/tmp），/work 下的仓库从未被推过；
+// 放置时也不校验目标目录是不是可用 checkout，导致多 lane 反复 blocked。
+// 门只在“绑定前”做只读探测 + 一次修复重推，修不好就隔离租约，不绑定。
+
+// errCheckoutQuarantined 表示该租约的 checkout 修不好、已隔离，应换下一条。
+var errCheckoutQuarantined = errors.New("checkout 未就绪，租约已隔离")
+
+// checkoutProbeScript 只读探测目标目录，输出 key=value 行，永远 exit 0。
+// 不在此脚本里做网络操作：origin 可达性单独一次短超时 Exec，避免拖死基本探测。
+const checkoutProbeScript = `dir=$1
+if [ ! -d "$dir" ]; then echo exists=0; exit 0; fi
+echo exists=1
+if [ -e "$dir/.git" ]; then echo gitdir=1; fi
+if git -C "$dir" rev-parse --verify HEAD >/dev/null 2>&1; then echo head=1; fi
+origin=$(git -C "$dir" config --local --get remote.origin.url 2>/dev/null)
+if [ -n "$origin" ]; then printf 'origin=%s\n' "$origin"; fi
+exit 0
+`
+
+// checkoutOriginReachableScript 用短超时探一次 origin；凭据/网络问题都算不可达。
+const checkoutOriginReachableScript = `cd "$1" || exit 3
+git ls-remote --heads origin >/dev/null 2>&1
+`
+
+// parseCheckoutProbe 解析 checkoutProbeScript 的 key=value 输出。
+func parseCheckoutProbe(out string) sched.CheckoutProbe {
+	var p sched.CheckoutProbe
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "exists":
+			p.Exists = v == "1"
+		case "gitdir":
+			p.GitDir = v == "1"
+		case "head":
+			p.HeadOK = v == "1"
+		case "origin":
+			p.Origin = v
+		}
+	}
+	return p
+}
+
+// probeCheckout 在远端工作目录上做一次只读 checkout 探测。
+func (r *acpRunner) probeCheckout(ctx context.Context, c workspaceSyncClient, dir string) sched.CheckoutProbe {
+	var out bytes.Buffer
+	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	code, err := c.Exec(pctx, client.ExecReq{
+		Argv: []string{"/bin/sh", "-c", checkoutProbeScript, "sh", dir},
+		Cwd:  "/tmp", TimeoutS: 15,
+	}, func(ev client.Event) {
+		if ev.T == "out" {
+			out.Write(ev.Bytes())
+		}
+	})
+	if err != nil {
+		return sched.CheckoutProbe{Detail: "探测执行失败: " + err.Error()}
+	}
+	if code != 0 {
+		return sched.CheckoutProbe{Detail: fmt.Sprintf("探测脚本 exit=%d", code)}
+	}
+	p := parseCheckoutProbe(out.String())
+	if p.Exists && p.GitDir && p.HeadOK && strings.TrimSpace(p.Origin) != "" {
+		p.OriginReachable = r.checkoutOriginReachable(ctx, c, dir)
+	}
+	return p
+}
+
+// checkoutOriginReachable 短超时探 origin；失败/超时都返回 false。
+func (r *acpRunner) checkoutOriginReachable(ctx context.Context, c workspaceSyncClient, dir string) bool {
+	pctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	code, err := c.Exec(pctx, client.ExecReq{
+		Argv:     []string{"/bin/sh", "-c", checkoutOriginReachableScript, "sh", dir},
+		Cwd:      "/tmp",
+		TimeoutS: 10,
+		Env:      map[string]string{"GIT_TERMINAL_PROMPT": "0"},
+	}, nil)
+	return err == nil && code == 0
+}
+
+// ensureCheckoutReady 是放置前门：就绪放行；未就绪先重推一次修复，仍坏
+// 则写隔离标记并返回 errCheckoutQuarantined。修复重推失败按普通推送失败
+// 返回（调用方阻断绑定并换端/终局）。
+func (r *acpRunner) ensureCheckoutReady(ctx context.Context, c workspaceSyncClient, backend, remoteCwd string) error {
+	probe := r.probeCheckout(ctx, c, remoteCwd)
+	if sched.DecideCheckoutRepair(probe, false) == sched.CheckoutAllow {
+		r.clearCheckoutQuarantine(backend)
+		return nil
+	}
+	reason := probe.NotReadyReason()
+	if probe.Detail != "" {
+		reason += ": " + probe.Detail
+	}
+	r.logf("DISPATCH-CHECKOUT-NOT-READY trace=%s backend=%s path=%s reason=%s",
+		r.cfg.trace, backend, remoteCwd, reason)
+
+	// 一次修复：无条件重推（manifest 一致也可能缺 .git，不能只信清单）。
+	if !unsafeWorkspaceRoot(r.cfg.localCwd) {
+		local, err := buildLocalWorkspaceManifest(r.cfg.localCwd)
+		if err != nil {
+			return err
+		}
+		if len(local.Manifest) > 0 {
+			if err := r.pushWorkspaceNow(ctx, c, local); err != nil {
+				return fmt.Errorf("checkout 修复重推失败: %w", err)
+			}
+		}
+	}
+
+	probe = r.probeCheckout(ctx, c, remoteCwd)
+	if sched.DecideCheckoutRepair(probe, true) == sched.CheckoutAllow {
+		r.clearCheckoutQuarantine(backend)
+		return nil
+	}
+	reason = probe.NotReadyReason()
+	if probe.Detail != "" {
+		reason += ": " + probe.Detail
+	}
+	if st := r.colabState(); st != nil {
+		if err := st.QuarantineCheckout(backend, remoteCwd, reason, time.Now()); err != nil {
+			r.logf("DISPATCH-CHECKOUT-QUARANTINE-WRITE-ERR trace=%s backend=%s err=%v",
+				r.cfg.trace, backend, err)
+		}
+	}
+	r.logf("DISPATCH-CHECKOUT-QUARANTINE trace=%s backend=%s path=%s reason=%s",
+		r.cfg.trace, backend, remoteCwd, reason)
+	return fmt.Errorf("%w: %s", errCheckoutQuarantined, reason)
+}
+
+// colabState 返回当前调度器的 Colab 状态面（可能为 nil）。
+func (r *acpRunner) colabState() *sched.ColabRuntimeState {
+	if r == nil || r.mgr == nil {
+		return nil
+	}
+	return r.mgr.Colab
+}
+
+// clearCheckoutQuarantine 只在探测就绪后清隔离；标记不存在时不写盘。
+func (r *acpRunner) clearCheckoutQuarantine(backend string) {
+	st := r.colabState()
+	if st == nil {
+		return
+	}
+	h, ok := st.Health[backend]
+	if !ok || !h.CheckoutQuarantined {
+		return
+	}
+	if err := st.ClearCheckoutQuarantine(backend); err != nil {
+		r.logf("DISPATCH-CHECKOUT-CLEAR-ERR trace=%s backend=%s err=%v",
+			r.cfg.trace, backend, err)
+		return
+	}
+	r.logf("DISPATCH-CHECKOUT-CLEARED trace=%s backend=%s", r.cfg.trace, backend)
 }
 
 // runSession 启动一次远端会话并返回其结果；采样与 env 文件清理在此收尾。
@@ -3266,6 +3470,8 @@ func (r *acpRunner) runSession(ctx context.Context, c *client.Client, argv []str
 		// 0 = 关闭（保持旧的“立即让位”行为）。
 		StartRetryAttempts: atoiOrTolerant(envOr("BRIDGE_START_RETRY_ATTEMPTS", "10"), 10),
 		PingEvery:          25 * time.Second,
+		// 凭据滑动续期与心跳同节拍（默认关闭时 credRenew 为 nil，tick 无操作）。
+		OnHeartbeat: r.onCredHeartbeat,
 	})
 	close(stopSample)
 	if res.ErrorCode != "stdin_offset_gap" {

@@ -112,6 +112,7 @@ func newColdStartFixture(t *testing.T, adapter string) *coldStartFixture {
 	lease := newFakeLease(t, "lease-cold", root)
 	local := filepath.Join(root, "local")
 	remote := filepath.Join(root, "remote-work")
+	readyCheckout(t, remote)
 	if err := os.MkdirAll(local, 0o755); err != nil {
 		t.Fatal(err)
 	}

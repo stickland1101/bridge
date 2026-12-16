@@ -475,9 +475,13 @@ func normalizePolicy(kind, name string, p KeyPolicy) (KeyPolicy, error) {
 			}
 		}
 		if len(p.Refs) == 0 {
-			// Conservative default: lane branches only, same shape as
-			// DefaultGrants. Integration refs stay out.
-			p.Refs = []string{"refs/heads/fix/*", "refs/heads/feat/*", "refs/heads/investigate/*"}
+			// Conservative default: lane branches only. This is the
+			// single-source DefaultLaneRefAllow set, identical to
+			// DefaultGrants; integration refs stay out. An explicitly
+			// written policy is stored exactly as written (never silently
+			// widened here) — drift in such a policy is caught loudly by
+			// ValidateLaneRefSync at broker startup instead.
+			p.Refs = DefaultLaneRefAllow()
 		}
 		if containsOp(p.Ops, OpPush) && len(p.Refs) == 0 {
 			return p, fmt.Errorf("cred-keystore: %s: push needs refs", name)
@@ -904,6 +908,82 @@ func (k *KeyStore) CheckGrant(name, kind, repo string, g Grant) error {
 					Hint: "op is outside the keystore entry policy"}
 			}
 		}
+	}
+	return nil
+}
+
+// ValidateLaneRefSync is the startup fail-loud check that the persisted
+// keystore entry ceilings still cover the code lane policy.
+//
+// CheckGrant compares every declared grant pattern against the entry's
+// Policy.Refs at mint time, so an explicitly scoped entry written before
+// investigate/* joined the lane set (fix/*, feat/*, beta, main, crawl/*)
+// refuses every investigate/* declaration with a bare 403 scope-exceeded
+// at first lane mint, while the broker itself looks healthy. This check
+// turns that silent, lane-facing drift into an operator-facing startup
+// failure naming the entry, the missing patterns and the stored refs.
+//
+// Scope is deliberately narrow:
+//   - Only git entries are checked, and only the DefaultLaneRefAllow
+//     patterns (fix/*, feat/*, investigate/*) must be covered. A lane-only
+//     entry (e.g. the CNB entry) legitimately lacks beta/crawl/* and must
+//     still pass; beta/crawl coverage is a declaration/merge-grant concern
+//     already enforced per-grant by CheckGrant's merge-target check.
+//   - A ceiling that also names extra refs (beta, crawl/*, even main)
+//     passes: coverage, not equality, is the sync invariant. Extra refs
+//     grant nothing by themselves — protectedPushRefs and the closed
+//     allowedMergeRef set still refuse direct main pushes and main merge
+//     bindings at mint and push time.
+//   - With no names, every git entry in the store is checked. With names,
+//     only those entries are (cmd/cred-broker passes the key_refs its
+//     config actually references). Unknown names are an error; non-git
+//     entries are skipped.
+//
+// It is intentionally NOT run inside OpenKeyStore or normalizePolicy:
+// cred-key must still be able to open the store to repair a drifted entry,
+// and intentionally narrow entries must remain importable. The broker
+// binary enforces it for its referenced entries before serving.
+func (k *KeyStore) ValidateLaneRefSync(names ...string) error {
+	want := DefaultLaneRefAllow()
+	entries := k.List()
+	byName := make(map[string]KeyEntry, len(entries))
+	for _, e := range entries {
+		byName[e.Name] = e
+	}
+	selected := entries
+	if len(names) > 0 {
+		selected = make([]KeyEntry, 0, len(names))
+		for _, name := range names {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			e, ok := byName[name]
+			if !ok {
+				return fmt.Errorf("%w: %s", ErrKeyNotFound, name)
+			}
+			selected = append(selected, e)
+		}
+	}
+	var drift []string
+	for _, e := range selected {
+		if e.Kind != KindGit {
+			continue
+		}
+		var missing []string
+		for _, pat := range want {
+			if !patternCovered(e.Policy.Refs, pat) {
+				missing = append(missing, pat)
+			}
+		}
+		if len(missing) > 0 {
+			drift = append(drift, fmt.Sprintf(
+				"entry %q ref ceiling out of sync with code lane policy: missing %s (stored refs %v, must cover %v); widen the entry policy refs to cover the missing patterns (e.g. cred-key update -refs ...) or investigate/* lanes will fail mint with 403 scope-exceeded",
+				e.Name, strings.Join(missing, ","), e.Policy.Refs, want))
+		}
+	}
+	if len(drift) > 0 {
+		return fmt.Errorf("cred-broker: ref policy sync check failed: %s", strings.Join(drift, "; "))
 	}
 	return nil
 }

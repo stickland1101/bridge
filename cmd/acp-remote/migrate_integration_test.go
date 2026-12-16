@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -164,6 +165,35 @@ type fakeLease struct {
 	home    string
 }
 
+// readyCheckout 把远端工作目录初始化成带 origin 的可用 checkout。
+// 放置前 checkout 就绪门（2026-12-16 P0）会先探测 .git/HEAD/origin 可达性；
+// 迁移/绑定集成测试的远端原本只是个空目录，不满足门。
+func readyCheckout(t *testing.T, remote string) {
+	t.Helper()
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git -C %s %v: %v\n%s", dir, args, err, out)
+		}
+	}
+	git(remote, "init", "-q")
+	git(remote, "config", "user.email", "test@example.test")
+	git(remote, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(remote, "README.checkout.md"), []byte("checkout\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(remote, "add", ".")
+	git(remote, "commit", "-qm", "checkout")
+	origin := remote + "-origin.git"
+	git(filepath.Dir(remote), "init", "--bare", "-q", origin)
+	git(remote, "remote", "add", "origin", origin)
+	git(remote, "push", "-q", "origin", "HEAD")
+}
+
 func newFakeLease(t *testing.T, name, root string) *fakeLease {
 	t.Helper()
 	home := filepath.Join(root, "home-"+name)
@@ -216,6 +246,7 @@ func TestMigrationIntegrationDualLeases(t *testing.T) {
 
 	local := filepath.Join(root, "local")
 	remote := filepath.Join(root, "remote-work")
+	readyCheckout(t, remote)
 	if err := os.MkdirAll(local, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -513,6 +544,7 @@ func newMigrationFixtureWithTargets(t *testing.T, adapter string, targets func(*
 	leaseB := newFakeLease(t, "lease-b", root)
 	local := filepath.Join(root, "local")
 	remote := filepath.Join(root, "remote-work")
+	readyCheckout(t, remote)
 	if err := os.MkdirAll(local, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -174,6 +174,23 @@ func TestCredDispatchLeaseModeConfig(t *testing.T) {
 		t.Fatalf("lease mode must allow an empty grant set: %+v", cfg.Spec.Grants)
 	}
 
+	withFolderMap := map[string]string{}
+	for k, v := range base {
+		withFolderMap[k] = v
+	}
+	withFolderMap[envCredFolderRepoMap] = `{"version":1,"folders":{"/work/newapi":"owner/newapi.git"}}`
+	cfg, err = parseCredDispatchConfig(envMap(withFolderMap))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FolderRepos["/work/newapi"] != "owner/newapi.git" {
+		t.Fatalf("folder repo map not parsed: %+v", cfg.FolderRepos)
+	}
+	withFolderMap[envCredFolderRepoMap] = `{"folders":{"/work/newapi":"owner/*.git"}}`
+	if _, err := parseCredDispatchConfig(envMap(withFolderMap)); err == nil {
+		t.Fatal("wildcard folder repo map accepted")
+	}
+
 	cases := []struct{ name, key, val string }{
 		{"bad mode", envCredDispatchMode, "derive"},
 		{"missing token file", envCredLeaseTokenFile, ""},

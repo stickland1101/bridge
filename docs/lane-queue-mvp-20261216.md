@@ -87,6 +87,41 @@ bridge laneq serve -once -json ...
 `serve` 对同一队列文件加单实例锁（`<queue>.serve.lock`）；第二个进程直接退出，
 避免两个 tick 在写 inflight 预留之前重复探测同一个空位。
 
+
+## 依赖 join（depends_on，phase 1）
+
+票据可以声明一个或多个前置依赖（`depends_on`），形成 join 节点：
+
+- **ready 语义**：只有当所有依赖票据都进入 `completed` 时，该票据才可被
+  `PeekNext`/`ClaimNext`/`ClaimTicket` 选中。`queued`、`granted`、`dispatched`、
+  `cancelled`、`failed`、`unknown`、`expired` 以及尚未入队的前向引用都保持阻塞；
+  依赖在每次 peek/claim 时动态求值，依赖完成后无需重新入队。
+- **引用解析**：`depends_on` 的每一项可写 `ticket_id` 或 `dispatch_id`，两者共享
+  引用命名空间（未强制跨列全局唯一）。重复项按首次出现顺序去重，空项、空白或
+  超长引用返回 `lanequeue: invalid request`。
+- **环检测**：入队时在同一事务内对现有票据 + 新票据做全图 DFS 环检测；发现环返回
+  `ErrDependencyCycle`（`lanequeue: dependency cycle: ...`），不写入票据/依赖/事件。
+  前向引用本身允许，但当目标票据入队导致闭环时会被拒绝。
+- **存储与兼容**：legacy SQLite 新增 `ticket_deps` 规范化表（`schema_version=2`），
+  `tickets` 主表未改列；旧库通过 `CREATE TABLE IF NOT EXISTS` 自动补表，只读
+  `ReadView` 遇到缺表旧库时把依赖视为空。统一 DB 影子镜像把 `depends_on` 写入
+  `payload_json`，`ReadUnifiedView` 会还原该字段。
+- **phase 1 边界**：依赖失败/取消不会自动取消或标记依赖方，依赖方保持 `queued`
+  阻塞等待人工处置；不支持运行时修改依赖，也不做依赖失败/超时传递。
+
+CLI（逗号分隔，可重复指定）：
+
+```sh
+bridge laneq enqueue -dispatch-id join-1 -agent pi -dir /work/repo \
+  -prompt '汇总前面两个任务' -depends-on dep-a,dep-b
+bridge laneq enqueue -dispatch-id join-1 ... -depends-on dep-a -depends-on dep-b
+```
+
+JSON/API 字段为 `depends_on`（`EnqueueRequest.DependsOn` 入参，`Ticket.depends_on`
+出参，`omitempty`）；HTTP 派发 payload 与 `lanequeue.Request` 同样透传
+`depends_on`。`bridge laneq enqueue` 人类输出在存在依赖时回显 `depends_on: ...`，
+`list -json`、`Store.Get`/`List`/`PeekNext`/`Claim*` 与 dash 视图均返回该字段。
+
 ## 派发端点契约
 
 `serve` 每 tick 先刷新 router 健康缓存，再用 `CandidatesFor` 找有会话能力且有空槽的
@@ -110,7 +145,8 @@ bridge laneq serve -once -json ...
   "model": "...",
   "backend": "colab-a",
   "priority": 10,
-  "est_mb": 0
+  "est_mb": 0,
+  "depends_on": ["task-20261216-000"]
 }
 ```
 
@@ -162,7 +198,14 @@ CGO_ENABLED=0 go build ./cmd/bridge
 tmp=$(mktemp -d)
 ./bridge laneq -db "$tmp/q.db" enqueue -dispatch-id smoke-1 \
   -agent pi -dir /work -prompt 'echo smoke'
+./bridge laneq -db "$tmp/q.db" enqueue -dispatch-id smoke-2 \
+  -agent pi -dir /work -prompt 'join smoke' -depends-on smoke-1
 ./bridge laneq -db "$tmp/q.db" list -json
+# 闭环必须被拒绝（非 0 退出，错误包含 dependency cycle）：
+./bridge laneq -db "$tmp/q.db" enqueue -dispatch-id smoke-3 \
+  -agent pi -dir /work -prompt 'cycle' -depends-on smoke-4
+./bridge laneq -db "$tmp/q.db" enqueue -dispatch-id smoke-4 \
+  -agent pi -dir /work -prompt 'cycle' -depends-on smoke-3
 # 无端点时必须 fail-closed，退出码 2：
 ./bridge laneq -db "$tmp/q.db" serve -once
 ```
@@ -190,3 +233,5 @@ lane 队列只负责任务规格与派发状态，不持有 git 工作区，也�
   `complete`、回执或 `dispatched-ttl` 转 unknown 收敛。
 - 账本 claim 写入失败仍是 fail-open（只记 warning 后派发）；这是既有边界，改
   fail-closed 需要单独的兼容性评审。
+- `depends_on` phase 1 仅以 `completed` 放行依赖；失败/取消不会级联，依赖图在
+  入队后不可修改，详见「依赖 join」小节。

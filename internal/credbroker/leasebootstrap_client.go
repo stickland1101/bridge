@@ -295,6 +295,26 @@ func (s *LeaseSession) End(ctx context.Context, reason string) (int, error) {
 	return s.Client.EndLease(ctx, s.Cap.Lease, s.Cap.Lane, reason)
 }
 
+// RevokeToken revokes exactly one capability by its token (the broker's
+// token form of /v1/capability/revoke). Unlike EndLease it cannot touch the
+// lease's other capabilities, so a duplicate watcher can clean up the rival
+// capability it just minted without killing the owner's.
+func (c *LeaseClient) RevokeToken(ctx context.Context, token, reason string) error {
+	if c == nil {
+		return fmt.Errorf("cred-lease: client is required")
+	}
+	if strings.TrimSpace(token) == "" {
+		return fmt.Errorf("cred-lease: token is required")
+	}
+	var out struct {
+		Revoked int `json:"revoked"`
+	}
+	return c.post(ctx, "/v1/capability/revoke", struct {
+		Token  string `json:"token"`
+		Reason string `json:"reason,omitempty"`
+	}{Token: token, Reason: reason}, &out)
+}
+
 // EndLease revokes every capability of a lease without needing the session (or
 // its token). It is what a supervisor calls when it sees a lease die: the
 // call is idempotent, so a watchdog that fires twice reports revoked=0 the
@@ -385,6 +405,12 @@ var keepAliveOwners = struct {
 	active map[string]struct{}
 }{active: make(map[string]struct{})}
 
+// ErrDuplicateLeaseWatcher marks the in-process single-flight refusal: another
+// KeepAlive already owns this lease/lane, so the caller must not treat it as a
+// dead lease (no renewal happened, no End was sent) and must not clean up the
+// files the owning watcher still uses.
+var ErrDuplicateLeaseWatcher = errors.New("duplicate lease watcher")
+
 func leaseWatcherKey(s *LeaseSession) string {
 	lease, lane, id := "", "", ""
 	if s != nil && s.Cap != nil {
@@ -394,7 +420,16 @@ func leaseWatcherKey(s *LeaseSession) string {
 	if s != nil && strings.TrimSpace(s.Token) != "" {
 		tok = tokenSHA256(s.Token)
 	}
-	return tok + "|" + lease + "|" + lane + "|" + id
+	// MaxRenews is a property of the lease capability, not of one handle:
+	// two watchers that bootstrapped rival capabilities for the same
+	// lease/lane still spend the same renewal budget. Key on that resource
+	// so rivals are single-flighted too; a lane is separate because the
+	// broker keeps one renewal budget per capability/lane. Fall back to the
+	// handle identity when the lease is unknown.
+	if lease != "" {
+		return "lease|" + lease + "|" + lane
+	}
+	return "token|" + tok + "|" + lane + "|" + id
 }
 
 func claimLeaseWatcher(key string) bool {
@@ -413,6 +448,19 @@ func releaseLeaseWatcher(key string) {
 	delete(keepAliveOwners.active, key)
 }
 
+// LeaseWatcherRunning reports whether an in-process KeepAlive already owns the
+// watcher slot for this session's lease/lane. A caller that would otherwise
+// write or remove the watcher's env/token files (cmd/cred-lease) checks this
+// first; KeepAlive keeps the final say so a race still ends in the duplicate
+// refusal rather than two renewers.
+func LeaseWatcherRunning(s *LeaseSession) bool {
+	key := leaseWatcherKey(s)
+	keepAliveOwners.Lock()
+	defer keepAliveOwners.Unlock()
+	_, ok := keepAliveOwners.active[key]
+	return ok
+}
+
 func (s *LeaseSession) KeepAlive(ctx context.Context, interval time.Duration, logf func(string, ...any)) error {
 	key := leaseWatcherKey(s)
 	if !claimLeaseWatcher(key) {
@@ -423,7 +471,7 @@ func (s *LeaseSession) KeepAlive(ctx context.Context, interval time.Duration, lo
 		if logf != nil {
 			logf("cred-lease: duplicate watcher for lease=%s lane=%s already running in this process; refusing duplicate renewals (lease kept, MaxRenews protected)", lease, lane)
 		}
-		return fmt.Errorf("cred-lease: duplicate lease watcher for lease %q lane %q: another watcher already owns it", lease, lane)
+		return fmt.Errorf("cred-lease: %w for lease %q lane %q: another watcher already owns it", ErrDuplicateLeaseWatcher, lease, lane)
 	}
 	defer releaseLeaseWatcher(key)
 	if interval <= 0 {

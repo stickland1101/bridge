@@ -32,16 +32,64 @@ import (
 
 const (
 	dispatchRepoSourceFolder      = "folder"
+	dispatchRepoSourceFolderMap   = "folder-map"
 	dispatchRepoSourceDeclaration = "declaration"
 
 	credLeaseTokenMapMaxBytes = 1 << 20
+	credFolderRepoMapMaxBytes = 1 << 20
 )
+
+// noteSessionCwd remembers the workspace codeg declared in session/new or
+// session/load. Only an absolute path is accepted: every repo selector below
+// resolves against a real control-plane folder, and a relative path would be
+// interpreted relative to the possibly-placeholder process cwd.
+func (r *acpRunner) noteSessionCwd(cwd string) {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" || !filepath.IsAbs(cwd) {
+		return
+	}
+	cwd = filepath.Clean(cwd)
+	r.sessionCwdMu.Lock()
+	r.sessionCwd = cwd
+	r.sessionCwdMu.Unlock()
+}
+
+func (r *acpRunner) currentSessionCwd() string {
+	if r == nil {
+		return ""
+	}
+	r.sessionCwdMu.Lock()
+	defer r.sessionCwdMu.Unlock()
+	return r.sessionCwd
+}
+
+// sessionCwdFromLine extracts params.cwd from a raw session/new or
+// session/load client line. It is deliberately side-effect free so the stdin
+// pump can call it before any transform/forward decision.
+func sessionCwdFromLine(line []byte) string {
+	if _, _, cwd, ok := parseSessionNew(line); ok {
+		return strings.TrimSpace(cwd)
+	}
+	if p, ok := parseSessionLoad(line); ok {
+		return strings.TrimSpace(p.Cwd)
+	}
+	return ""
+}
 
 // selectDispatchRepo returns the exact repository a dispatch should be bound
 // to, plus where the binding came from. It never returns a wildcard for a
-// folder: a remote URL that is not a concrete repository is ignored and the
-// declaration is used instead.
-func selectDispatchRepo(ctx context.Context, localCwd, declared string, pinned bool) (repo, source string, err error) {
+// folder: a remote URL that is not a concrete repository is ignored.
+//
+// The session cwd (codeg's real workspace) is tried before the process cwd
+// because production codeg may spawn acp-remote with -cwd /tmp. A non-git
+// workspace can still be bound through the operator-owned folder map.
+//
+// multiRepo means the runner has per-repo leases or a folder map. In that
+// deployment the declaration is not a safe fallback: binding a colab task to
+// bridge (or vice versa) is exactly the repo-not-allowed failure this path
+// exists to prevent. It therefore refuses instead of silently minting the
+// declaration's repo. Legacy single-repo deployments keep the fallback.
+func selectDispatchRepo(ctx context.Context, sessionCwd, localCwd, declared string, pinned bool, folderRepos map[string]string, multiRepo bool) (repo, source string, err error) {
 	declared = strings.TrimSpace(declared)
 	if pinned {
 		if declared == "" {
@@ -49,21 +97,134 @@ func selectDispatchRepo(ctx context.Context, localCwd, declared string, pinned b
 		}
 		return declared, dispatchRepoSourceDeclaration, nil
 	}
-	if localCwd != "" {
-		if rawURL, ok := gitOriginURL(ctx, localCwd); ok {
+	resolveAt := func(cwd string) (string, string, bool, error) {
+		cwd = strings.TrimSpace(cwd)
+		if cwd == "" {
+			return "", "", false, nil
+		}
+		if rawURL, ok := gitOriginURL(ctx, cwd); ok {
 			folderRepo, rerr := repoFromRemoteURL(rawURL)
 			if rerr == nil {
 				if derr := checkDeclaredOwner(declared, folderRepo); derr != nil {
-					return "", "", derr
+					return "", "", false, derr
 				}
-				return folderRepo, dispatchRepoSourceFolder, nil
+				return folderRepo, dispatchRepoSourceFolder, true, nil
 			}
+		}
+		if folderRepo, ok := folderRepoForPath(folderRepos, cwd); ok {
+			if derr := checkDeclaredOwner(declared, folderRepo); derr != nil {
+				return "", "", false, derr
+			}
+			return folderRepo, dispatchRepoSourceFolderMap, true, nil
+		}
+		return "", "", false, nil
+	}
+	lastCwd := ""
+	for _, cwd := range []string{sessionCwd, localCwd} {
+		clean := strings.TrimSpace(cwd)
+		if clean == "" || clean == lastCwd {
+			continue
+		}
+		lastCwd = clean
+		repo, source, ok, rerr := resolveAt(clean)
+		if rerr != nil {
+			return "", "", rerr
+		}
+		if ok {
+			return repo, source, nil
 		}
 	}
 	if declared != "" {
+		if multiRepo {
+			return "", "", fmt.Errorf("cannot resolve task target repository from session cwd %q or process cwd %q; refusing to fall back to declaration %q in a multi-repo deployment",
+				strings.TrimSpace(sessionCwd), strings.TrimSpace(localCwd), declared)
+		}
 		return declared, dispatchRepoSourceDeclaration, nil
 	}
 	return "", "", nil
+}
+
+// credFolderRepoMap is the operator-owned mapping for workspaces that are not
+// git worktrees (for example the control-plane newapi folder). Mapping a folder
+// to an exact repo keeps the capability an exact single-repo binding; wildcards
+// are rejected by NormalizeRepoBinding.
+type credFolderRepoMap struct {
+	Version int               `json:"version,omitempty"`
+	Folders map[string]string `json:"folders"`
+}
+
+func parseFolderRepoMap(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if len(raw) > credFolderRepoMapMaxBytes {
+		return nil, fmt.Errorf("folder repo map is larger than %d bytes", credFolderRepoMapMaxBytes)
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var f credFolderRepoMap
+	if err := dec.Decode(&f); err != nil {
+		return nil, fmt.Errorf("parse folder repo map: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("parse folder repo map: trailing JSON value")
+		}
+		return nil, fmt.Errorf("parse folder repo map: %w", err)
+	}
+	if f.Version != 0 && f.Version != 1 {
+		return nil, fmt.Errorf("folder repo map version %d is unsupported", f.Version)
+	}
+	if len(f.Folders) == 0 {
+		return nil, fmt.Errorf("folder repo map has no folders")
+	}
+	out := make(map[string]string, len(f.Folders))
+	for rawFolder, rawRepo := range f.Folders {
+		folder := strings.TrimSpace(rawFolder)
+		if folder == "" || !filepath.IsAbs(folder) {
+			return nil, fmt.Errorf("folder repo map folder %q must be absolute", rawFolder)
+		}
+		if filepath.Clean(folder) != folder {
+			return nil, fmt.Errorf("folder repo map folder %q is not clean", rawFolder)
+		}
+		if folder == string(filepath.Separator) {
+			return nil, fmt.Errorf("folder repo map must not map the filesystem root")
+		}
+		repo, err := credbroker.NormalizeRepoBinding(rawRepo)
+		if err != nil {
+			return nil, fmt.Errorf("folder repo map folder %q: %w", folder, err)
+		}
+		if _, dup := out[folder]; dup {
+			return nil, fmt.Errorf("folder repo map has duplicate folder %q", folder)
+		}
+		out[folder] = repo
+	}
+	return out, nil
+}
+
+// folderRepoForPath returns the longest mapping whose folder contains path
+// (path == folder or path is below it).
+func folderRepoForPath(folders map[string]string, path string) (string, bool) {
+	path = strings.TrimSpace(path)
+	if path == "" || !filepath.IsAbs(path) || len(folders) == 0 {
+		return "", false
+	}
+	path = filepath.Clean(path)
+	bestFolder, bestRepo := "", ""
+	for folder, repo := range folders {
+		if path != folder && !strings.HasPrefix(path, folder+string(filepath.Separator)) {
+			continue
+		}
+		if len(folder) > len(bestFolder) {
+			bestFolder, bestRepo = folder, repo
+		}
+	}
+	if bestFolder == "" {
+		return "", false
+	}
+	return bestRepo, true
 }
 
 // checkDeclaredOwner refuses a folder repository whose owner differs from the
@@ -248,6 +409,10 @@ func parseLeaseTokenMapFile(path string) (map[string]string, error) {
 //     would turn a missing mapping into an opaque broker 403.
 //   - The single BRIDGE_CRED_LEASE_TOKEN_FILE remains the fallback for the
 //     declaration repo and for non-git folders, preserving the old setup.
+func folderDerivedRepoSource(source string) bool {
+	return source == dispatchRepoSourceFolder || source == dispatchRepoSourceFolderMap
+}
+
 func (c credDispatchConfig) leaseTokenFileForRepo(repo, source string) (string, error) {
 	repo = strings.TrimSpace(repo)
 	if len(c.LeaseTokenFiles) > 0 {
@@ -256,12 +421,12 @@ func (c credDispatchConfig) leaseTokenFileForRepo(repo, source string) (string, 
 				return p, nil
 			}
 		}
-		if source == dispatchRepoSourceFolder && !repoMatchesDeclaration(repo, c.Spec.Repo) {
+		if folderDerivedRepoSource(source) && !repoMatchesDeclaration(repo, c.Spec.Repo) {
 			return "", fmt.Errorf("no lease token mapped for folder repo %q", repo)
 		}
 	}
 	if c.LeaseTokenFile != "" {
-		if source == dispatchRepoSourceFolder && repo != "" &&
+		if folderDerivedRepoSource(source) && repo != "" &&
 			!repoMatchesDeclaration(repo, c.Spec.Repo) {
 			return "", fmt.Errorf("folder repo %q differs from declared repo %q; add a lease token map entry",
 				repo, strings.TrimSpace(c.Spec.Repo))
