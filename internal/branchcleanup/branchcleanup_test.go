@@ -52,6 +52,7 @@ func lsLine(oid, ref string) string { return oid + "\t" + ref + "\n" }
 func TestCleanupDeletesMergedBranchAndVerifiesAbsent(t *testing.T) {
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/topic-20261216")),
+		ok(lsLine(oidB, "refs/heads/beta")),
 		ok(""),
 		ok("To https://example.invalid/repo.git\n - [deleted]         fix/topic-20261216\n"),
 		ok(""),
@@ -77,7 +78,8 @@ func TestCleanupDeletesMergedBranchAndVerifiesAbsent(t *testing.T) {
 	}
 	want := [][]string{
 		{"ls-remote", "--heads", "origin", "refs/heads/fix/topic-20261216"},
-		{"merge-base", "--is-ancestor", oidA, "refs/heads/beta"},
+		{"ls-remote", "--heads", "origin", "refs/heads/beta"},
+		{"merge-base", "--is-ancestor", oidA, oidB},
 		{"push", "origin", "--delete", "refs/heads/fix/topic-20261216"},
 		{"ls-remote", "--heads", "origin", "refs/heads/fix/topic-20261216"},
 	}
@@ -127,6 +129,8 @@ func TestCleanupNeverDeletesProtectedBranches(t *testing.T) {
 		{"backup exact", "backup", nil},
 		{"backup namespace", "backup/20261215", nil},
 		{"backup dash", "backup-before-hygiene", nil},
+		{"backup suffix namespace", "colab-lab-backup-20261207", nil},
+		{"backup suffix local", "colab-lab-backup-20261207-local", nil},
 		{"live exact", "live", nil},
 		{"live namespace", "live/prod-20261215", nil},
 		{"live dash", "live-old", nil},
@@ -173,6 +177,7 @@ func TestCleanupRefusesIntegrationTargetAsSource(t *testing.T) {
 func TestCleanupRefusesUnmergedBranch(t *testing.T) {
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/unmerged")),
+		ok(lsLine(oidB, "refs/heads/beta")),
 		step(CmdResult{ExitCode: 1}),
 	}}
 	res, err := Cleanup(context.Background(), Options{
@@ -184,10 +189,10 @@ func TestCleanupRefusesUnmergedBranch(t *testing.T) {
 	if res.Status != StatusSkippedNotMerged || res.ExitCode() != ExitRefused {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	if len(r.calls) != 2 {
+	if len(r.calls) != 3 {
 		t.Fatalf("unmerged branch must not be deleted: %+v", r.calls)
 	}
-	if got := strings.Join(r.calls[1].args, " "); got != "merge-base --is-ancestor "+oidA+" refs/heads/beta" {
+	if got := strings.Join(r.calls[2].args, " "); got != "merge-base --is-ancestor "+oidA+" "+oidB {
 		t.Fatalf("ancestry call = %q", got)
 	}
 }
@@ -195,6 +200,7 @@ func TestCleanupRefusesUnmergedBranch(t *testing.T) {
 func TestCleanupDeleteDeniedIsReportablePending(t *testing.T) {
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
 		ok(""),
 		step(CmdResult{
 			ExitCode: 128,
@@ -226,8 +232,8 @@ func TestCleanupDeleteDeniedIsReportablePending(t *testing.T) {
 	if !strings.Contains(res.ReportAction, "lane_notify") || !strings.Contains(res.ReportAction, "settlement report") {
 		t.Fatalf("action = %q", res.ReportAction)
 	}
-	if len(r.calls) != 4 {
-		t.Fatalf("expected preflight/ancestry/delete/post ls-remote, got %d", len(r.calls))
+	if len(r.calls) != 5 {
+		t.Fatalf("expected preflight/live-integration/ancestry/delete/post ls-remote, got %d", len(r.calls))
 	}
 }
 
@@ -247,6 +253,7 @@ func TestCleanupClassifiesProtectedRefAndHTTP403(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &fakeRunner{t: t, steps: []fakeStep{
 				ok(lsLine(oidA, "refs/heads/fix/topic")),
+				ok(lsLine(oidB, "refs/heads/beta")),
 				ok(""),
 				step(CmdResult{ExitCode: 1, Stdout: tc.stdout, Stderr: tc.stderr}),
 				ok(lsLine(oidA, "refs/heads/fix/topic")),
@@ -273,6 +280,7 @@ func TestCleanupClassifiesProtectedRefAndHTTP403(t *testing.T) {
 func TestCleanupDeleteFailureOtherThanDeniedIsBlocking(t *testing.T) {
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
 		ok(""),
 		step(CmdResult{ExitCode: 1, Stderr: "fatal: protocol error: bad line length character"}),
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
@@ -297,6 +305,7 @@ func TestCleanupDeleteFailureOtherThanDeniedIsBlocking(t *testing.T) {
 func TestCleanupVerificationSeesBranchStillPresent(t *testing.T) {
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
 		ok(""),
 		ok("deleted"),
 		ok(lsLine(oidB, "refs/heads/fix/topic")),
@@ -321,6 +330,7 @@ func TestCleanupVerificationSeesBranchStillPresent(t *testing.T) {
 func TestCleanupVerificationCommandFails(t *testing.T) {
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
 		ok(""),
 		ok("deleted"),
 		step(CmdResult{ExitCode: 128, Stderr: "fatal: unable to access"}),
@@ -360,6 +370,9 @@ func TestCleanupPreflightFailureReturnsError(t *testing.T) {
 func TestCleanupAncestryCheckErrorReturnsError(t *testing.T) {
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
+		step(CmdResult{ExitCode: 128, Stderr: "fatal: Not a valid commit name"}),
+		ok(""),
 		step(CmdResult{ExitCode: 128, Stderr: "fatal: Not a valid commit name"}),
 	}}
 	res, err := Cleanup(context.Background(), Options{
@@ -370,6 +383,12 @@ func TestCleanupAncestryCheckErrorReturnsError(t *testing.T) {
 	}
 	if res.Status != StatusError || res.ExitCode() != ExitError {
 		t.Fatalf("unexpected result: %+v", res)
+	}
+	if len(r.calls) != 5 {
+		t.Fatalf("expected ls-remote/manual fetch retry sequence, got %+v", r.calls)
+	}
+	if got := strings.Join(r.calls[3].args, " "); got != "fetch --no-tags origin refs/heads/beta refs/heads/fix/topic" {
+		t.Fatalf("fetch call = %q", got)
 	}
 }
 
@@ -398,6 +417,7 @@ func TestCleanupRejectsInvalidBranchNames(t *testing.T) {
 func TestCleanupNormalizesRefsAndRemoteIntegration(t *testing.T) {
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
 		ok(""),
 		ok("deleted"),
 		ok(""),
@@ -412,11 +432,17 @@ func TestCleanupNormalizesRefsAndRemoteIntegration(t *testing.T) {
 	if res.Status != StatusDeleted {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	if got := strings.Join(r.calls[1].args, " "); got != "merge-base --is-ancestor "+oidA+" refs/remotes/upstream/beta" {
+	if got := strings.Join(r.calls[1].args, " "); got != "ls-remote --heads upstream refs/heads/beta" {
+		t.Fatalf("live integration call = %q", got)
+	}
+	if got := strings.Join(r.calls[2].args, " "); got != "merge-base --is-ancestor "+oidA+" "+oidB {
 		t.Fatalf("ancestry call = %q", got)
 	}
-	if got := strings.Join(r.calls[2].args, " "); got != "push upstream --delete refs/heads/fix/topic" {
+	if got := strings.Join(r.calls[3].args, " "); got != "push upstream --delete refs/heads/fix/topic" {
 		t.Fatalf("delete call = %q", got)
+	}
+	if res.IntegrationRef != "refs/remotes/upstream/beta" || res.IntegrationTip != oidB {
+		t.Fatalf("integration metadata = %+v", res)
 	}
 }
 
@@ -424,6 +450,7 @@ func TestCleanupRedactsTokenAndURLUserInfoFromOutput(t *testing.T) {
 	secret := "cbt_0123456789abcdef0123456789abcdef"
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
 		ok(""),
 		step(CmdResult{ExitCode: 1, Stderr: "fatal: unable to access 'https://user:" + secret + "@example/repo.git': " + secret}),
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
@@ -457,6 +484,124 @@ func TestExitCodes(t *testing.T) {
 		if got := (Result{Status: status}).ExitCode(); got != want {
 			t.Errorf("%s exit=%d want %d", status, got, want)
 		}
+	}
+}
+
+func TestGitRunnerEndToEndCleanupWithStaleLocalIntegration(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(remote, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, remote, "init", "--bare", "-q")
+	runGitTest(t, work, "init", "-q")
+	runGitTest(t, work, "config", "user.name", "test")
+	runGitTest(t, work, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(work, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, work, "add", "base.txt")
+	runGitTest(t, work, "commit", "-q", "-m", "base")
+	base := strings.TrimSpace(runGitTest(t, work, "rev-parse", "HEAD"))
+	runGitTest(t, work, "branch", "-M", "beta")
+	runGitTest(t, work, "remote", "add", "origin", remote)
+	runGitTest(t, work, "push", "-q", "origin", "beta")
+
+	runGitTest(t, work, "checkout", "-q", "-b", "fix/topic")
+	if err := os.WriteFile(filepath.Join(work, "topic.txt"), []byte("topic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, work, "add", "topic.txt")
+	runGitTest(t, work, "commit", "-q", "-m", "topic")
+	runGitTest(t, work, "push", "-q", "origin", "fix/topic")
+
+	// Merge and push beta, then move the local beta ref back to the stale base.
+	runGitTest(t, work, "checkout", "-q", "beta")
+	runGitTest(t, work, "merge", "-q", "--no-ff", "fix/topic", "-m", "merge topic")
+	runGitTest(t, work, "push", "-q", "origin", "beta")
+	runGitTest(t, work, "checkout", "-q", "--detach")
+	runGitTest(t, work, "branch", "-f", "beta", base)
+
+	res, err := Cleanup(context.Background(), Options{
+		Dir: work, Remote: "origin", SourceBranch: "fix/topic",
+		IntegrationRef: "beta",
+	})
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if res.Status != StatusDeleted || !res.Deleted || !res.VerifiedAbsent || res.ExitCode() != ExitOK {
+		t.Fatalf("stale local integration ref must not block cleanup: %+v", res)
+	}
+	out := runGitTest(t, work, "ls-remote", "--heads", "origin", "refs/heads/fix/topic")
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("source branch still advertised: %q", out)
+	}
+}
+
+func TestGitRunnerEndToEndCleanupFetchesLiveIntegrationTip(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	work := filepath.Join(root, "work")
+	merger := filepath.Join(root, "merger")
+	for _, d := range []string{remote, work, merger} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGitTest(t, remote, "init", "--bare", "-q")
+	runGitTest(t, work, "init", "-q")
+	runGitTest(t, work, "config", "user.name", "test")
+	runGitTest(t, work, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(work, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, work, "add", "base.txt")
+	runGitTest(t, work, "commit", "-q", "-m", "base")
+	runGitTest(t, work, "branch", "-M", "beta")
+	runGitTest(t, work, "remote", "add", "origin", remote)
+	runGitTest(t, work, "push", "-q", "origin", "beta")
+
+	runGitTest(t, work, "checkout", "-q", "-b", "fix/topic")
+	if err := os.WriteFile(filepath.Join(work, "topic.txt"), []byte("topic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, work, "add", "topic.txt")
+	runGitTest(t, work, "commit", "-q", "-m", "topic")
+	runGitTest(t, work, "push", "-q", "origin", "fix/topic")
+
+	// A different checkout performs and pushes the merge, so the work repo has
+	// never seen the live beta merge commit or updated remote-tracking ref.
+	runGitTest(t, merger, "clone", "-q", remote, ".")
+	runGitTest(t, merger, "config", "user.name", "test")
+	runGitTest(t, merger, "config", "user.email", "test@example.invalid")
+	runGitTest(t, merger, "checkout", "-q", "-b", "beta", "origin/beta")
+	runGitTest(t, merger, "fetch", "-q", "origin", "refs/heads/fix/topic:refs/remotes/origin/fix/topic")
+	runGitTest(t, merger, "merge", "-q", "--no-ff", "origin/fix/topic", "-m", "merge topic")
+	runGitTest(t, merger, "push", "-q", "origin", "beta")
+
+	res, err := Cleanup(context.Background(), Options{
+		Dir: work, Remote: "origin", SourceBranch: "fix/topic",
+		IntegrationRef: "beta",
+	})
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if res.Status != StatusDeleted || !res.Deleted || !res.VerifiedAbsent || res.ExitCode() != ExitOK {
+		t.Fatalf("cleanup must confirm live remote ancestry: %+v", res)
+	}
+	out := runGitTest(t, work, "ls-remote", "--heads", "origin", "refs/heads/fix/topic")
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("source branch still advertised: %q", out)
 	}
 }
 

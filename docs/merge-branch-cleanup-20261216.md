@@ -1,4 +1,4 @@
-# 合入后删源分支协议（2026-12-16）
+# 合入后删源分支协议（2026-12-16，2026-12-18 修订）
 
 状态：实现于 `internal/branchcleanup` + `bridge branch cleanup`，供所有
 merge lane（beta / 集成分支合入）在合入提交推送成功后调用。本协议只处理
@@ -21,13 +21,21 @@ bridge branch cleanup \
 等价的手工步骤（工具内部顺序，任一步失败都不得跳过后续复核）：
 
 1. **保护分支检查**：`main` / `master` / `beta`、`backup` / `backup/*` /
-   `backup-*`、`live` / `live/*` / `live-*`，以及 `-keep` 追加的名字/glob，
+   `backup-*` / `backup_*` / `*-backup` / `*-backup-*` / `*-backup.*`、
+   `live` / `live/*` / `live-*` / `live_*`，以及 `-keep` 追加的名字/glob，
    还有 `-merged-into` 目标本身，永不删除；命中时直接拒绝（exit 2），不调用
    git。
 2. **预检**：`git ls-remote --heads <remote> refs/heads/<source>`；输出为空
    表示分支已不存在，记为 `already-absent`（exit 0，无需删除）。
-3. **合入证明**：`git merge-base --is-ancestor refs/heads/<source>
-   <merged-into>`；未合入（exit 1）拒绝删除（exit 2），避免误删未合入历史。
+3. **合入证明（实时远端）**：把源分支 tip 与 `-merged-into` 归一化成远端
+   `refs/heads/<target>`（`refs/remotes/<remote>/<target>` 也会映射回远端），
+   用 `git ls-remote --heads <remote> refs/heads/<target>` 读取目标分支**实时
+   tip**，再执行 `git merge-base --is-ancestor <source-tip> <live-target-tip>`。
+   绝不使用可能陈旧的本地 `refs/heads/<target>` / remote-tracking ref 作为
+   合入判据。若本地缺少实时 tip 对象（浅克隆或另一 checkout 推送了合入），
+   执行一次 `git fetch --no-tags <remote> refs/heads/<target>
+   refs/heads/<source>`（只取对象、不改本地分支）后重试祖先检查；未合入
+   （exit 1）拒绝删除（exit 2），fetch/检查基础设施失败显式报 `error`。
 4. **删除**：`git push <remote> --delete refs/heads/<source>`；绝不使用
    `--force` / `-f` / `+refspec`。
 5. **复核**：删除命令成功后再跑一次
@@ -46,12 +54,14 @@ bridge branch cleanup \
 | `pending-delete-denied` | 4 | 删除被拒：源namespace不符/受保护/未合入beta/无法证明（`delete-denied` / `protected-ref` / HTTP 403 / `delete-disabled`） | **不 force、不绕过策略**；按下面「删除被拒处置/上报路径」处理 |
 | `delete-failed` | 1 | 非权限类删除失败（协议/网络/钩子等） | 立即 `lane_notify blocked`（marker `BRANCH-DELETE-FAILED ...`），不得标 done |
 | `verify-failed` | 1 | 删除后 `ls-remote` 仍显示该分支，或复核命令失败 | 立即 `lane_notify blocked`（marker `BRANCH-DELETE-FAILED ... code=verify-failed`），不得标 done |
-| `error` | 1 | 参数/预检/祖先检查基础设施失败 | 修复后重跑；持续失败则 `lane_notify blocked` |
+| `error` | 1 | 参数/预检/目标 ls-remote/祖先检查（含 fetch 重试）基础设施失败 | 修复后重跑；持续失败则 `lane_notify blocked` |
 
 `-json` 输出字段包含 `status`、`source_ref`、`integration_ref`、
-`pre_delete_tip`、`post_delete_tip`、`deleted`、`verified_absent`、
-`denial_code`、`report_marker`、`report_action`；失败输出中的 URL userinfo
-与 token 形状已脱敏。
+`integration_tip`、`pre_delete_tip`、`post_delete_tip`、`deleted`、
+`verified_absent`、`denial_code`、`delete_output`、`report_marker`、
+`report_action`；CLI 基础设施错误也保留 `status` / `ok` / `error` 与同一组
+结果字段（不会丢弃 marker），人类可读输出同样打印 marker/action/删除输出。
+失败输出中的 URL userinfo 与 token 形状已脱敏。
 
 ## 删除被拒（pending-delete-denied）时的处置/上报路径
 
@@ -67,7 +77,7 @@ beta 或合入无法证明（protected ref在部分路径返回 `protected-ref`�
    capability；`bridge branch cleanup` 已把 `status=pending-delete-denied`、
    `denial_code`、删除输出和 `post_delete_tip`（`ls-remote` 证据）写入 JSON。
 2. **结算报告必填节**：在 merge 结算报告新增/填写 `## 合入后删源分支`，至少含：
-   - `source_ref`、`integration_ref`、合入提交 SHA（目标分支头）；
+   - `source_ref`、`integration_ref`、`integration_tip`、合入提交 SHA（目标分支头）；
    - `cleanup_status: pending-delete-denied`（或 `deleted` / `already-absent`）；
    - `denial_code`（如 `delete-denied` / `protected-ref`）与脱敏后的删除输出；
    - `ls-remote` 复核结果（仍存在时的 tip，或删除后的空输出）；
@@ -89,6 +99,7 @@ beta 或合入无法证明（protected ref在部分路径返回 `protected-ref`�
 
 - source_ref: refs/heads/fix/<topic>
 - integration_ref: refs/heads/beta
+- integration_tip: <ls-remote 实测目标分支实时头 SHA>
 - merged_commit: <目标分支合入后头 SHA>
 - cleanup_status: deleted | already-absent | pending-delete-denied
 - delete_command: git push <remote> --delete refs/heads/fix/<topic>
@@ -120,7 +131,9 @@ CGO_ENABLED=0 go build ./cmd/bridge
 ```
 
 单测覆盖：成功删除 + `ls-remote` 复核、分支本来不存在、保护分支
-（main/master/beta/backup/live/自定义 keep）、源=合入目标、未合入拒绝、
-`delete-denied`/`protected-ref`/403/`delete-disabled` 归类为可上报 pending、
-其他删除失败、删除后仍存在、复核命令失败、预检/祖先检查失败、非法分支名、
-输出脱敏，以及真实 git 裸仓端到端删除与保护分支不触碰远端。
+（main/master/beta/backup/ `*-backup-*` /live/自定义 keep）、源=合入目标、
+未合入拒绝、`delete-denied`/`protected-ref`/403/`delete-disabled` 归类为
+可上报 pending、其他删除失败、删除后仍存在、复核命令失败、预检/祖先检查
+失败、非法分支名、输出脱敏，以及真实 git 裸仓端到端删除：本地目标 ref
+陈旧仍按远端实时 tip 删除、另一 checkout 合入后本地缺少实时 tip 对象时
+fetch 重试后删除。

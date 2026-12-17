@@ -72,3 +72,26 @@ func TestBranchCleanupCLIInvalidSourceIsErrorWithJSON(t *testing.T) {
 		t.Fatalf("unexpected body: %+v", body)
 	}
 }
+
+func TestBranchCleanupCLIErrorJSONKeepsExplicitMarker(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := branchMain([]string{"cleanup", "-dir", "/nonexistent", "-remote", "origin", "-source", "fix/topic", "-merged-into", "beta", "-json"}, &out, &errb)
+	if code != 1 {
+		t.Fatalf("code=%d want 1 stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+	var body struct {
+		Status       string `json:"status"`
+		OK           bool   `json:"ok"`
+		Error        string `json:"error"`
+		ReportMarker string `json:"report_marker"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &body); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
+	}
+	if body.Status != "error" || body.OK || body.Error == "" {
+		t.Fatalf("unexpected body: %+v", body)
+	}
+	if !strings.Contains(body.ReportMarker, "BRANCH-DELETE-FAILED") {
+		t.Fatalf("json error must expose report_marker, got %+v", body)
+	}
+}

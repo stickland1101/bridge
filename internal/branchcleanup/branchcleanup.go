@@ -2,8 +2,10 @@
 // protocol.
 //
 // A merge lane must delete its source branch after the merge lands, then
-// verify with ls-remote that the ref is gone. Protected branches (main,
-// master, beta, backup/*, live/*) are never deleted. Most lane capabilities
+// verify with ls-remote that the ref is gone. The merge proof is checked
+// against the live integration tip advertised by ls-remote (fetching missing
+// objects when needed), never a stale local branch ref. Protected branches
+// (main, master, beta, backup*, *-backup*, live*) are never deleted. Most lane capabilities
 // can create/update refs but cannot delete them (the broker answers
 // delete-denied / protected-ref); that is a reportable pending cleanup, not
 // a reason to force-push or weaken policy. Hard failures (delete failed,
@@ -55,9 +57,16 @@ var defaultKeepPatterns = []string{
 	"backup",
 	"backup/*",
 	"backup-*",
+	"backup_*",
+	"*-backup",
+	"*-backup-*",
+	"*-backup.*",
+	"*_backup",
+	"*_backup-*",
 	"live",
 	"live/*",
 	"live-*",
+	"live_*",
 }
 
 // CmdResult is one git invocation result. ExitCode is -1 when git could not
@@ -127,6 +136,7 @@ type Result struct {
 	IntegrationRef string `json:"integration_ref,omitempty"`
 	Protected      bool   `json:"protected,omitempty"`
 	Merged         bool   `json:"merged,omitempty"`
+	IntegrationTip string `json:"integration_tip,omitempty"`
 	PreDeleteTip   string `json:"pre_delete_tip,omitempty"`
 	PostDeleteTip  string `json:"post_delete_tip,omitempty"`
 	Deleted        bool   `json:"deleted"`
@@ -225,21 +235,62 @@ func Cleanup(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.PreDeleteTip = preTip
 
-	// Never delete history that has not been merged into the integration ref.
-	// Check the remote tip from ls-remote rather than the local source ref: the
-	// local branch may already be checked out elsewhere or deleted, while the
-	// remote tip is exactly what the delete command would remove.
-	mb := runner.Run(ctx, opts.Dir, "merge-base", "--is-ancestor", preTip, integrationRef)
+	// Resolve the integration target from live ls-remote output. Merge lanes
+	// often push beta and leave the shared checkout on another branch, so a
+	// stale local refs/heads/beta (or stale remote-tracking ref) must never be
+	// used as the merge proof.
+	integrationRemoteRef := integrationRemoteRef(integrationRef, opts.Remote)
+	ancestryTarget := integrationRef
+	if integrationRemoteRef != "" {
+		live := runner.Run(ctx, opts.Dir, "ls-remote", "--heads", opts.Remote, integrationRemoteRef)
+		if live.ExitCode != 0 {
+			res.Status = StatusError
+			res.ReportMarker = "BRANCH-DELETE-FAILED " + sourceRef + " code=integration-ls-remote-failed"
+			res.ReportAction = "fix git/credential access and confirm the integration branch exists on the remote; report blocked if it persists"
+			res.DeleteOutput = sanitizeOutput(joinOutput(live))
+			return res, fmt.Errorf("git ls-remote integration %s failed: %s", integrationRemoteRef, strings.TrimSpace(res.DeleteOutput))
+		}
+		integrationTip := parseLSRemoteTip(live.Stdout, integrationRemoteRef)
+		if integrationTip == "" {
+			res.Status = StatusError
+			res.ReportMarker = "BRANCH-DELETE-FAILED " + sourceRef + " code=integration-ref-missing"
+			res.ReportAction = "integration target is not advertised by the remote; verify -merged-into and report blocked; do not delete"
+			return res, fmt.Errorf("integration ref %s not found on remote %s; refusing to delete %s", integrationRemoteRef, opts.Remote, sourceRef)
+		}
+		res.IntegrationTip = integrationTip
+		ancestryTarget = integrationTip
+	}
+
+	// Never delete history that has not been merged into the live integration
+	// tip. The local source branch may be elsewhere/absent, and the live
+	// integration commit may not have been fetched into this checkout yet.
+	mb := runner.Run(ctx, opts.Dir, "merge-base", "--is-ancestor", preTip, ancestryTarget)
+	if mb.ExitCode != 0 && mb.ExitCode != 1 && integrationRemoteRef != "" {
+		// Missing objects (shallow clone, another checkout pushed the merge)
+		// are recoverable: fetch the exact live tips from the remote and retry
+		// the ancestry proof once. Fetching does not touch local branches.
+		fetched := runner.Run(ctx, opts.Dir, "fetch", "--no-tags", opts.Remote, integrationRemoteRef, sourceRef)
+		if fetched.ExitCode == 0 {
+			mb = runner.Run(ctx, opts.Dir, "merge-base", "--is-ancestor", preTip, ancestryTarget)
+		} else {
+			mb = CmdResult{
+				ExitCode: fetched.ExitCode,
+				Stdout:   fetched.Stdout,
+				Stderr:   fetched.Stderr,
+				Err:      fetched.Err,
+			}
+		}
+	}
 	if mb.ExitCode != 0 {
 		if mb.ExitCode == 1 {
 			res.Status = StatusSkippedNotMerged
 			res.ReportMarker = "BRANCH-DELETE-REFUSED " + sourceRef + " not-merged-into " + integrationRef
-			res.ReportAction = "source branch is not an ancestor of the integration ref; merge first, do not delete"
+			res.ReportAction = "source branch is not an ancestor of the live integration ref; merge first, do not delete"
 			return res, nil
 		}
 		res.Status = StatusError
 		res.ReportMarker = "BRANCH-DELETE-FAILED " + sourceRef + " code=ancestry-check-failed"
-		res.ReportAction = "verify the source tip is available locally (fetch the source ref explicitly) and the integration ref exists; report blocked if unresolved"
+		res.ReportAction = "verify remote git access and that the source/integration tips can be fetched; report blocked if unresolved"
 		res.DeleteOutput = sanitizeOutput(joinOutput(mb))
 		return res, fmt.Errorf("git merge-base --is-ancestor failed: %s", strings.TrimSpace(res.DeleteOutput))
 	}
@@ -322,6 +373,20 @@ func normalizeIntegrationRef(raw, remote string) string {
 		return "refs/remotes/" + raw
 	}
 	return "refs/heads/" + raw
+}
+
+func integrationRemoteRef(integrationRef, remote string) string {
+	if strings.HasPrefix(integrationRef, "refs/heads/") {
+		return integrationRef
+	}
+	prefix := "refs/remotes/" + remote + "/"
+	if remote != "" && strings.HasPrefix(integrationRef, prefix) {
+		rest := strings.TrimPrefix(integrationRef, prefix)
+		if rest != "" {
+			return "refs/heads/" + rest
+		}
+	}
+	return ""
 }
 
 func validBranchName(b string) bool {

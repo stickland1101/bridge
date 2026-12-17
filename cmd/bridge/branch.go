@@ -63,12 +63,26 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		IntegrationRef: *mergedInto, KeepPatterns: keepPatterns,
 	})
 	if err != nil {
+		if res.Status == "" {
+			res.Status = branchcleanup.StatusError
+		}
 		if *jsonOut {
-			writeJSON(stdout, map[string]any{
-				"status": branchcleanup.StatusError, "ok": false, "error": err.Error(),
-			})
+			type errorResult struct {
+				branchcleanup.Result
+				Error string `json:"error"`
+			}
+			writeJSON(stdout, errorResult{Result: res, Error: err.Error()})
 		} else {
 			fmt.Fprintf(stderr, "bridge branch cleanup: %v\n", err)
+			if res.ReportMarker != "" {
+				fmt.Fprintf(stderr, "report_marker: %s\n", res.ReportMarker)
+			}
+			if res.ReportAction != "" {
+				fmt.Fprintf(stderr, "report_action: %s\n", res.ReportAction)
+			}
+			if res.DeleteOutput != "" {
+				fmt.Fprintf(stderr, "delete_output: %s\n", res.DeleteOutput)
+			}
 		}
 		if res.Status != "" && res.ExitCode() != 0 {
 			return res.ExitCode()
@@ -92,6 +106,9 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 	}
 	fmt.Fprintf(w, "deleted: %v\n", res.Deleted)
 	fmt.Fprintf(w, "verified_absent: %v\n", res.VerifiedAbsent)
+	if res.IntegrationTip != "" {
+		fmt.Fprintf(w, "integration_tip: %s\n", res.IntegrationTip)
+	}
 	if res.PreDeleteTip != "" {
 		fmt.Fprintf(w, "pre_delete_tip: %s\n", res.PreDeleteTip)
 	}
@@ -107,17 +124,21 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 	if res.ReportAction != "" {
 		fmt.Fprintf(w, "report_action: %s\n", res.ReportAction)
 	}
+	if res.DeleteOutput != "" {
+		fmt.Fprintf(w, "delete_output: %s\n", res.DeleteOutput)
+	}
 }
 
 func branchUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: bridge branch cleanup -source BRANCH [flags]
 
 合入后删源分支并复核：
-  1. 保护分支（main/master/beta/backup*/live* 及 -keep）永不删除；
+  1. 保护分支（main/master/beta/backup*/*-backup*/live* 及 -keep）永不删除；
   2. ls-remote 预检源分支，已不存在则视为已清理；
-  3. merge-base --is-ancestor 要求源分支已合入 -merged-into；
+  3. ls-remote 读取目标分支实时 tip，必要时 fetch 缺失对象，
+     merge-base --is-ancestor 要求源分支已合入该实时 tip（不信任陈旧本地 ref）；
   4. git push <remote> --delete <refs/heads/...>（绝不 force）；
-  5. 删除后 ls-remote 复核不存在；失败/仍存在必须上报。
+  5. 删除后 ls-remote 复核不存在；失败/仍存在必须显式上报。
 
 flags:
   -dir DIR             git checkout 目录（默认 .）
