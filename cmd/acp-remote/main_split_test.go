@@ -71,7 +71,7 @@ func TestParseAcpFlags(t *testing.T) {
 	if !f.syncIfMissing || !f.envFile || !f.ensure || !f.pathRewrite || !f.mcpTunnel {
 		t.Fatal("sync-if-missing/env-file/ensure/path-rewrite/mcp-tunnel 默认应为 true")
 	}
-	if f.syncMaxMB != 64 || f.mcpURL != "wss://colab.uglycat.cc/v1/mcp" {
+	if f.syncMaxMB != defaultSyncMaxMB || f.mcpURL != "wss://colab.uglycat.cc/v1/mcp" {
 		t.Fatalf("syncMaxMB/mcpURL = %d/%q", f.syncMaxMB, f.mcpURL)
 	}
 }

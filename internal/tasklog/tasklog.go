@@ -75,6 +75,24 @@ type Record struct {
 	// 复用收据退出的那次运行不启动 agent，只有这两个字段能说明它复用了哪份完成。
 	DispatchID string `json:"dispatch_id,omitempty"`
 	ReceiptID  string `json:"receipt_id,omitempty"`
+	// WorkspaceSync 记录预同步超限降级的诊断（error_code/大小/上限/最大项）。
+	// 降级后会话会继续派发，所以该字段不随任务成功被清空，tasks 仍可追溯。
+	WorkspaceSync *WorkspaceSyncDiagnostic `json:"workspace_sync,omitempty"`
+}
+
+// WorkspaceSyncDiagnostic 是工作区预同步超限降级的机读诊断。
+type WorkspaceSyncDiagnostic struct {
+	ErrorCode    string `json:"error_code"`
+	Error        string `json:"error"`
+	Action       string `json:"action,omitempty"`
+	SizeBytes    int64  `json:"size_bytes,omitempty"`
+	SizeMB       int64  `json:"size_mb,omitempty"`
+	LimitBytes   int64  `json:"limit_bytes,omitempty"`
+	LimitMB      int64  `json:"limit_mb,omitempty"`
+	LargestPath  string `json:"largest_path,omitempty"`
+	LargestBytes int64  `json:"largest_bytes,omitempty"`
+	LargestMB    int64  `json:"largest_mb,omitempty"`
+	Degraded     bool   `json:"degraded,omitempty"`
 }
 
 // Append 追加一条记录。并发写用 flock 串行化；写失败不应影响任务本身，
@@ -226,6 +244,9 @@ func merge(start, end Record) Record {
 	}
 	if end.PeakRSSMB > out.PeakRSSMB {
 		out.PeakRSSMB = end.PeakRSSMB
+	}
+	if end.WorkspaceSync != nil {
+		out.WorkspaceSync = end.WorkspaceSync
 	}
 	if end.Phase == "end" {
 		// end 是最终尝试的权威值：退出码/错误可以为空（成功），不能被

@@ -119,10 +119,17 @@ func BuildWorkspaceManifest(dir string, opt Options) (*WorkspaceManifest, error)
 			}
 			return nil
 		}
+		if !info.IsDir() && IsCoreDumpName(info.Name()) {
+			opt.skip("pattern", p, nil)
+			return nil
+		}
 		if gi != nil && gi.Match(rel, info.IsDir()) {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if info.IsDir() {
 			return nil
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
@@ -155,6 +162,91 @@ func BuildWorkspaceManifest(dir string, opt Options) (*WorkspaceManifest, error)
 	}
 	m.Hash = h
 	return m, nil
+}
+
+// WorkspaceUsage 是预同步前的目录估算结果：与 TarGz/清单使用同一套排除
+// 口径（SkipDirs + 模式 + 根 .gitignore + 非常规/不可读条目跳过 +
+// MaxFileSize），并记录最大项，供超限降级日志与 tasks 诊断使用。
+type WorkspaceUsage struct {
+	TotalBytes   int64
+	Files        int
+	LargestPath  string
+	LargestBytes int64
+	Skipped      SkipStats
+}
+
+// MeasureWorkspace 统计待同步目录会实际打包的体积与最大项（不读文件内容）。
+func MeasureWorkspace(dir string, opt Options) (WorkspaceUsage, error) {
+	var usage WorkspaceUsage
+	if opt.SkipStats == nil {
+		opt.SkipStats = &usage.Skipped
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return usage, fmt.Errorf("archive: 扫描工作区 %s: %w", dir, err)
+	}
+	if !fi.IsDir() {
+		return usage, fmt.Errorf("archive: 工作区不是目录: %s", dir)
+	}
+	gi := LoadGitignore(dir)
+	walkErr := filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			opt.skip("unreadable", p, err)
+			return nil
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil || rel == "." {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == WorkspaceManifestFile {
+			return nil
+		}
+		if _, skip := SkipDirs[info.Name()]; skip {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if SkipPattern(info.Name()) {
+			opt.skip("pattern", p, nil)
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !info.IsDir() && IsCoreDumpName(info.Name()) {
+			opt.skip("pattern", p, nil)
+			return nil
+		}
+		if gi != nil && gi.Match(rel, info.IsDir()) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info.IsDir() {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			opt.skip("nonregular", p, nil)
+			return nil
+		}
+		if opt.MaxFileSize > 0 && info.Size() > opt.MaxFileSize {
+			return nil
+		}
+		usage.TotalBytes += info.Size()
+		usage.Files++
+		if info.Size() > usage.LargestBytes {
+			usage.LargestBytes = info.Size()
+			usage.LargestPath = rel
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return usage, walkErr
+	}
+	return usage, nil
 }
 
 // ComputeHash 对排序后的 entries 求规范化整体摘要。

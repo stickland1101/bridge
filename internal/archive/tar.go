@@ -18,9 +18,10 @@ import (
 // 打包时还会额外读被同步目录根的 .gitignore，与 SkipDirs 合并成最终排除集
 // （见 gitignore.go）；SkipDirs 是硬编码兜底，即使没有 .gitignore 也生效。
 var SkipDirs = map[string]struct{}{
-	"node_modules": {}, ".git": {}, "dist": {}, ".next": {}, ".cache": {},
+	"node_modules": {}, ".git": {}, "dist": {}, "build": {}, ".next": {}, ".cache": {},
 	"__pycache__": {}, ".venv": {}, "venv": {}, ".mypy_cache": {}, ".pytest_cache": {},
-	".turbo": {}, "target": {}, ".gradle": {},
+	".turbo": {}, "target": {}, ".gradle": {}, ".tox": {}, ".parcel-cache": {},
+	".nuxt": {}, ".output": {}, ".svelte-kit": {}, "coverage": {},
 	// 调查 A1 兜底（git-sync-investigation-20261124）：即使目录没有 .gitignore 也排除。
 	// .wrangler 是构建状态（可重建），.dev.vars 含密钥、.secrets 含敏感配置，绝不能外泄。
 	".wrangler": {}, ".dev.vars": {}, ".secrets": {},
@@ -31,7 +32,13 @@ var SkipDirs = map[string]struct{}{
 // SkipNamePatterns 是按文件名模式跳过的条目（目录与文件都适用）。
 // systemd-private-* 是 systemd 的 0700 私有目录：对非 root 不可读，
 // 对工作区同步毫无意义；2026-12-03 事故就是 walk /tmp 时被它们打断。
-var SkipNamePatterns = []string{"systemd-private-*"}
+// 其余是 core dump / 编译缓存等可再生产物；源码文件（如 core.go）不匹配。
+var SkipNamePatterns = []string{
+	"systemd-private-*",
+	"core.[0-9]*", "*.core", "vgcore.*", "core.dump",
+	"*.pyc", "*.pyo", "*.o", "*.obj", "*.a", "*.so", "*.class",
+	"*.swp", "*.tmp", "*.tsbuildinfo", ".DS_Store",
+}
 
 // SkipPattern 判断名字是否命中 SkipNamePatterns。
 func SkipPattern(name string) bool {
@@ -43,12 +50,23 @@ func SkipPattern(name string) bool {
 	return false
 }
 
+// IsCoreDumpName 判断无扩展名的 core dump（Linux 默认名 core）。
+// 只在普通文件上判定：名为 core 的源码目录不能被误排除。
+func IsCoreDumpName(name string) bool {
+	return name == "core"
+}
+
 // ShouldSkipName 汇总固定排除名与模式排除名，供打包、清单、大小估算共用。
 func ShouldSkipName(name string) bool {
 	if _, ok := SkipDirs[name]; ok {
 		return true
 	}
 	return SkipPattern(name)
+}
+
+// ShouldSkipFile 是普通文件的排除口径（目录名排除 + 模式 + 无扩展名 core dump）。
+func ShouldSkipFile(name string) bool {
+	return ShouldSkipName(name) || IsCoreDumpName(name)
 }
 
 // maxExtractFileBytes 是单个解包文件的硬上限。tar 头里的 Size 是攻击者可控的，
@@ -187,6 +205,10 @@ func walk(tw *tar.Writer, dir string, opt Options) error {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if !info.IsDir() && IsCoreDumpName(info.Name()) {
+			opt.skip("pattern", p, nil)
 			return nil
 		}
 		// .gitignore 按相对路径匹配；命中目录时整棵子树跳过。

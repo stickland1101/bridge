@@ -895,9 +895,13 @@ func (c *Client) PushDirBuffered(ctx context.Context, localDir, remoteDir string
 	return c.PushDirStream(ctx, localDir, remoteDir, maxBytes)
 }
 
-// errPushTooLarge 表示 tar.gz 输出已超过 maxBytes。
-// 用它把"超限"从真实的打包/写盘错误里区分出来，好保持旧文案。
-var errPushTooLarge = errors.New("push: tar.gz exceeds size limit")
+// ErrPushTooLarge 表示 tar.gz 输出已超过 maxBytes。
+// 用它把"超限"从真实的打包/写盘错误里区分出来，好保持旧文案；
+// 调用方据此做超限降级（跳过推送继续派发），而不是把整个会话判死。
+var ErrPushTooLarge = errors.New("push: tar.gz exceeds size limit")
+
+// errPushTooLarge 保留旧名兼容包内引用/测试。
+var errPushTooLarge = ErrPushTooLarge
 
 // limitWriter 统计已写字节，超过 max 立即失败（max<=0 表示不限制）。
 // 超限要在压缩过程中就拦住：旧实现是整包压完才比大小，超大工作区照样
@@ -977,8 +981,8 @@ func (c *Client) PushDirStream(ctx context.Context, localDir, remoteDir string, 
 		log.Printf("push: %s skipped %s", localDir, stats)
 	}
 	if err != nil {
-		if errors.Is(err, errPushTooLarge) {
-			return lw.n, fmt.Errorf("目录压缩后超过上限 %d bytes（写到 %d bytes 时中止）", maxBytes, lw.n)
+		if errors.Is(err, ErrPushTooLarge) {
+			return lw.n, fmt.Errorf("目录压缩后超过上限 %d bytes（写到 %d bytes 时中止）: %w", maxBytes, lw.n, ErrPushTooLarge)
 		}
 		return 0, fmt.Errorf("archive %s: %w", localDir, err)
 	}

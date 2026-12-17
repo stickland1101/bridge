@@ -359,6 +359,14 @@ func syncOn(mode, want string) bool {
 // 与本地不一致时重推（见 workspaceNeedsSync）。
 const syncModePushIfManifestMismatch = "push-if-manifest-mismatch"
 
+// defaultSyncMaxMB 是预同步本地估算体积的默认上限（MB）。旧值 64MB 对
+// 真实工作区过小（2026-12-17 334MB 工作区在首个后端就 sync_failed，同
+// trace 重试 7 次全灭）；提高到 512MB，且真正超限时降级跳过而不是判死。
+const defaultSyncMaxMB int64 = 512
+
+// workspaceSyncOverLimitCode 是预同步超限降级写进日志/tasks 的错误分类。
+const workspaceSyncOverLimitCode = "workspace_sync_over_limit"
+
 // workspaceSyncClient 是预同步所需的最小 client 能力，便于单测替换。
 type workspaceSyncClient interface {
 	Stat(ctx context.Context, p string) (client.StatResp, error)
@@ -443,17 +451,7 @@ func workspaceNeedsSync(ctx context.Context, c workspaceSyncClient, localCwd, re
 // 且远端通常不需要（或应由各自工具重建）。
 // 与 internal/archive.SkipDirs 保持一致（.wrangler/.dev.vars/.secrets 是调查 A1 兜底）。
 func syncSkipDir(name string) bool {
-	if archive.SkipPattern(name) {
-		return true
-	}
-	switch name {
-	case ".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
-		".pytest_cache", ".next", "dist", "build", "target", ".cache", ".gradle",
-		".turbo", ".recover", "probe-tmp", ".tools", ".offload-test", ".lease-port",
-		".wrangler", ".dev.vars", ".secrets":
-		return true
-	}
-	return false
+	return archive.ShouldSkipName(name)
 }
 
 // unsafeWorkspaceRoot 判断本地目录是不是“把整个系统目录当工作区”。
@@ -474,34 +472,34 @@ func unsafeWorkspaceRoot(local string) bool {
 	return false
 }
 
-// localDirSize 统计待推送目录大小（排除 syncSkipDir）。
+// localDirUsage 估算待推送目录会实际打包的体积与最大项。使用 archive 的
+// 统一排除口径（SkipDirs/模式/core dump/根 .gitignore/非常规与不可读跳过/
+// 单文件上限），避免估算与 TarGz/manifest 口径漂移。
+func localDirUsage(root string) (archive.WorkspaceUsage, error) {
+	stats := &archive.SkipStats{}
+	usage, err := archive.MeasureWorkspace(root, archive.Options{
+		MaxFileSize: workspaceManifestMaxFileBytes,
+		SkipStats:   stats,
+	})
+	if stats.Any() {
+		fmt.Fprintf(os.Stderr, "[acp-remote] WORKSPACE-SYNC-SKIP local=%s skipped=%s\n", root, stats)
+	}
+	return usage, err
+}
+
+// localDirSize 统计待推送目录大小（bytes，排除规则同 localDirUsage）。
 // 2026-12-03：不可读目录/非常规文件同样只跳过，不能因为 walk 的 EACCES
 // 在 tar 之前就把整次预同步 abort 掉。
 func localDirSize(root string) (int64, error) {
-	var total int64
-	var skipped int
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			skipped++
-			return nil
-		}
-		if info.IsDir() {
-			if path != root && syncSkipDir(info.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !info.Mode().IsRegular() {
-			skipped++
-			return nil
-		}
-		total += info.Size()
-		return nil
-	})
-	if skipped > 0 {
-		fmt.Fprintf(os.Stderr, "[acp-remote] WORKSPACE-SYNC-SKIP local=%s walk-skipped=%d\n", root, skipped)
+	usage, err := localDirUsage(root)
+	return usage.TotalBytes, err
+}
+
+func ceilMB(n int64) int64 {
+	if n <= 0 {
+		return 0
 	}
-	return total, err
+	return (n + (1 << 20) - 1) >> 20
 }
 
 func envOr(k, def string) string {
@@ -1450,7 +1448,7 @@ func parseAcpFlags(args []string) (*acpFlags, error) {
 	queuePriority := fs.Int("queue-priority", 0, "排队优先级（越大越先）")
 	queueDeadline := fs.Duration("queue-deadline", 0, "排队截止时间（从启动起算；0=只用 -wait）")
 	syncMode := fs.String("sync", syncModePushIfManifestMismatch, "工作区同步：none|push|pull|both|push-if-manifest-mismatch（默认会话级按 manifest 判断）")
-	syncMaxMB := fs.Int64("sync-max-mb", 64, "push 前本地目录大小上限（MB，0=不限）")
+	syncMaxMB := fs.Int64("sync-max-mb", defaultSyncMaxMB, "push 前本地目录估算大小上限（MB，0=不限；超限降级跳过并记录）")
 	syncIfMissing := fs.Bool("sync-if-missing", true, "远端 cwd 不存在时先把本地工作区推上去（新 runtime 自愈）")
 	estMB := fs.Int64("est-mb", 0, "远端进程预估常驻内存 MB（0=读 BRIDGE_EST_MB，再按 agent 策略值）")
 	traceFlag := fs.String("trace", "", "trace id（默认随机生成）")
@@ -2302,8 +2300,15 @@ func (r *acpRunner) endAttempt(code int, errText, errCode string) {
 	r.rec.EndedAt = tasklog.NowMS()
 	r.rec.DurMS = time.Since(r.startedAt).Milliseconds()
 	r.rec.ExitCode = code
-	r.rec.Error = errText
-	r.rec.ErrorCode = errCode
+	if errText == "" && errCode == "" && code == 0 && r.rec.WorkspaceSync != nil && r.rec.WorkspaceSync.Degraded {
+		// 预同步超限降级不算任务失败，但把 error_code/大小/上限/最大项留在
+		// tasks 里可追溯；正常成功路径仍保持 error/error_code 为空。
+		r.rec.Error = r.rec.WorkspaceSync.Error
+		r.rec.ErrorCode = r.rec.WorkspaceSync.ErrorCode
+	} else {
+		r.rec.Error = errText
+		r.rec.ErrorCode = errCode
+	}
 	r.rec.PeakRSSMB = r.peakRSS.Load()
 	r.rec.RemotePID = int(r.remotePID.Load())
 	r.rec.StderrTail = r.errTail.String()
@@ -3093,6 +3098,52 @@ func (r *acpRunner) maybePushWorkspace(ctx context.Context, c workspaceSyncClien
 	return r.pushWorkspaceNow(ctx, c, local)
 }
 
+// degradeWorkspaceSync 把预同步超限从致命错误降级为「跳过本次推送、继续
+// 派发」：写明确日志与 tasks 诊断（error_code + 大小 + 上限 + 最大项），
+// 不写远端 manifest（避免把未同步的远端误标成已对齐）。
+func (r *acpRunner) degradeWorkspaceSync(reason string, usage archive.WorkspaceUsage, maxMB int64, pushErr error) {
+	maxBytes := maxMB << 20
+	largestPath := usage.LargestPath
+	if largestPath == "" {
+		largestPath = "-"
+	}
+	sizeMB := ceilMB(usage.TotalBytes)
+	largestMB := ceilMB(usage.LargestBytes)
+	msg := fmt.Sprintf("工作区同步超限已降级跳过（继续派发）: error_code=%s reason=%s size=%dMB(%d bytes) limit=%dMB(%d bytes) largest=%s(%dMB/%d bytes)",
+		workspaceSyncOverLimitCode, reason, sizeMB, usage.TotalBytes, maxMB, maxBytes,
+		largestPath, largestMB, usage.LargestBytes)
+	if pushErr != nil {
+		msg += ": " + pushErr.Error()
+	}
+	diag := &tasklog.WorkspaceSyncDiagnostic{
+		ErrorCode:    workspaceSyncOverLimitCode,
+		Error:        msg,
+		Action:       "skip-package",
+		SizeBytes:    usage.TotalBytes,
+		SizeMB:       sizeMB,
+		LimitBytes:   maxBytes,
+		LimitMB:      maxMB,
+		LargestPath:  largestPath,
+		LargestBytes: usage.LargestBytes,
+		LargestMB:    largestMB,
+		Degraded:     true,
+	}
+	r.rec.WorkspaceSync = diag
+	if r.rec.ErrorCode == "" {
+		r.rec.ErrorCode = diag.ErrorCode
+	}
+	if r.rec.Error == "" {
+		r.rec.Error = diag.Error
+	}
+	fmt.Fprintf(os.Stderr, "[acp-remote] trace=%s WORKSPACE-SYNC-SKIP reason=over-limit action=skip-package error_code=%s size_mb=%d size_bytes=%d limit_mb=%d limit_bytes=%d largest_path=%s largest_mb=%d largest_bytes=%d\n",
+		r.cfg.trace, workspaceSyncOverLimitCode, sizeMB, usage.TotalBytes,
+		maxMB, maxBytes, largestPath, largestMB, usage.LargestBytes)
+	if r.appendTask != nil && r.rec.Phase == "start" {
+		r.rec.Phase = "start"
+		r.appendTask(r.rec)
+	}
+}
+
 // pushWorkspaceNow 无条件把本地工作区推到远端并核对（调用方已经决定要推）。
 // 放置前 checkout 就绪门的“修复一次”也复用它：manifest 一致也可能缺
 // .git，只有真跑一次推送才能确认修不好。
@@ -3104,32 +3155,36 @@ func (r *acpRunner) pushWorkspaceNow(ctx context.Context, c workspaceSyncClient,
 		}
 		local = lman
 	}
-	// localDirSize 返回 bytes；-sync-max-mb 是 MB，必须换算后再比较。
-	sizeBytes, szErr := localDirSize(r.cfg.localCwd)
-	var max int64
-	if r.f.syncMaxMB > 0 {
-		max = r.f.syncMaxMB << 20
-		if szErr == nil && sizeBytes > max {
-			szErr = fmt.Errorf("本地目录 %dMB 超过 -sync-max-mb=%d",
-				(sizeBytes+(1<<20)-1)>>20, r.f.syncMaxMB)
-		}
-	}
-	if szErr == nil {
-		sctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-		fmt.Fprintf(os.Stderr, "[acp-remote] trace=%s WORKSPACE-SYNC-START local=%s remote=%s bytes=%d max=%d\n",
-			r.cfg.trace, r.cfg.localCwd, r.cfg.remoteCwd, sizeBytes, max)
-		_, szErr = c.PushDirStream(sctx, r.cfg.localCwd, r.cfg.remoteCwd, max)
-		cancel()
-		if szErr != nil {
-			szErr = fmt.Errorf("预同步 %s -> %s 失败: %w", r.cfg.localCwd, r.cfg.remoteCwd, szErr)
-		} else {
-			fmt.Fprintf(os.Stderr, "[acp-remote] trace=%s WORKSPACE-SYNC-OK local=%s bytes=%d\n",
-				r.cfg.trace, r.cfg.localCwd, sizeBytes)
-		}
-	}
+	// localDirUsage 返回 bytes；-sync-max-mb 是 MB，必须换算后再比较。
+	usage, szErr := localDirUsage(r.cfg.localCwd)
 	if szErr != nil {
 		return szErr
 	}
+	var max int64
+	if r.f.syncMaxMB > 0 {
+		max = r.f.syncMaxMB << 20
+		if usage.TotalBytes > max {
+			r.degradeWorkspaceSync("local-estimate", usage, r.f.syncMaxMB, nil)
+			return nil
+		}
+	}
+	sctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	fmt.Fprintf(os.Stderr, "[acp-remote] trace=%s WORKSPACE-SYNC-START local=%s remote=%s bytes=%d max=%d largest=%s(%d)\n",
+		r.cfg.trace, r.cfg.localCwd, r.cfg.remoteCwd, usage.TotalBytes, max,
+		usage.LargestPath, usage.LargestBytes)
+	_, pushErr := c.PushDirStream(sctx, r.cfg.localCwd, r.cfg.remoteCwd, max)
+	cancel()
+	if pushErr != nil {
+		if errors.Is(pushErr, client.ErrPushTooLarge) {
+			r.degradeWorkspaceSync("push-stream", usage, r.f.syncMaxMB, pushErr)
+			return nil
+		}
+		return fmt.Errorf("预同步 %s -> %s 失败 (error_code=sync_failed size=%dMB limit=%dMB largest=%s[%dMB]): %w",
+			r.cfg.localCwd, r.cfg.remoteCwd, ceilMB(usage.TotalBytes), r.f.syncMaxMB,
+			usage.LargestPath, ceilMB(usage.LargestBytes), pushErr)
+	}
+	fmt.Fprintf(os.Stderr, "[acp-remote] trace=%s WORKSPACE-SYNC-OK local=%s bytes=%d\n",
+		r.cfg.trace, r.cfg.localCwd, usage.TotalBytes)
 	if err := publishWorkspaceManifest(ctx, c, r.cfg.remoteCwd, local); err != nil {
 		return err
 	}

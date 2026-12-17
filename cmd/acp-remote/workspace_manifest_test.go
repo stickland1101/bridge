@@ -21,6 +21,7 @@ type fakeWorkspaceClient struct {
 	files    map[string][]byte
 	getErr   error
 	pushed   int
+	pushErr  error
 	execCall int
 	execOut  string
 	execCode int
@@ -55,6 +56,9 @@ func (f *fakeWorkspaceClient) PutFile(_ context.Context, dir, name string, data 
 
 func (f *fakeWorkspaceClient) PushDirStream(context.Context, string, string, int64) (int64, error) {
 	f.pushed++
+	if f.pushErr != nil {
+		return 0, f.pushErr
+	}
 	return 123, nil
 }
 
