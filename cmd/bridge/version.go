@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stickland1101/bridge/internal/versiondrift"
@@ -75,6 +76,52 @@ func defaultLocalBinPath() string {
 		return p
 	}
 	return defaultHomePath(".local", "bin", "bridge")
+}
+
+var localDriftCache struct {
+	sync.Mutex
+	at     time.Time
+	report *versiondrift.Report
+}
+
+// localVersionDriftReport is the dash/health hook (interface only, no UI
+// redesign): it probes the four local component copies including the fourth
+// ~/.local/bin/bridge, with a 30s cache so a dashboard refresh never hashes
+// and execs the binaries on every tick.
+func localVersionDriftReport() *versiondrift.Report {
+	localDriftCache.Lock()
+	defer localDriftCache.Unlock()
+	if localDriftCache.report != nil && time.Since(localDriftCache.at) < 30*time.Second {
+		return localDriftCache.report
+	}
+	self := versiondrift.SelfInfo("bridge", Version)
+	ref := &versiondrift.ReferenceInfo{Version: Version, SHA256: self.SHA256, Path: self.Path}
+	exp := versiondrift.Expectation{Version: Version}
+	components := map[string]versiondrift.Component{
+		versiondrift.ComponentBridgeImage: versiondrift.Check(versiondrift.Spec{
+			Name: versiondrift.ComponentBridgeImage, Path: self.Path,
+			Label: "bridge image", Expected: exp,
+		}),
+		versiondrift.ComponentACPRemote: versiondrift.Check(versiondrift.Spec{
+			Name: versiondrift.ComponentACPRemote, Path: defaultACPRemotePath(),
+			Label: "acp-remote", Expected: exp,
+		}),
+		versiondrift.ComponentLeaseBin: versiondrift.Check(versiondrift.Spec{
+			Name: versiondrift.ComponentLeaseBin, Path: defaultLeaseBinPath(),
+			Label: "/opt/bridge-bin/bridge", Expected: exp,
+		}),
+		versiondrift.ComponentLocalBin: versiondrift.Check(versiondrift.Spec{
+			Name: versiondrift.ComponentLocalBin, Path: defaultLocalBinPath(),
+			Label: "~/.local/bin/bridge", Expected: exp,
+		}),
+		versiondrift.ComponentColabHarness: versiondrift.Check(versiondrift.Spec{
+			Name: versiondrift.ComponentColabHarness, Label: "colab harness",
+		}),
+	}
+	report := versiondrift.NewReport(time.Now(), Version, ref, components)
+	localDriftCache.report = &report
+	localDriftCache.at = time.Now()
+	return localDriftCache.report
 }
 
 // runVersionDrift produces the drift report and returns the process exit code:

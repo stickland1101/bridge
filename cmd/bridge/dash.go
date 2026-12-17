@@ -208,6 +208,7 @@ func cmdDash(args []string) {
 		LegacyStateWriter:     *legacyStateWriter,
 		QueuePath:             *queuePath,
 		Version:               "v" + Version,
+		VersionDrift:          localVersionDriftReport,
 		AdminStore:            adminStore,
 		LogStore:              logStore,
 		TrustProxy:            *trustProxy,
