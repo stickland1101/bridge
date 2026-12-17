@@ -3621,10 +3621,9 @@ func (r *acpRunner) handleSessionResult(c *client.Client, res sessionclient.Resu
 	}
 	// 租约级传输死亡（1006 预算耗尽 / resume_expired）：不判死，先迁移。
 	// 会话文件已在控制面持续同步，换一条健康租约 session/load 就能续跑；
-	// codeg 侧的 ACP 会话不中断（acp-remote 不退出）。
-	// Until strict takeover is wired, fail closed rather than fall into
-	// the legacy migration path with an unbound client.
-	if !r.strictGitPlacement() && res.Migratable && (res.ErrorCode == "stdin_offset_gap" || r.migrationOn()) {
+	// codeg 侧的 ACP 会话不中断（acp-remote 不退出）。严格放置模式走自己的
+	// 已验签租约准备（prepareMigrationPlacement），绝不落到旧租约路径。
+	if res.Migratable && (res.ErrorCode == "stdin_offset_gap" || r.migrationOn()) {
 		if r.f.verbose {
 			fmt.Fprintf(os.Stderr, "[acp-remote] %s 租约死亡，转入会话迁移 (trace=%s code=%s): %s\n",
 				b.Name, r.cfg.trace, res.ErrorCode, res.Reason)

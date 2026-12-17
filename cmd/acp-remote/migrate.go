@@ -887,6 +887,49 @@ func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.
 	return c, argv, envPath, nil
 }
 
+// prepareMigrationPlacement prepares a migration destination through the
+// strict Git placement path: prove the concrete lease, push the workspace,
+// install the MCP tunnel, then mint a capability bound to that lease and gate
+// the checkout with it. Unlike prepareMigrationLease it never publishes the
+// client or MCP wrapper before the takeover succeeds, and it syncs Pi auth only
+// to this verified lease (never SyncAll's rotating pool).
+func (r *acpRunner) prepareMigrationPlacement(ctx context.Context, target preflight.Target) (*gitPlacement, []string, error) {
+	p, err := r.connectGitPlacement(ctx, &target)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.forcePushWorkspace(ctx, p.client); err != nil {
+		r.discardGitPlacement(p, "migration-workspace-push-failed")
+		return nil, nil, fmt.Errorf("workspace push: %w", err)
+	}
+	if r.f != nil && r.f.mcpTunnel {
+		eff, merr := ensureMCPTunnel(ctx, p.client, r.f.mcpURL, r.f.mcpSecret, r.f.mcpWrapper, r.f.verbose)
+		if merr != nil {
+			r.discardGitPlacement(p, "migration-mcp-tunnel-failed")
+			r.logf("MIGRATE-MCP-TUNNEL-ERR trace=%s to=%s err=%v", r.cfg.trace, target.Lease.Backend, merr)
+			return nil, nil, fmt.Errorf("mcp tunnel prepare: %w", merr)
+		}
+		p.mcpWrapper = eff
+		r.logf("MIGRATE-MCP-TUNNEL-OK trace=%s to=%s eff=%s", r.cfg.trace, target.Lease.Backend, eff)
+	}
+	if err := r.prepareGitPlacement(ctx, target, p); err != nil {
+		r.discardGitPlacement(p, "migration-placement-prepare-failed")
+		return nil, nil, err
+	}
+	return p, p.argv(r.f), nil
+}
+
+// cleanupMigrationAttempt settles the per-attempt resources: a placement that
+// did not take over is discarded (its env and pending capability), while a
+// legacy attempt keeps the old env-file deletion.
+func (r *acpRunner) cleanupMigrationAttempt(c *client.Client, envPath string, p *gitPlacement) {
+	if p != nil {
+		r.discardGitPlacement(p, "migration-attempt-settled")
+		return
+	}
+	cleanupEnvFile(c, envPath)
+}
+
 // migrateSession 在租约级传输死亡后把会话迁到健康租约继续跑。
 //
 // 返回 (最终结果, 最终 client, fatal)。fatal 非空表示预算耗尽——此时任务
@@ -1007,7 +1050,19 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			startEvent(tgtName)
 		}
 		step := time.Now()
-		c, argv, envPath, err := r.prepareMigrationLease(r.ctx, target)
+		var c *client.Client
+		var argv []string
+		var envPath string
+		var placement *gitPlacement
+		var err error
+		if r.strictGitPlacement() {
+			placement, argv, err = r.prepareMigrationPlacement(r.ctx, target)
+			if placement != nil {
+				c = placement.client
+			}
+		} else {
+			c, argv, envPath, err = r.prepareMigrationLease(r.ctx, target)
+		}
 		if err != nil {
 			r.logf("MIGRATE-PREPARE-ERR trace=%s to=%s err=%v", r.cfg.trace, tgtName, err)
 			r.migrateEvent("prepare", curName, tgtName, time.Since(step), err.Error(), true)
@@ -1021,7 +1076,7 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		degraded := false
 		s := r.currentSyncer()
 		if fullLoad && s == nil {
-			cleanupEnvFile(c, envPath)
+			r.cleanupMigrationAttempt(c, envPath, placement)
 			r.logf("MIGRATE-LOAD-FAILED trace=%s to=%s err=stdin offset gap requires a session syncer", r.cfg.trace, tgtName)
 			ledger.bumpLease()
 			continue
@@ -1033,7 +1088,7 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			if perr != nil {
 				r.logf("MIGRATE-SESSION-PUSH-ERR trace=%s to=%s err=%v", r.cfg.trace, tgtName, perr)
 				r.migrateEvent("push-session", curName, tgtName, time.Since(step), perr.Error(), true)
-				cleanupEnvFile(c, envPath)
+				r.cleanupMigrationAttempt(c, envPath, placement)
 				ledger.bumpLease()
 				cur, curName = c, tgtName
 				continue
@@ -1123,7 +1178,14 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			}
 			attemptCfg := cfg
 			attemptCfg.loadBudget = clampTimeout(cfg.loadBudget, deadline)
+			prevWrapper, _ := r.mcpWrapperEffective.Load().(string)
+			if placement != nil && placement.mcpWrapper != "" {
+				r.mcpWrapperEffective.Store(placement.mcpWrapper)
+			}
 			att, mres, mc = r.takeoverLease(c, argv, envPath, tgtName, in, resume, attemptCfg, fullLoad, proof, repush)
+			if !att.ok && placement != nil {
+				r.mcpWrapperEffective.Store(prevWrapper)
+			}
 			// takeoverLease 自己跑过降级（把目标端会话换成空会话）后就没有
 			// 可重试的原始会话了，只能换租约。
 			degradedTried := att.degraded
@@ -1160,7 +1222,11 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 				break
 			}
 		}
-		cleanupEnvFile(c, envPath)
+		if att.ok && placement != nil {
+			r.activateGitPlacement(placement)
+		} else {
+			r.cleanupMigrationAttempt(c, envPath, placement)
+		}
 
 		if att.ok {
 			// session/load 真的成功了：会话已在新租约上重建，这才是 resumed。

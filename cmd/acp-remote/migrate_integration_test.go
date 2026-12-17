@@ -582,12 +582,37 @@ func (fx *migrationFixture) write(t *testing.T, line string) {
 	}
 }
 
+// alignSeedHeaderID rewrites the first session header's id to the id the
+// runner is actually serving. Delivery proof refuses an uploaded transcript
+// whose header names another session; seed callers only care about turn state.
+func alignSeedHeaderID(content, sid string) string {
+	line, rest, ok := strings.Cut(content, "\n")
+	if !ok || sid == "" {
+		return content
+	}
+	var hdr map[string]any
+	if json.Unmarshal([]byte(line), &hdr) != nil || hdr["type"] != "session" {
+		return content
+	}
+	hdr["id"] = sid
+	raw, err := json.Marshal(hdr)
+	if err != nil {
+		return content
+	}
+	return string(raw) + "\n" + rest
+}
+
 func (fx *migrationFixture) seed(t *testing.T, content string) {
 	t.Helper()
 	s := fx.r.currentSyncer()
 	if s == nil {
 		t.Fatal("没有同步器")
 	}
+	// The transcript header must name the session the runner is serving:
+	// delivery proof binds the uploaded snapshot to (lease, sid) and refuses
+	// a file whose header id differs. Seed callers only care about the tail
+	// (turn state), so align the header with the adapter's real session id.
+	content = alignSeedHeaderID(content, s.sid)
 	if err := sessionfile.WriteLocal(s.localPath, []byte(content)); err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +666,7 @@ func TestMigrationDoesNotReplayCompletedTurn(t *testing.T) {
 	adapter := adapterScript(t, t.TempDir())
 	fx := newMigrationFixture(t, adapter)
 	defer fx.finish(t)
-	sid := "sid-resume"
+	sid := "sid-int"
 	fx.seed(t, `{"type":"session","id":"`+sid+`","cwd":"`+fx.remote+`"}`+"\n"+
 		`{"type":"message","message":{"role":"user","content":[{"type":"text","text":"PROMPT-ONE"}]}}`+"\n"+
 		`{"type":"message","message":{"role":"assistant","stopReason":"end_turn","content":[{"type":"text","text":"done"}]}}`+"\n")
@@ -692,7 +717,7 @@ func TestMigrationGetsFreshBudgetAfterSecondLeaseDies(t *testing.T) {
 		return []preflight.Target{b.target, leaseC.target}
 	})
 	t.Cleanup(func() { _ = fx.inW.Close() })
-	sid := "sid-resume"
+	sid := "sid-int"
 	fx.seed(t, `{"type":"session","id":"`+sid+`","cwd":"`+fx.remote+`"}`+"\n"+
 		`{"type":"message","message":{"role":"assistant","stopReason":"end_turn","content":[{"type":"text","text":"done"}]}}`+"\n")
 	fx.leaseA.kill()

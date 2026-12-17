@@ -177,7 +177,9 @@ func TestDeferredSessionNewFrameIsSingleLineNDJSON(t *testing.T) {
 	fx := newDeferredFixture(t, adapter, func(int, preflight.Target) []preflight.Target {
 		return nil
 	})
-	t.Cleanup(func() { _ = fx.inW.Close() })
+	// Wait for the dispatch loop before TempDir cleanup: closing stdin alone
+	// leaves background writers racing RemoveAll ("directory not empty").
+	t.Cleanup(func() { fx.stop(t) })
 	writeIndentedInitializeCache(t, filepath.Base(adapter))
 
 	fx.write(t, `{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"`+fx.remote+`","mcpServers":[]}}`)
