@@ -32,10 +32,22 @@
    `git ls-remote` 返回 403。即使把 provisioning 部署到新租约，若 bootstrap 没有逐仓
    capability/lease token map，其余三个仓仍会按单仓降级为 `auth_or_403`。
 
+### 为什么表现为新租约 Gate0 BLOCKED
+
+bridge `main`（`4c29f40`）已含 `c2ef67a`（`2026-12-17 08:11 UTC`，
+`fix(checkout-gate): skip unsafe roots, allow empty workspaces, self-heal bad quarantine`）：
+`cmd/acp-remote/main.go` 对“空工作区缺 `.git`”打印
+`DISPATCH-CHECKOUT-ALLOW-EMPTY` 并降级放行，测试
+`TestCheckoutGateAllowsEmptyWorkspace` 明确要求空工作区不重推、不隔离。该策略的前置
+假设是“租约 provisioning/cred clone 会准备 `/work/<repo>`”；当 colab-lab 部署的
+`main` 还缺 `af5361d` 时，空租约不再被 `checkout_not_ready` 隔离，而是被派发给
+lane，随后 lane 在 Gate0 发现 `/work/<repo>` 无 `.git` 并结算 BLOCKED。
+
 因此本 lane 不能从 bridge 仓修根因：修复代码在 `stickland1101/colab-lab`，本 lane
-capability 对 `colab-lab` 403，且按约束不直推 `main`、只推自己的 fix 分支。应在
-colab-lab 侧合并 `beta` 到 `main`（含 `af5361d`/`6d1c959`）并重建/重启 admin 镜像，
-同时配置四仓逐仓 capability。
+capability 对 `colab-lab` 403，且按约束不直推 `main`、只推自己的 fix 分支。
+在 bridge 侧重新收紧空工作区门会回退 `c2ef67a` 的既有设计与测试，且仍无法凭空
+产生 `.git` checkout。应在 colab-lab 侧合并 `beta` 到 `main`（含
+`af5361d`/`6d1c959`）并重建/重启 admin 镜像，同时配置四仓逐仓 capability。
 
 ## 假设表（probe 证据）
 
