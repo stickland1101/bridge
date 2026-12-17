@@ -743,10 +743,17 @@ func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.
 	// bound to that lease. Do not replace the active handle until the new env
 	// file is uploaded: a failed attempt must leave the serving lease's
 	// capability intact while the migration loop retries.
-	envPairs, newHandle, cerr := r.issueDispatchCredentialHandle(ctx, target, envPairs)
+	envPairs, newHandle, degradedCred, degradeReason, cerr := r.issueMigrationCredentialHandle(ctx, target, envPairs)
 	if cerr != nil {
 		r.discardDispatchHandle(newHandle, "migration-capability-unavailable")
 		return c, nil, "", fmt.Errorf("capability-only: %w", cerr)
+	}
+	if degradedCred {
+		// Keep the original session moving: no new capability replaces the
+		// active handle and no static credential is injected. This is an
+		// explicit degraded migration, not a budget-exhausted fatal path.
+		r.logf("MIGRATE-CRED-DEGRADED trace=%s to=%s reason=%s", r.cfg.trace, migrationTargetName(target), degradeReason)
+		r.migrateEvent("cred-degraded", "", migrationTargetName(target), 0, degradeReason, true)
 	}
 	argv, envPath, err := buildArgv(ctx, c, r.f.adapter, r.f.adapterArgs, envPairs, r.f.envFile, r.cfg.trace)
 	if err != nil {

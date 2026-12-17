@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -662,6 +663,73 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 		r.cfg.trace, h.ID, h.Lane, h.Backend, h.Lease, h.Repo, len(h.Grants),
 		h.ExpiresAt.Format(time.RFC3339), h.MaxExpiresAt.Format(time.RFC3339))
 	return out, h, nil
+}
+
+// migrationCredentialDegradeReason recognizes failures where the parent
+// lease binding cannot supply complete admitted lease/backend/lane
+// coordinates (for example a session resumed against a broker that added
+// lease-bound dispatch). Migration treats these as an explicit credential
+// degradation instead of burning its lease budget and killing the session.
+func migrationCredentialDegradeReason(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	var denial *credbroker.Denial
+	if errors.As(err, &denial) && denial.Code == credbroker.CodeLeaseMismatch {
+		reason := strings.TrimSpace(denial.Hint)
+		if reason == "" {
+			reason = "capability lease binding mismatch"
+		}
+		return reason, true
+	}
+	msg := err.Error()
+	for _, needle := range []string{
+		"resolve parent lease binding",
+		"parent capability is not bound to a lease",
+		"admitted lease and backend are required",
+		"admitted lease, backend and lane are required",
+		"capability is not bound to the admitted lease and backend",
+		"lease capability unavailable",
+		"lease token file",
+	} {
+		if strings.Contains(msg, needle) {
+			return needle, true
+		}
+	}
+	return "", false
+}
+
+// degradedMigrationCredentialEnv is the explicit no-capability environment for
+// a migration whose lease coordinates could not be completed. It keeps the
+// managed dispatch keys and static credential pointers out of the lane so the
+// session survives without silently falling back to a stale upstream token.
+func degradedMigrationCredentialEnv(baseEnv []string) []string {
+	out := withoutDispatchEnv(baseEnv)
+	out, _ = stripStaticCredentialEnv(out)
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
+// issueMigrationCredentialHandle is the migration-specific wrapper around
+// issueDispatchCredentialHandle. Missing/incomplete lease coordinates become
+// an explicit degradation (base env with managed keys stripped, no handle)
+// rather than an error that would make the migration loop consume its lease
+// budget and report budget_exhausted.
+func (r *acpRunner) issueMigrationCredentialHandle(ctx context.Context, target preflight.Target, baseEnv []string) ([]string, *credbroker.DispatchHandle, bool, string, error) {
+	envPairs, h, err := r.issueDispatchCredentialHandle(ctx, target, baseEnv)
+	if err != nil {
+		if reason, ok := migrationCredentialDegradeReason(err); ok {
+			r.discardDispatchHandle(h, "migration-capability-degraded")
+			return degradedMigrationCredentialEnv(baseEnv), nil, true, reason, nil
+		}
+		return nil, nil, false, "", err
+	}
+	if r.credDispatch != nil && h == nil {
+		return envPairs, nil, true, "dispatch credential unavailable", nil
+	}
+	return envPairs, h, false, "", nil
 }
 
 // discardDispatchHandle revokes a handle that was issued for an attempt that

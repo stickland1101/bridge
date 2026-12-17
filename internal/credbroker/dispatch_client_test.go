@@ -253,3 +253,42 @@ func TestAdminClientDeriveFromLeaseSendsRepoBinding(t *testing.T) {
 		t.Fatalf("handle repo = %q, want declared binding", h.Repo)
 	}
 }
+
+// A missing lane is completed from the parent binding, just like lease and
+// backend, before the derived capability hits the admitted-binding check.
+func TestDeriveFromLeaseCompletesMissingLaneFromParent(t *testing.T) {
+	mux := http.NewServeMux()
+	var gotLane string
+	mux.HandleFunc("/v1/capability/self", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"repo": "stickland1101/bridge.git", "lane": "lane-parent",
+			"lease": "lease-cred", "backend": "pi-remote", "kind": "git",
+		})
+	})
+	mux.HandleFunc("/v1/lease/derive", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Lane string `json:"lane"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotLane = req.Lane
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token": "cbt_child", "id": "cap-child",
+			"expires_at":     time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"max_expires_at": time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339),
+			"repo":           "stickland1101/bridge.git", "lane": "lane-parent",
+			"lease": "lease-cred", "backend": "pi-remote", "kind": "git", "derived_from": "cap-parent",
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := newAdminClientForURL(srv.URL, nil)
+	if _, err := c.DeriveFromLease(context.Background(), "cbt_parent", DispatchSpec{
+		Trace: "trace-1", Lane: "", Repo: "stickland1101/bridge.git",
+	}); err != nil {
+		t.Fatalf("DeriveFromLease with missing lane: %v", err)
+	}
+	if gotLane != "lane-parent" {
+		t.Fatalf("derive lane = %q, want parent lane-parent", gotLane)
+	}
+}

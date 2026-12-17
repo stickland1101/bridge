@@ -207,7 +207,7 @@ func (c *AdminClient) DeriveFromLease(ctx context.Context, parentToken string, s
 		return nil, err
 	}
 	resolved := spec
-	if strings.TrimSpace(resolved.Lease) == "" || strings.TrimSpace(resolved.Backend) == "" {
+	if strings.TrimSpace(resolved.Lease) == "" || strings.TrimSpace(resolved.Backend) == "" || strings.TrimSpace(resolved.Lane) == "" {
 		parent, perr := c.ParentBinding(ctx, parentToken)
 		if perr != nil {
 			return nil, fmt.Errorf("cred-dispatch: resolve parent lease binding: %w", perr)
@@ -222,6 +222,9 @@ func (c *AdminClient) DeriveFromLease(ctx context.Context, parentToken string, s
 			return nil, &Denial{Code: CodeLeaseMismatch, Hint: "capability is not bound to the admitted lease and backend"}
 		}
 		resolved.Lease, resolved.Backend = parent.Lease, parent.Backend
+		if strings.TrimSpace(resolved.Lane) == "" {
+			resolved.Lane = parent.Lane
+		}
 	}
 	if err := checkAdmittedBinding(resolved.Lease, resolved.Backend, resolved.Lane); err != nil {
 		return nil, err
