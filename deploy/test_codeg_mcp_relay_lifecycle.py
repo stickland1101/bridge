@@ -16,6 +16,7 @@ import os
 import queue
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -114,6 +115,40 @@ class PeakAndMetricsTest(unittest.TestCase):
                       self.logs[-1])
         m.log_reject("bad-cwd", "cwd-2", now=122.6)
         self.assertEqual(self.logs[-1], "cwd-2")
+
+    def test_metrics_zero_window_logs_every_event(self):
+        m.METRICS.reset(window=0.0)
+        m.log_reject("bad-args", "zero-reject-1", now=1)
+        m.log_reject("bad-args", "zero-reject-2", now=2)
+        m.log_reclaim("idle-timeout", "zero-reclaim-1", now=3)
+        self.assertEqual(self.logs,
+                         ["zero-reject-1", "zero-reject-2", "zero-reclaim-1"])
+        snap = m.METRICS.snapshot()
+        self.assertEqual(snap["rejected_total"], 2)
+        self.assertEqual(snap["reclaimed_total"], 1)
+        self.assertEqual(snap["log_suppressed_total"], 0)
+
+    def test_phase_groups_headroom_and_idle_metrics(self):
+        lim = m.ConnLimiter(2)
+        empty = m.format_metrics(lim)
+        for field in ("stats active=0 limit=2 peak=0 headroom=2 peak_headroom=2 "
+                      "handshake=0 relaying=0 closing=0"):
+            self.assertIn(field, empty)
+        t1, t2 = lim.acquire(), lim.acquire()
+        lim.set_phase(t1, "relaying")
+        lim.set_phase(t2, "closing")
+        st = lim.stats()
+        self.assertEqual((st["active"], st["handshake"], st["relaying"],
+                          st["closing"], st["peak"]), (2, 0, 1, 1, 2))
+        busy = m.format_metrics(lim)
+        self.assertIn("headroom=0", busy)
+        self.assertIn("peak_headroom=0", busy)
+        self.assertIn("relaying=1", busy)
+        self.assertIn("closing=1", busy)
+        lim.release(t1)
+        self.assertEqual(lim.stats()["relaying"], 0)
+        lim.release(t2)
+        self.assertEqual(lim.snapshot(), (0, 2))
 
     def test_reclaim_counters_and_aggregation(self):
         m.log_reclaim("idle-timeout", "reclaim-0", now=200)
@@ -385,6 +420,79 @@ class LeakPathReclaimTest(_RelayFixture):
         finally:
             cli.close()
             th.join(2)
+
+
+class ProcessGroupCleanupTest(_RelayFixture):
+    @staticmethod
+    def _pid_gone(pid):
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                state = f.read().rsplit(")", 1)[1].split()[0]
+            return state == "Z"
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+
+    def test_stop_child_kills_group_descendants_without_cross_group(self):
+        leader_file = os.path.join(self.tmp.name, "leader.pid")
+        desc_file = os.path.join(self.tmp.name, "desc.pid")
+        script = os.path.join(self.tmp.name, "group-leader.py")
+        with open(script, "w") as f:
+            f.write(
+                "import os, signal, subprocess, sys, time\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "p = subprocess.Popen([sys.executable, '-c',\n"
+                "  'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+                "open(%r, 'w').write(str(os.getpid()))\n"
+                "open(%r, 'w').write(str(p.pid))\n"
+                "time.sleep(60)\n" % (leader_file, desc_file))
+        child = subprocess.Popen([sys.executable, script],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=self.errlog, start_new_session=True)
+        unrelated = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"])
+        old_grace = m.CHILD_EXIT_GRACE
+        try:
+            deadline = time.time() + 5
+            while time.time() < deadline and not (
+                    os.path.exists(leader_file) and os.path.exists(desc_file)):
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(leader_file), "leader 未就绪")
+            self.assertTrue(os.path.exists(desc_file), "descendant 未就绪")
+            with open(leader_file) as f:
+                leader_pid = int(f.read().strip())
+            with open(desc_file) as f:
+                desc_pid = int(f.read().strip())
+            self.assertEqual(leader_pid, child.pid)
+            m.CHILD_EXIT_GRACE = 0.25
+            started = time.monotonic()
+            rc = m.stop_child(child, graceful=False)
+            self.assertIsNotNone(rc)
+            self.assertLess(time.monotonic() - started, 2.0)
+            deadline = time.time() + 3
+            while time.time() < deadline and not self._pid_gone(desc_pid):
+                time.sleep(0.05)
+            self.assertTrue(self._pid_gone(desc_pid),
+                            "子进程组后代必须随组回收，不能残留占 pids/管道")
+            self.assertIsNone(unrelated.poll(),
+                              "killpg 不得误杀其他进程组的进程")
+        finally:
+            m.CHILD_EXIT_GRACE = old_grace
+            if unrelated.poll() is None:
+                unrelated.terminate()
+                try:
+                    unrelated.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    unrelated.kill()
+                    unrelated.wait(timeout=2)
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, 9)
+                except ProcessLookupError:
+                    pass
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
 
 
 class ConcurrentAdmissionTest(_RelayFixture):

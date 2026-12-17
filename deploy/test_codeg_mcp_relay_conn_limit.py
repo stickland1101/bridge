@@ -11,6 +11,7 @@ child 先退出而 client 保持连接不断开时，pump 必须被 shutdown 唤
 Run:  python3 deploy/test_codeg_mcp_relay_conn_limit.py
   or: python3 -m unittest discover -s deploy -p 'test_codeg_mcp_relay_conn_limit.py'
 """
+import errno
 import importlib.util
 import json
 import os
@@ -20,6 +21,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location(
@@ -52,6 +54,27 @@ class ParseMaxConnTest(unittest.TestCase):
 
     def test_hard_cap(self):
         self.assertEqual(m.parse_max_conn("99999"), m.MAX_CONN_HARD_CAP)
+
+
+class ReadLineTest(unittest.TestCase):
+    def test_exact_limit_and_oversize(self):
+        srv, cli = socket.socketpair()
+        try:
+            cli.sendall(b"abc\nxyz")
+            frame, rest = m.read_line(srv, b"", 4, 2.0, 16)
+            self.assertEqual(frame, b"abc\n")
+            self.assertEqual(rest, b"xyz")
+        finally:
+            srv.close()
+            cli.close()
+        srv, cli = socket.socketpair()
+        try:
+            cli.sendall(b"abcd\n")
+            with self.assertRaises(ValueError):
+                m.read_line(srv, b"", 4, 2.0, 2)
+        finally:
+            srv.close()
+            cli.close()
 
 
 class ConnLimiterTest(unittest.TestCase):
@@ -95,9 +118,9 @@ class ConnLimiterTest(unittest.TestCase):
 
     def test_thread_budget_is_observability_only(self):
         self.assertEqual(m.RELAY_BASE_THREADS, 1)
-        self.assertEqual(m.THREADS_PER_CONN, 2)
-        self.assertEqual(m.relay_thread_budget(24), 49)  # 1 + 2*24
-        self.assertEqual(m.relay_thread_budget(64), 129)  # 1 + 2*64
+        self.assertEqual(m.THREADS_PER_CONN, 1)
+        self.assertEqual(m.relay_thread_budget(24), 25)  # 1 + 1*24
+        self.assertEqual(m.relay_thread_budget(64), 65)  # 1 + 1*64
 
     def test_release_recycles_slot(self):
         lim = m.ConnLimiter(1)
@@ -238,7 +261,91 @@ class AdmitConnectionTest(unittest.TestCase):
         self.assertIn("too many connections", lines[0])
         self.assertIn("active=24", lines[0])
         self.assertIn("limit=24", lines[0])
-        self.assertIn("thread_budget=49", lines[0])
+        self.assertIn("thread_budget=25", lines[0])
+
+    def test_default_64_admitted_65th_rejected_and_disconnect_readmits(self):
+        """默认上限 64：64 条准入、第 65 条拒绝，断开一条后新的立即准入。"""
+        lines = []
+        orig_log = m.log
+        m.log = lines.append
+        lim = m.ConnLimiter(m.DEFAULT_MAX_CONN)
+        socks = []
+        tokens = []
+        try:
+            for i in range(64):
+                srv, cli = socket.socketpair()
+                socks.append((srv, cli))
+                tok = m.admit_connection(lim, ("127.0.0.1", 52000 + i), srv)
+                self.assertIsNotNone(tok, "第 %d 条连接不得被拒" % (i + 1))
+                tokens.append(tok)
+            srv65, cli65 = socket.socketpair()
+            socks.append((srv65, cli65))
+            self.assertIsNone(m.admit_connection(lim, ("127.0.0.1", 52999), srv65))
+            cli65.settimeout(2)
+            self.assertEqual(cli65.recv(16), b"")
+            self.assertEqual(lim.snapshot(), (64, 64))
+            # 模拟一条连接断开回收：空出的槽位必须立刻可再次准入。
+            dropped = tokens.pop(0)
+            self.assertTrue(lim.release(dropped))
+            srv66, cli66 = socket.socketpair()
+            socks.append((srv66, cli66))
+            replacement = m.admit_connection(lim, ("127.0.0.1", 53000), srv66)
+            self.assertIsNotNone(replacement, "断开回收后新连接应可准入")
+            tokens.append(replacement)
+            self.assertEqual(lim.snapshot(), (64, 64))
+            srv67, cli67 = socket.socketpair()
+            socks.append((srv67, cli67))
+            self.assertIsNone(m.admit_connection(lim, ("127.0.0.1", 53001), srv67))
+        finally:
+            m.log = orig_log
+            for srv, cli in socks:
+                srv.close()
+                cli.close()
+            for t in tokens:
+                lim.release(t)
+        self.assertEqual(lim.snapshot(), (0, 64))
+        self.assertIn("active=64", lines[0])
+        self.assertIn("limit=64", lines[0])
+        self.assertIn("headroom=0", lines[0])
+        self.assertIn("reason=too-many-connections", lines[0])
+
+    def test_dispatch_thread_start_failure_releases_slot_without_join(self):
+        """回归：线程启动失败必须归还槽位并关闭连接，不得 join 未启动线程。"""
+        class FailingThread:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                raise RuntimeError("fixture: thread budget exhausted")
+
+        lines = []
+        orig_log = m.log
+        orig_thread = m.threading.Thread
+        m.log = lines.append
+        m.threading.Thread = FailingThread
+        lim = m.ConnLimiter(1)
+        srv, cli = socket.socketpair()
+        snap = None
+        try:
+            ok = m.dispatch_connection(lim, srv, ("127.0.0.1", 54000), None)
+            self.assertFalse(ok)
+            self.assertEqual(lim.snapshot(), (0, 1), "启动失败也必须回收槽位")
+            self.assertEqual(lim.stats()["released_total"], 1)
+            cli.settimeout(2)
+            self.assertEqual(cli.recv(16), b"", "启动失败的连接必须关闭")
+            # 回收后下一条仍能准入（旧版会永久漏槽）。
+            again = lim.acquire()
+            self.assertIsNotNone(again)
+            lim.release(again)
+            snap = m.METRICS.snapshot()
+        finally:
+            m.threading.Thread = orig_thread
+            m.log = orig_log
+            srv.close()
+            cli.close()
+        self.assertEqual(snap["rejects_by_reason"].get("cannot-start-handler"), 1)
+        self.assertTrue(any("reason=cannot-start-handler" in line for line in lines))
+
 
     def test_admission_counts_connections_not_unrelated_threads(self):
         """起 40 个无关线程后仍恰好准入 24 条：准入不得看 active_count()。"""
@@ -279,7 +386,8 @@ class _HandleFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="relay-conn-limit-")
         self.addCleanup(self.tmp.cleanup)
-        self._saved = (m.SECRET_FILE, m.LOG_FILE, m.MCP_BIN, m.resolve_executor)
+        self._saved = (m.SECRET_FILE, m.LOG_FILE, m.MCP_BIN, m.resolve_executor,
+                       m.FIRST_FRAME_TIMEOUT, m.LAZY_SPAWN)
         self.addCleanup(self._restore)
         secret_path = os.path.join(self.tmp.name, "secret")
         with open(secret_path, "w") as f:
@@ -301,7 +409,8 @@ class _HandleFixture(unittest.TestCase):
         self.addCleanup(self.errlog.close)
 
     def _restore(self):
-        (m.SECRET_FILE, m.LOG_FILE, m.MCP_BIN, m.resolve_executor) = self._saved
+        (m.SECRET_FILE, m.LOG_FILE, m.MCP_BIN, m.resolve_executor,
+         m.FIRST_FRAME_TIMEOUT, m.LAZY_SPAWN) = self._saved
 
     def _run_handle(self, header, payload=b""):
         """起一对 socketpair，跑 handle 线程；返回 (client, limiter, thread)。"""
@@ -374,6 +483,68 @@ class HandleRecycleTest(_HandleFixture):
         finally:
             cli.close()
             th.join(5)
+
+    def test_child_spawn_resource_limit_releases_slot(self):
+        baseline = threading.active_count()
+        m.METRICS.reset()
+        cli, srv = socket.socketpair()
+        lim = m.ConnLimiter(1)
+        tok = lim.acquire()
+        cli.sendall(json.dumps({"secret": SECRET, "args": VALID_ARGS}).encode() +
+                    b"\nhello\n")
+        with mock.patch.object(subprocess, "Popen",
+                               side_effect=OSError(errno.EMFILE, "Too many open files")):
+            th = threading.Thread(
+                target=m.handle,
+                args=(srv, ("127.0.0.1", 56000), self.errlog, lim, tok),
+                daemon=True)
+            th.start()
+            try:
+                th.join(5)
+                self.assertFalse(th.is_alive())
+                self.assertEqual(lim.snapshot(), (0, 1))
+                self.assertTrue(self._wait_threads_back(baseline))
+            finally:
+                cli.close()
+                srv.close()
+                th.join(2)
+        snap = m.METRICS.snapshot()
+        self.assertEqual(snap["rejects_by_reason"].get("child-spawn-resource-limit"), 1)
+
+    def test_partial_first_frame_times_out_without_spawning_child(self):
+        baseline = threading.active_count()
+        self.tmp_marker = os.path.join(self.tmp.name, "partial-spawned")
+        fake = os.path.join(self.tmp.name, "marker-mcp")
+        with open(fake, "w") as f:
+            f.write("#!/usr/bin/env python3\nopen(%r,'w').write('x')\n" % self.tmp_marker)
+        os.chmod(fake, 0o755)
+        m.MCP_BIN = fake
+        m.FIRST_FRAME_TIMEOUT = 0.25
+        m.LAZY_SPAWN = True
+        cli, srv = socket.socketpair()
+        lim = m.ConnLimiter(1)
+        tok = lim.acquire()
+        th = threading.Thread(
+            target=m.handle,
+            args=(srv, ("127.0.0.1", 55000), self.errlog, lim, tok),
+            daemon=True)
+        th.start()
+        try:
+            cli.sendall(json.dumps({"secret": SECRET, "args": VALID_ARGS}).encode() +
+                        b"\n{\"jsonrpc\":" )  # 半行首帧
+            started = time.monotonic()
+            th.join(2)
+            self.assertFalse(th.is_alive(), "半行首帧必须按累计期限回收")
+            self.assertLess(time.monotonic() - started, 1.3)
+            self.assertEqual(lim.snapshot(), (0, 1))
+            self.assertFalse(os.path.exists(self.tmp_marker), "半行首帧不得启动 child")
+            self.assertTrue(self._wait_threads_back(baseline))
+        finally:
+            cli.close()
+            srv.close()
+            th.join(2)
+        self.assertEqual(
+            m.METRICS.snapshot()["rejects_by_reason"].get("first-frame-timeout"), 1)
 
 
 if __name__ == "__main__":

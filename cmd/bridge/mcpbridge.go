@@ -115,6 +115,10 @@ func loadOrCreateMCPSecret(path string) ([]byte, error) {
 // BRIDGE_MCP_BUFFER_SIZE 覆盖，范围 4KiB..1MiB。
 const defaultMCPBridgeBufferSize = 16 << 10
 
+// mcpBridgeWriteTimeout bounds one WS/TCP write so a stalled peer cannot keep
+// the opposite direction (and its handler goroutine) alive forever.
+const mcpBridgeWriteTimeout = 10 * time.Second
+
 func clampMCPBridgeBuffer(n int) int {
 	if n <= 0 {
 		return defaultMCPBridgeBufferSize
@@ -207,11 +211,16 @@ func newMCPBridgeHandlerWithBuffer(target string, secret []byte, path string, bu
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
+			// Relay EOF/error must tear down WS too; otherwise the handler stays
+			// blocked in ws.ReadMessage and the client never learns the relay is
+			// gone (e.g. capacity rejection or idle reclaim).
+			defer ws.Close()
 			buf := make([]byte, bufferSize)
 			for {
 				n, err := tcp.Read(buf)
 				if n > 0 {
 					wmu.Lock()
+					_ = ws.SetWriteDeadline(time.Now().Add(mcpBridgeWriteTimeout))
 					werr := ws.WriteMessage(websocket.BinaryMessage, buf[:n])
 					wmu.Unlock()
 					if werr != nil {
@@ -231,10 +240,15 @@ func newMCPBridgeHandlerWithBuffer(target string, secret []byte, path string, bu
 			if len(data) == 0 {
 				continue
 			}
+			_ = tcp.SetWriteDeadline(time.Now().Add(mcpBridgeWriteTimeout))
 			if _, err := tcp.Write(data); err != nil {
 				break
 			}
 		}
+		// Wake both directions before waiting for the TCP->WS worker: closing
+		// WS unblocks a pending write, closing TCP unblocks a pending read.
+		_ = tcp.SetWriteDeadline(time.Time{})
+		_ = ws.Close()
 		_ = tcp.Close()
 		<-done
 	})

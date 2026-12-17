@@ -88,6 +88,101 @@ func TestMCPBridgeWebSocketToTCP(t *testing.T) {
 	}
 }
 
+func TestMCPBridgeClosesWebSocketWhenRelayEOF(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		br := bufio.NewReader(c)
+		_, _ = br.ReadString('\n')
+		_ = c.Close() // 模拟 relay 容量拒绝/空闲回收后立即 EOF
+	}()
+
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	srv := httptest.NewServer(newMCPBridgeHandler(ln.Addr().String(), secret, "/v1/mcp"))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/mcp"
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL,
+		map[string][]string{"X-Bridge-Mcp-Secret": {string(secret)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	if err := ws.WriteMessage(websocket.TextMessage,
+		[]byte(`{"args":["--parent-pid","1"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err = ws.ReadMessage()
+	if err == nil {
+		t.Fatal("relay EOF 后 WS 必须关闭")
+	}
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatalf("relay EOF 后 WS 仍阻塞到读超时: %v", err)
+	}
+}
+
+func TestMCPBridgeClientCloseClosesRelay(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	headerRead := make(chan struct{})
+	relayEOF := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			relayEOF <- err
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		if _, err := br.ReadString('\n'); err != nil {
+			relayEOF <- err
+			return
+		}
+		close(headerRead)
+		buf := make([]byte, 64)
+		_, err = br.Read(buf)
+		relayEOF <- err
+	}()
+
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	srv := httptest.NewServer(newMCPBridgeHandler(ln.Addr().String(), secret, "/v1/mcp"))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/mcp"
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL,
+		map[string][]string{"X-Bridge-Mcp-Secret": {string(secret)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.WriteMessage(websocket.TextMessage,
+		[]byte(`{"args":["--parent-pid","1"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-headerRead:
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay 未收到头")
+	}
+	_ = ws.Close()
+	select {
+	case err := <-relayEOF:
+		if err == nil {
+			t.Fatal("client 关闭后 relay 应读到 EOF")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("client 关闭后 relay 未及时断开")
+	}
+}
+
 func TestMCPBridgeRejectsWrongSecret(t *testing.T) {
 	srv := httptest.NewServer(newMCPBridgeHandler("127.0.0.1:1",
 		[]byte("0123456789abcdef0123456789abcdef"), "/v1/mcp"))
