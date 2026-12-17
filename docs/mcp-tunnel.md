@@ -118,9 +118,22 @@ acp-remote -backend colab ... -log
   错误（`codeg-mcp unavailable: ...` 或 socket unavailable），不再静默消失或
   挂到客户端超时。
 
-acp-remote 侧：wrapper 已生效却在新租约 bootstrap 的 `mcpServers` 里丢了
-`codeg-mcp` 条目时记 `MCP-LANE-PROVIDER-FAIL` 并拒绝 `session/new`；迁移接管
-仍由 `MIGRATE-TAKEOVER-MCP-FAIL` 拒绝 `session/load`。
+acp-remote 侧就绪门只对真正的 `session/new`/`session/load` RPC 生效（不按
+字符串子串匹配，prompt 文本里出现 `session/new` 不会误触发）。门由
+`BRIDGE_MCP_READY_GATE` 控制：
+
+- 默认（未设/空/`degrade`/`warn`/`warn-only`）：降级模式。wrapper 晚落位
+  先在 cwd 门路径有界等待 `2s+4s+8s=14s`，initialize 探活按 `2s+4s=6s`
+  重试；仍缺失（含 `codeg-mcp` 条目丢失、wrapper 未生效/缺失/握手失败、
+  原生 server 探活失败）只记结构化
+  `MCP-READY-WARN trace=<trace> servers=<n> reason=<reason> err=<err> mode=degrade`
+  然后继续跑 lane（可能没有 `lane_notify`，但优先干活，绝不秒杀）；
+- `strict`/`on`/`1`/`true`/`yes`/`fail-closed`：严格模式。仍按旧行为显式拒绝：
+  `MCP-LANE-PROVIDER-FAIL` / `MCP-WRAPPER-FAIL` / `MCP-READY-FAIL` 回
+  JSON-RPC 错误并拒绝 `session/new`，迁移接管记
+  `MIGRATE-TAKEOVER-MCP-FAIL` 拒绝 `session/load`；
+- `off`/`0`/`false`/`no`/`disable`/`disabled`：运维逃生口，整门跳过（不等待、
+  不探活、不拒绝）。未识别的值按默认降级处理。
 
 ## 6. 安全边界
 

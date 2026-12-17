@@ -2306,19 +2306,31 @@ func (r *acpRunner) setupIO(stdin io.Reader, stdout io.Writer) {
 				return []byte{}
 			}
 		}
+		// 只按真正的 JSON-RPC method 判定 session/new|session/load；绝不能用
+		// 子串匹配——prompt 文本里出现 "session/new" 时旧逻辑会误触发就绪门，
+		// 把无 mcpServers 的 prompt 当 0 server 拒掉（2026-12-17 生产误杀）。
+		method, _ := parseDeferTarget(line)
+		isSessionStart := isSessionStartMethod(method)
+		if isSessionStart && !r.deferHandshakeOn() {
+			// cwd 门路径：Feed 可能早于 runTargets/ensureMCPTunnel 收到
+			// session/new；先有界等待 wrapper 晚落位，再按生效路径改写，
+			// 保证下发到 adapter 的 mcpServers/command 与真实隧道一致。
+			r.waitMCPGatePrepared()
+		}
 		eff, _ := r.mcpWrapperEffective.Load().(string)
 		out, changed := rewriteMCPServers(line, r.mcpPathMap, r.mcpCanonical, eff, nil)
 		if changed > 0 {
 			line = out
 		}
-		isLoad := bytes.Contains(line, []byte(`"session/load"`))
-		if (bytes.Contains(line, []byte("session/new")) || isLoad) && !r.deferHandshakeOn() {
+		isLoad := method == "session/load"
+		if isSessionStart && !r.deferHandshakeOn() {
 			// 延迟绑定：session/new 已经由本地应答，且绑定后从 session/new 之后
 			// 重放，这一行根本不会发给 adapter，不需要走 MCP 就绪门（排队期也
 			// 没有 client 可探；MCP 配置在绑定时的 session/load 里下发，届时已
 			// 按目标租约的生效 wrapper 重写，见 migrate.go takeoverMCP）。
-			if err := r.mcpReadyGate(line); err != nil {
-				if isLoad && !bytes.Contains(line, []byte("session/new")) {
+			// 上面已经执行过 waitMCPGatePrepared，这里不重复消耗等待预算。
+			if err := r.mcpReadyGateWithWait(line, false); err != nil {
+				if isLoad {
 					r.rejectRequest(line, -32603, "MCP initialize not ready: "+err.Error())
 				} else {
 					r.rejectSessionNew(line, err)

@@ -17,13 +17,25 @@ package main
 // 看到 EOF 0.2s 后主动关 WS，而 initialize 要 1.6–2.2s），所以 wrapper 探活用
 // 一条 shell 管道先喂 initialize、再用 sleep 压住上游，保证 stdin 一直开着；
 // 握手完成即取消 exec。wrapper 的安装/secret 下发仍由 ensureMCPTunnel 负责，
-// 但“装上”不等于“能用”：这里必须实际握手，失败就 fail-closed，不能静默
-// 退回只有原生工具的会话。
+// 但“装上”不等于“能用”：这里必须实际握手；失败时默认降级记告警继续跑
+// lane，只有显式 strict 才 fail-closed 拒绝会话，不能静默伪装成就绪。
 //
-// 重试节拍照既往核实：首次失败后等 2s、再等 4s（共 6s 重试周期），第三次
-// 仍失败就报明确错误（含 server 名与失败步骤），不静默退回 bash。
+// 重试节拍照既往核实：首次失败后等 2s、再等 4s（共 6s 重试周期）；cwd
+// 门（preBind）放行前还会为晚落位的 ensureMCPTunnel/wrapper 有界等待
+// 2s+4s+8s=14s（mcpGatePrepareRetryDelays），让 session/new 的 mcpServers
+// 与远端实际下发的 server 清单对齐。
 //
-// BRIDGE_MCP_READY_GATE=off|0|false|no 可临时关闭本门（运维逃生口）；
+// BRIDGE_MCP_READY_GATE 取值语义：
+//   - 未设 / 空 / degrade / warn / warn-only：默认降级模式。门仍做探活与
+//     lane_notify provider 检查；真缺失时先有界等待/重试（wrapper 准备预算
+//     14s、initialize 探活预算 6s），仍缺失只记结构化 MCP-READY-WARN
+//     （trace、servers 数、reason、err）后继续跑 lane，绝不秒杀；
+//   - strict / on / 1 / true / yes / fail-closed：严格模式。MCP 缺失/未就绪
+//     时回 JSON-RPC 错误并拒绝 session/new 或 session/load（旧 fail-closed 行为）；
+//   - off / 0 / false / no / disable / disabled：运维逃生口，整门跳过（不等待、
+//     不探活、不改写拒绝逻辑）。
+// 未识别的值按降级模式处理，避免拼写错误导致 lane 被秒杀；需要 fail-closed
+// 必须显式配置 strict/on。
 // -mcp-tunnel=false 则明确跳过 wrapper 探活（显式选择不通隧道）。
 
 import (
@@ -50,6 +62,11 @@ const mcpInitializeRequest = `{"jsonrpc":"2.0","id":1,"method":"initialize","par
 
 // mcpReadyRetryDelays 是首次失败后的重试等待（共 6s 重试周期）。
 var mcpReadyRetryDelays = []time.Duration{2 * time.Second, 4 * time.Second}
+
+// mcpGatePrepareRetryDelays 是 cwd 门放行 session/new 前等待 ensureMCPTunnel
+// 落定有效 wrapper 的有界预算（2+4+8=14s）。只在 preBind != nil 的派发路径
+// 且请求了 MCP 隧道时生效，用来覆盖「wrapper 晚落位」而不是无界挂起。
+var mcpGatePrepareRetryDelays = []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}
 
 const (
 	mcpProbeTimeout   = 3 * time.Second
@@ -423,13 +440,84 @@ func scanInitializeResponse(buf []byte) (bool, error) {
 	return false, nil
 }
 
+// mcpReadyGateMode 是 BRIDGE_MCP_READY_GATE 的三态语义：默认降级、显式严格、
+// 运维关闭。取值语义见文件头注释。
+type mcpReadyGateMode int
+
+const (
+	mcpReadyGateDegrade mcpReadyGateMode = iota
+	mcpReadyGateStrict
+	mcpReadyGateOff
+)
+
+func mcpReadyGateModeFromEnv() mcpReadyGateMode {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(mcpReadyGateEnv))) {
+	case "off", "0", "false", "no", "disable", "disabled":
+		return mcpReadyGateOff
+	case "strict", "on", "1", "true", "yes", "fail-closed":
+		return mcpReadyGateStrict
+	default:
+		return mcpReadyGateDegrade
+	}
+}
+
 // mcpReadyGateDisabled 读运维逃生口。
 func mcpReadyGateDisabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(mcpReadyGateEnv))) {
-	case "off", "0", "false", "no":
-		return true
+	return mcpReadyGateModeFromEnv() == mcpReadyGateOff
+}
+
+// mcpReadyGateTarget 只接受真正的 session/new / session/load RPC；
+// prompt 文本或其它方法里出现 "session/new" 字样绝不能触发就绪门
+// （2026-12-17 生产误杀根因：Transform 用子串匹配，门又把 0 servers 当缺
+// lane_notify provider，导致正常 session/prompt 被拒）。
+func mcpReadyGateTarget(raw []byte) (string, bool) {
+	method, _ := parseDeferTarget(raw)
+	return method, isSessionStartMethod(method)
+}
+
+// mcpGateFailure 统一处理门的失败：strict 保留旧的显式 fail-closed 日志与
+// 错误；默认降级模式改记结构化警告并放行（继续跑 lane）。
+func (r *acpRunner) mcpGateFailure(mode mcpReadyGateMode, servers []mcpServerConfig, reason, failTag string, err error) error {
+	trace := ""
+	if r != nil && r.cfg != nil {
+		trace = r.cfg.trace
 	}
-	return false
+	if mode == mcpReadyGateStrict {
+		if failTag != "" {
+			if r != nil && r.logf != nil {
+				r.logf("%s trace=%s %v", failTag, trace, err)
+			}
+			fmt.Fprintf(os.Stderr, "[acp-remote] %s trace=%s %v\n", failTag, trace, err)
+		}
+		return err
+	}
+	msg := fmt.Sprintf("MCP-READY-WARN trace=%s servers=%d reason=%s err=%v mode=degrade", trace, len(servers), reason, err)
+	if r != nil && r.logf != nil {
+		r.logf("%s", msg)
+	}
+	fmt.Fprintf(os.Stderr, "[acp-remote] %s\n", msg)
+	return nil
+}
+
+// waitMCPGatePrepared 在 cwd 门路径上等待 ensureMCPTunnel 落定有效 wrapper。
+// runTargets 要在拿到 session/new 的真实 cwd 后才签发 capability 并准备隧道，
+// 而 Feed/Transform 可能先看到 session/new；这里按 2s/4s/8s 有界等待
+// effective wrapper 出现，避免同一条 session/new 在 wrapper 晚落位时被误判。
+func (r *acpRunner) waitMCPGatePrepared() {
+	if mcpReadyGateDisabled() || r == nil || r.preBind == nil || r.f == nil || !r.f.mcpTunnel {
+		return
+	}
+	if eff, _ := r.mcpWrapperEffective.Load().(string); eff != "" {
+		return
+	}
+	for _, d := range mcpGatePrepareRetryDelays {
+		if !r.migrationSleep(d) {
+			return
+		}
+		if eff, _ := r.mcpWrapperEffective.Load().(string); eff != "" {
+			return
+		}
+	}
 }
 
 // isBridgeWrapper 判断 command 是否 bridge 自己的 codeg-mcp 隧道客户端。
@@ -526,7 +614,8 @@ func probeBridgeWrapper(ctx context.Context, run mcpExecFunc, srv mcpServerConfi
 // 的唯一提供方，必须在下发前确认条目仍在；条目在时再交给 mcpReadyGate 做
 // 目标租约上的存在性/可执行/initialize 探活。
 func (r *acpRunner) mcpTakeoverGate(raw []byte) error {
-	if mcpReadyGateDisabled() {
+	mode := mcpReadyGateModeFromEnv()
+	if mode == mcpReadyGateOff {
 		return nil
 	}
 	if r == nil {
@@ -540,11 +629,14 @@ func (r *acpRunner) mcpTakeoverGate(raw []byte) error {
 	_, skipped := probeableMCPServers(servers, r.mcpCanonical, eff)
 	if len(skipped) == 0 {
 		err := fmt.Errorf("MCP tunnel wrapper (codeg-mcp) missing from takeover mcpServers (%d servers); refusing session/load without lane_notify provider", len(servers))
-		if r.logf != nil {
-			r.logf("MIGRATE-TAKEOVER-MCP-FAIL trace=%s %v", r.cfg.trace, err)
+		if mode == mcpReadyGateStrict {
+			if r.logf != nil {
+				r.logf("MIGRATE-TAKEOVER-MCP-FAIL trace=%s %v", r.cfg.trace, err)
+			}
+			fmt.Fprintf(os.Stderr, "[acp-remote] MIGRATE-TAKEOVER-MCP-FAIL trace=%s %v\n", r.cfg.trace, err)
+			return err
 		}
-		fmt.Fprintf(os.Stderr, "[acp-remote] MIGRATE-TAKEOVER-MCP-FAIL trace=%s %v\n", r.cfg.trace, err)
-		return err
+		return r.mcpGateFailure(mode, servers, "lane_notify_provider_missing", "MIGRATE-TAKEOVER-MCP-FAIL", err)
 	}
 	return r.mcpReadyGate(raw)
 }
@@ -573,33 +665,50 @@ func (r *acpRunner) laneNotifyProviderProblem(servers []mcpServerConfig) error {
 	return fmt.Errorf("MCP tunnel wrapper (codeg-mcp) missing from session mcpServers (%d servers); refusing to start without the lane_notify provider", len(servers))
 }
 
-// mcpReadyGate 在放行一行 session/new（新建）或 session/load（恢复）之前做就绪探活；无 MCP server、
-// 已关闭门、或无活动执行端时放行（本地回退没有远端可探）。
+// mcpReadyGate 在放行一行真正的 session/new（新建）或 session/load（恢复）
+// 之前做就绪探活；非 session/* 方法（例如带 "session/new" 字样的 prompt）、
+// 已关闭门、或无 MCP server 时放行（本地回退没有远端可探）。
 //
 // 隧道 wrapper 也在这里探活：先验存在性/可执行（probeBridgeWrapper，保持
 // 既有 stdin 语义不兼容约束），再用保持 stdin 打开的脚本做 initialize
-// 握手（见 mcpWrapperProbeExecReq）。失败是 fail-closed：返回错误，调用方
-// 回 JSON-RPC 错误并丢弃该行，不再静默退回只有原生工具的会话。
-//   - BRIDGE_MCP_READY_GATE=off|0|false|no 是运维逃生口，整门跳过；
+// 握手（见 mcpWrapperProbeExecReq）。降级模式失败记结构化 MCP-READY-WARN
+// 并继续跑 lane；strict 模式 fail-closed：返回错误，调用方回 JSON-RPC 错误
+// 并丢弃该行，不再静默退回只有原生工具的会话。
+//   - BRIDGE_MCP_READY_GATE 取值语义见文件头（off=关闭；默认降级；strict=拒绝）；
 //   - -mcp-tunnel=false 是显式选择不通隧道：记录 MCP-WRAPPER-SKIP 后放行；
-//   - 请求了 wrapper 但 ensureMCPTunnel 没给出有效路径：报错；
-//   - wrapper 缺失/不可执行或握手失败（含 2s/4s 重试）：报错；
-//   - 原生 server 照旧探活。
+//   - cwd 门路径先有界等待 wrapper 晚落位（2s/4s/8s=14s）；
+//   - 请求了 wrapper 但 ensureMCPTunnel 没给出有效路径：降级告警放行/strict 报错；
+//   - wrapper 缺失/不可执行或握手失败（含 2s/4s 重试）：降级告警放行/strict 报错；
+//   - 原生 server 照旧探活（降级告警放行/strict 报错）。
 func (r *acpRunner) mcpReadyGate(raw []byte) error {
-	if mcpReadyGateDisabled() {
+	return r.mcpReadyGateWithWait(raw, true)
+}
+
+// mcpReadyGateWithWait 的 wait 参数让 setupIO 在已走完 waitMCPGatePrepared
+// 并按落定 eff 改写完 session/new 后复用同一套判定，避免 cwd 门等待预算
+// 被重复计一次（最坏 28s）。
+func (r *acpRunner) mcpReadyGateWithWait(raw []byte, wait bool) error {
+	mode := mcpReadyGateModeFromEnv()
+	if mode == mcpReadyGateOff || r == nil {
+		return nil
+	}
+	if _, ok := mcpReadyGateTarget(raw); !ok {
 		return nil
 	}
 	servers := parseMCPServers(raw)
+	// cwd 门（preBind）路径：Feed 可能早于 runTargets/ensureMCPTunnel 收到
+	// session/new；有界等待 wrapper 落定后再判断 provider/探活。
+	if wait {
+		r.waitMCPGatePrepared()
+	}
+	if r.preBind != nil && r.f != nil && r.f.mcpTunnel {
+		if eff, _ := r.mcpWrapperEffective.Load().(string); eff == "" {
+			err := errors.New("MCP tunnel wrapper is configured but not effective after bounded prepare wait (ensureMCPTunnel returned empty)")
+			return r.mcpGateFailure(mode, servers, "wrapper_not_effective", "MCP-WRAPPER-FAIL", err)
+		}
+	}
 	if err := r.laneNotifyProviderProblem(servers); err != nil {
-		trace := ""
-		if r.cfg != nil {
-			trace = r.cfg.trace
-		}
-		if r.logf != nil {
-			r.logf("MCP-LANE-PROVIDER-FAIL trace=%s %v", trace, err)
-		}
-		fmt.Fprintf(os.Stderr, "[acp-remote] MCP-LANE-PROVIDER-FAIL trace=%s %v\n", trace, err)
-		return err
+		return r.mcpGateFailure(mode, servers, "lane_notify_provider_missing", "MCP-LANE-PROVIDER-FAIL", err)
 	}
 	if len(servers) == 0 {
 		return nil
@@ -628,9 +737,8 @@ func (r *acpRunner) mcpReadyGate(raw []byte) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	trace, remoteCwd := "", ""
+	remoteCwd := ""
 	if r.cfg != nil {
-		trace = r.cfg.trace
 		remoteCwd = r.cfg.remoteCwd
 	}
 	var execFn mcpExecFunc
@@ -651,9 +759,7 @@ func (r *acpRunner) mcpReadyGate(raw []byte) error {
 	}
 	if !tunnelDisabled && tunnelRequested && eff == "" && len(skipped) > 0 {
 		err := errors.New("MCP tunnel wrapper is configured but not effective (ensureMCPTunnel returned empty)")
-		logf("MCP-WRAPPER-FAIL trace=%s %v", trace, err)
-		fmt.Fprintf(os.Stderr, "[acp-remote] MCP-WRAPPER-FAIL trace=%s %v\n", trace, err)
-		return err
+		return r.mcpGateFailure(mode, servers, "wrapper_not_effective", "MCP-WRAPPER-FAIL", err)
 	}
 	cfg := mcpProbeConfig{
 		exec:       execFn,
@@ -666,8 +772,7 @@ func (r *acpRunner) mcpReadyGate(raw []byte) error {
 		for _, s := range skipped {
 			if err := probeBridgeWrapper(ctx, execFn, s, remoteCwd, mcpProbeTimeout); err != nil {
 				logf("MCP-READY-FAIL server=%q step=%s err=%v", s.Name, mcpProbeStep(err), err)
-				fmt.Fprintf(os.Stderr, "[acp-remote] MCP-READY-FAIL trace=%s %v\n", trace, err)
-				return err
+				return r.mcpGateFailure(mode, servers, "wrapper_probe_failed", "MCP-READY-FAIL", err)
 			}
 			logf("MCP-READY-WRAPPER-OK server=%q command=%s", s.Name, s.Command)
 		}
@@ -681,9 +786,7 @@ func (r *acpRunner) mcpReadyGate(raw []byte) error {
 		}
 		if len(wrapperProbe) > 0 {
 			if err := waitMCPWrapperReady(ctx, wrapperProbe, cfg); err != nil {
-				logf("MCP-WRAPPER-FAIL trace=%s %v", trace, err)
-				fmt.Fprintf(os.Stderr, "[acp-remote] MCP-WRAPPER-FAIL trace=%s %v\n", trace, err)
-				return err
+				return r.mcpGateFailure(mode, servers, "wrapper_initialize_failed", "MCP-WRAPPER-FAIL", err)
 			}
 		}
 	}
@@ -691,9 +794,7 @@ func (r *acpRunner) mcpReadyGate(raw []byte) error {
 		return nil
 	}
 	if err := waitMCPReady(ctx, probe, cfg); err != nil {
-		logf("MCP-READY-FAIL trace=%s %v", trace, err)
-		fmt.Fprintf(os.Stderr, "[acp-remote] MCP-READY-FAIL trace=%s %v\n", trace, err)
-		return err
+		return r.mcpGateFailure(mode, servers, "native_mcp_probe_failed", "MCP-READY-FAIL", err)
 	}
 	return nil
 }

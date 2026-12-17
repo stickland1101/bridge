@@ -272,7 +272,7 @@ func gateRunnerWithExec(t *testing.T, run mcpExecFunc) (*acpRunner, *[]string) {
 }
 
 func TestMCPReadyGateWrapperMissingFailsExplicitly(t *testing.T) {
-	t.Setenv(mcpReadyGateEnv, "")
+	t.Setenv(mcpReadyGateEnv, "strict")
 	fe := &fakeGateExec{wrapperExit: 1}
 	r, logs := gateRunnerWithExec(t, fe.run)
 	line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":[{"name":"codeg-mcp","command":"/work/.bridge/bin/codeg-mcp"}]}}`)
@@ -296,7 +296,7 @@ func TestMCPReadyGateWrapperMissingFailsExplicitly(t *testing.T) {
 }
 
 func TestMCPReadyGateWrapperRelativeMissingFails(t *testing.T) {
-	t.Setenv(mcpReadyGateEnv, "")
+	t.Setenv(mcpReadyGateEnv, "strict")
 	fe := &fakeGateExec{wrapperExit: 1}
 	r, _ := gateRunnerWithExec(t, fe.run)
 	line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":[{"name":"codeg-mcp","command":"codeg-mcp"}]}}`)

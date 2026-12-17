@@ -182,7 +182,7 @@ func TestTakeoverMCPWithoutEffKeepsEntries(t *testing.T) {
 // (2c) 回归：目标租约 wrapper 缺失/不可执行时，迁移接管必须在写 initialize
 // 之前 fail-closed，而不是先建出一个没有 lane_notify 的会话（5268/5461 类）。
 func TestRunTakeoverFailsClosedWhenTunnelWrapperMissing(t *testing.T) {
-	t.Setenv(mcpReadyGateEnv, "")
+	t.Setenv(mcpReadyGateEnv, "strict")
 	r := newMCPRunner(t, "/usr/local/bin/codeg-mcp")
 	r.f.mcpTunnel = true
 	r.cfg.agent = "pi"
@@ -205,7 +205,7 @@ func TestRunTakeoverFailsClosedWhenTunnelWrapperMissing(t *testing.T) {
 // 行为返回空路径），迁移接管必须显式失败，不能把控制面拼写的 command
 // 原样发给没有 wrapper 的新租约。
 func TestRunTakeoverFailsClosedWhenTunnelNotEffective(t *testing.T) {
-	t.Setenv(mcpReadyGateEnv, "")
+	t.Setenv(mcpReadyGateEnv, "strict")
 	r := newMCPRunner(t, "")
 	r.f.mcpTunnel = true
 	r.cfg.agent = "pi"
@@ -227,7 +227,7 @@ func TestRunTakeoverFailsClosedWhenTunnelNotEffective(t *testing.T) {
 // 只有原生 server 两种形态都必须显式失败，不能靠 mcpReadyGate 的「无
 // wrapper 可探」放行成静默降级会话。
 func TestRunTakeoverFailsClosedWhenLaneNotifyProviderMissing(t *testing.T) {
-	t.Setenv(mcpReadyGateEnv, "")
+	t.Setenv(mcpReadyGateEnv, "strict")
 	for _, tc := range []struct {
 		name string
 		mcp  string

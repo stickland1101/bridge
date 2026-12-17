@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -436,7 +437,7 @@ func TestMCPReadyGateFailsClosedWhenWrapperNotEffective(t *testing.T) {
 		logf: logf,
 	}
 	r.activeClient.Store(c)
-	t.Setenv(mcpReadyGateEnv, "")
+	t.Setenv(mcpReadyGateEnv, "strict")
 	err := r.mcpReadyGate(line)
 	if err == nil || !strings.Contains(err.Error(), "not effective") {
 		t.Fatalf("wrapper 未生效应 fail-closed：%v", err)
@@ -551,7 +552,7 @@ func TestWaitMCPWrapperReadyErrorIsExplicit(t *testing.T) {
 // （lane_notify 的唯一提供方）时必须 fail-closed，而不是静默放行成
 // 一个只剩原生工具的会话（5591/5592）。
 func TestMCPReadyGateFailsClosedWhenLaneNotifyProviderMissing(t *testing.T) {
-	t.Setenv(mcpReadyGateEnv, "")
+	t.Setenv(mcpReadyGateEnv, "strict")
 	for _, tc := range []struct {
 		name string
 		mcp  string
@@ -596,5 +597,355 @@ func TestMCPReadyGateKeepsLaneNotifyProvider(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(*logs, "\n"), "MCP-LANE-PROVIDER-FAIL") {
 		t.Fatalf("不应记 provider 失败：%v", *logs)
+	}
+}
+
+func TestMCPReadyGateModeEnvSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		val  string
+		want mcpReadyGateMode
+	}{
+		{"", mcpReadyGateDegrade},
+		{"degrade", mcpReadyGateDegrade},
+		{"warn", mcpReadyGateDegrade},
+		{"unknown-spelling", mcpReadyGateDegrade},
+		{"strict", mcpReadyGateStrict},
+		{"on", mcpReadyGateStrict},
+		{"1", mcpReadyGateStrict},
+		{"true", mcpReadyGateStrict},
+		{"yes", mcpReadyGateStrict},
+		{"off", mcpReadyGateOff},
+		{"0", mcpReadyGateOff},
+		{"false", mcpReadyGateOff},
+		{"no", mcpReadyGateOff},
+		{"disable", mcpReadyGateOff},
+	} {
+		t.Setenv(mcpReadyGateEnv, tc.val)
+		if got := mcpReadyGateModeFromEnv(); got != tc.want {
+			t.Fatalf("mode(%q)=%v want %v", tc.val, got, tc.want)
+		}
+	}
+}
+
+// 2026-12-17 生产误杀回归：session/prompt 文本含 "session/new" 时绝不能进就绪门，
+// 否则 parseMCPServers 返回 0 servers 并触发 lane_notify provider 拒绝。
+func TestMCPReadyGateIgnoresPromptContainingSessionNew(t *testing.T) {
+	t.Setenv(mcpReadyGateEnv, "")
+	logf, logs := collectLogf()
+	r := &acpRunner{
+		cfg:  &acpConfig{remoteCwd: "/work", agent: "pi", trace: "trace-prompt"},
+		f:    &acpFlags{mcpTunnel: true},
+		logf: logf,
+	}
+	r.mcpWrapperEffective.Store("/work/.bridge/bin/codeg-mcp")
+	line := []byte(`{"jsonrpc":"2.0","id":42,"method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"fix session/new and session/load mcpServers handling"}]}}`)
+	if err := r.mcpReadyGate(line); err != nil {
+		t.Fatalf("prompt 不应被就绪门拒绝：%v", err)
+	}
+	joined := strings.Join(*logs, "\n")
+	if strings.Contains(joined, "MCP-READY-WARN") || strings.Contains(joined, "MCP-LANE-PROVIDER-FAIL") {
+		t.Fatalf("prompt 不应触发 MCP 门告警/失败：%v", *logs)
+	}
+}
+
+func newGatePipelineRunner(t *testing.T, trace string, withPreBind bool) (*acpRunner, *streamSink, *[]string, *io.PipeWriter) {
+	t.Helper()
+	t.Setenv(mcpReadyGateEnv, "")
+	t.Setenv("BRIDGE_CRED_DISPATCH", "off")
+	logf, logs := collectLogf()
+	f := &acpFlags{
+		adapter:     "/bin/false",
+		mcpTunnel:   true,
+		mcpWrapper:  "/usr/local/bin/codeg-mcp",
+		syncMode:    "none",
+		envFile:     true,
+		fileEnv:     map[string]string{},
+		pathRewrite: false,
+	}
+	cfg := &acpConfig{trace: trace, agent: "pi", remoteCwd: "/work", localCwd: "/work", estMB: 1}
+	r := newAcpRunner(f, cfg, nil, nil, time.Time{}, nil)
+	r.logf = logf
+	if withPreBind {
+		r.preBind = newDispatchCwdGate(r)
+	}
+	out := &streamSink{}
+	inR, inW := io.Pipe()
+	r.setupIO(inR, out)
+	t.Cleanup(func() {
+		_ = inW.Close()
+		if r.cancelRun != nil {
+			r.cancelRun()
+		}
+	})
+	return r, out, logs, inW
+}
+
+func waitRunnerInputContains(t *testing.T, r *acpRunner, want string, timeout time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last string
+	for time.Now().Before(deadline) {
+		if r.in != nil && r.in.End() > 0 {
+			stop := make(chan struct{})
+			p, _, err := r.in.Read(0, 2<<20, stop)
+			close(stop)
+			if err == nil {
+				last = string(p)
+				if strings.Contains(last, want) {
+					return last
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("input did not contain %q within %s: %q", want, timeout, last)
+	return ""
+}
+
+func TestSetupIOTransformIgnoresPromptContainingSessionNew(t *testing.T) {
+	r, out, logs, inW := newGatePipelineRunner(t, "trace-prompt-io", false)
+	r.mcpWrapperEffective.Store("/work/.bridge/bin/codeg-mcp")
+	r.mcpExecOverride = (&fakeGateExec{wrapperExit: 0}).run
+	line := `{"jsonrpc":"2.0","id":42,"method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"fix session/new and session/load mcpServers handling"}]}}`
+	if _, err := io.WriteString(inW, line+"\n"); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+	got := waitRunnerInputContains(t, r, `"session/prompt"`, 2*time.Second)
+	if !strings.Contains(got, "fix session/new and session/load mcpServers handling") {
+		t.Fatalf("prompt 内容丢失：%s", got)
+	}
+	if strings.Contains(out.String(), `"error"`) {
+		t.Fatalf("prompt 不应收到 JSON-RPC error：%s", out.String())
+	}
+	joined := strings.Join(*logs, "\n")
+	if strings.Contains(joined, "MCP-READY-WARN") || strings.Contains(joined, "MCP-LANE-PROVIDER-FAIL") {
+		t.Fatalf("prompt 不应触发 MCP 门告警/失败：%s", joined)
+	}
+}
+
+// cwd 门（preBind）路径：session/new 携带 codeg-mcp 时，字段经门重放后必须
+// 完整保留（mcpServers/args/env），gate 探活通过并转发给 adapter。
+func TestMCPReadyGateCwdGateSessionNewWithCodegMCPPasses(t *testing.T) {
+	r, out, logs, inW := newGatePipelineRunner(t, "trace-cwd-mcp", true)
+	eff := "/work/.bridge/bin/codeg-mcp"
+	r.mcpWrapperEffective.Store(eff)
+	r.mcpExecOverride = (&fakeGateExec{wrapperExit: 0}).run
+	line := `{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work/proj","mcpServers":[{"name":"codeg-mcp","command":"/usr/local/bin/codeg-mcp","args":["--token","tok12345","--features","feedback"],"env":{"KEEP":"V"}}]}}`
+	if _, err := io.WriteString(inW, line+"\n"); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+	got := waitRunnerInputContains(t, r, `"session/new"`, 2*time.Second)
+	for _, want := range []string{
+		`"name":"codeg-mcp"`,
+		`"command":"` + eff + `"`,
+		`"tok12345"`,
+		`"KEEP":"V"`,
+		`lane`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("session/new 经 cwd 门后缺字段/未改写 %q：%s", want, got)
+		}
+	}
+	if strings.Contains(out.String(), `"error"`) {
+		t.Fatalf("不应回 JSON-RPC error：%s", out.String())
+	}
+	if joined := strings.Join(*logs, "\n"); strings.Contains(joined, "MCP-READY-WARN") {
+		t.Fatalf("wrapper 就绪不应告警：%s", joined)
+	}
+}
+
+// cwd 门慢启动/晚落位：Feed 先收到 session/new 时 eff 还是空，门按
+// 2s/4s/8s 有界等待；wrapper 落位后必须改写生效路径并放行。
+func TestMCPReadyGateCwdGateWaitsForLateWrapperPlacement(t *testing.T) {
+	r, out, logs, inW := newGatePipelineRunner(t, "trace-late", true)
+	eff := "/work/.bridge/bin/codeg-mcp"
+	var sleeps []time.Duration
+	r.sleepFn = func(d time.Duration) bool {
+		sleeps = append(sleeps, d)
+		if len(sleeps) == 1 {
+			r.mcpWrapperEffective.Store(eff)
+		}
+		return true
+	}
+	r.mcpExecOverride = (&fakeGateExec{wrapperExit: 0}).run
+	line := `{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work/proj","mcpServers":[{"name":"codeg-mcp","command":"/usr/local/bin/codeg-mcp","args":["--token","tok12345"]}]}}`
+	if _, err := io.WriteString(inW, line+"\n"); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+	got := waitRunnerInputContains(t, r, `"session/new"`, 2*time.Second)
+	if !strings.Contains(got, `"command":"`+eff+`"`) {
+		t.Fatalf("晚落位 wrapper 应改写 command：%s", got)
+	}
+	if len(sleeps) != 1 || sleeps[0] != mcpGatePrepareRetryDelays[0] {
+		t.Fatalf("应只等待第一档预算 %v，实际 %v", mcpGatePrepareRetryDelays, sleeps)
+	}
+	if strings.Contains(out.String(), `"error"`) {
+		t.Fatalf("晚落位不应回 JSON-RPC error：%s", out.String())
+	}
+	if joined := strings.Join(*logs, "\n"); strings.Contains(joined, "MCP-READY-WARN") {
+		t.Fatalf("等待后 wrapper 就绪不应告警：%s", joined)
+	}
+}
+
+// 默认降级：真缺 lane_notify provider（0 servers 或只剩原生 server）不得秒杀
+// lane；结构警告含 trace/servers 数/reason 后放行。
+func TestMCPReadyGateDegradesWhenLaneNotifyProviderMissing(t *testing.T) {
+	t.Setenv(mcpReadyGateEnv, "")
+	for _, tc := range []struct {
+		name  string
+		mcp   string
+		count string
+	}{
+		{"empty", `[]`, "servers=0"},
+		{"native-only", `[{"name":"native","command":"/work/bin/native-mcp"}]`, "servers=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logf, logs := collectLogf()
+			r := &acpRunner{
+				cfg:  &acpConfig{remoteCwd: "/work", agent: "pi", trace: "trace-degrade"},
+				f:    &acpFlags{mcpTunnel: true},
+				logf: logf,
+			}
+			r.mcpWrapperEffective.Store("/work/.bridge/bin/codeg-mcp")
+			line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":` + tc.mcp + `}}`)
+			if err := r.mcpReadyGate(line); err != nil {
+				t.Fatalf("默认降级模式不得拒绝 lane：%v", err)
+			}
+			joined := strings.Join(*logs, "\n")
+			for _, want := range []string{
+				"MCP-READY-WARN",
+				"trace=trace-degrade",
+				tc.count,
+				"reason=lane_notify_provider_missing",
+				"mode=degrade",
+			} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("结构化告警缺 %q：%s", want, joined)
+				}
+			}
+			if strings.Contains(joined, "MCP-LANE-PROVIDER-FAIL") {
+				t.Fatalf("降级模式不应记 provider fail：%s", joined)
+			}
+		})
+	}
+}
+
+func TestMCPReadyGateStrictRejectsLaneNotifyProviderMissing(t *testing.T) {
+	t.Setenv(mcpReadyGateEnv, "strict")
+	logf, logs := collectLogf()
+	r := &acpRunner{
+		cfg:  &acpConfig{remoteCwd: "/work", agent: "pi", trace: "trace-strict"},
+		f:    &acpFlags{mcpTunnel: true},
+		logf: logf,
+	}
+	r.mcpWrapperEffective.Store("/work/.bridge/bin/codeg-mcp")
+	line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":[]}}`)
+	err := r.mcpReadyGate(line)
+	if err == nil || !strings.Contains(err.Error(), "lane_notify") {
+		t.Fatalf("strict 模式缺 provider 必须拒绝：%v", err)
+	}
+	joined := strings.Join(*logs, "\n")
+	if !strings.Contains(joined, "MCP-LANE-PROVIDER-FAIL") || !strings.Contains(joined, "trace-strict") {
+		t.Fatalf("strict 应记显式失败日志：%s", joined)
+	}
+}
+
+// 默认降级：wrapper 探活失败也只告警并继续跑 lane（strict 拒绝由上面的旧测试覆盖）。
+func TestMCPReadyGateDegradesWrapperProbeFailure(t *testing.T) {
+	t.Setenv(mcpReadyGateEnv, "")
+	logf, logs := collectLogf()
+	fe := &fakeGateExec{wrapperExit: 1}
+	r := &acpRunner{
+		cfg:             &acpConfig{remoteCwd: "/work", agent: "pi", trace: "trace-degrade-wrapper"},
+		f:               &acpFlags{mcpTunnel: true},
+		logf:            logf,
+		mcpExecOverride: fe.run,
+	}
+	r.mcpWrapperEffective.Store("/work/.bridge/bin/codeg-mcp")
+	line := []byte(`{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"mcpServers":[{"name":"codeg-mcp","command":"/work/.bridge/bin/codeg-mcp"}]}}`)
+	if err := r.mcpReadyGate(line); err != nil {
+		t.Fatalf("默认降级模式 wrapper 探活失败不得拒绝 lane：%v", err)
+	}
+	joined := strings.Join(*logs, "\n")
+	for _, want := range []string{
+		"MCP-READY-FAIL server=\"codeg-mcp\" step=wrapper",
+		"MCP-READY-WARN",
+		"trace=trace-degrade-wrapper",
+		"servers=1",
+		"reason=wrapper_probe_failed",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("降级告警缺 %q：%s", want, joined)
+		}
+	}
+}
+
+// cwd 门等待预算耗尽（wrapper 始终未生效）：总预算 2+4+8=14s，随后降级
+// 记 wrapper_not_effective 结构化告警并继续，不得无界挂起或秒杀。
+func TestMCPReadyGateCwdGateDegradesAfterPrepareBudget(t *testing.T) {
+	t.Setenv(mcpReadyGateEnv, "")
+	logf, logs := collectLogf()
+	f := &acpFlags{
+		adapter:     "/bin/false",
+		mcpTunnel:   true,
+		mcpWrapper:  "/usr/local/bin/codeg-mcp",
+		syncMode:    "none",
+		envFile:     true,
+		fileEnv:     map[string]string{},
+		pathRewrite: false,
+	}
+	cfg := &acpConfig{trace: "trace-budget", agent: "pi", remoteCwd: "/work", localCwd: "/work", estMB: 1}
+	r := newAcpRunner(f, cfg, nil, nil, time.Time{}, nil)
+	r.logf = logf
+	r.preBind = newDispatchCwdGate(r)
+	var sleeps []time.Duration
+	r.sleepFn = func(d time.Duration) bool {
+		sleeps = append(sleeps, d)
+		return true
+	}
+	out := &streamSink{}
+	inR, inW := io.Pipe()
+	r.setupIO(inR, out)
+	t.Cleanup(func() {
+		_ = inW.Close()
+		if r.cancelRun != nil {
+			r.cancelRun()
+		}
+	})
+	line := `{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work/proj","mcpServers":[]}}`
+	if _, err := io.WriteString(inW, line+"\n"); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+	got := waitRunnerInputContains(t, r, `"session/new"`, 2*time.Second)
+	if !strings.Contains(got, `"mcpServers":[]`) {
+		t.Fatalf("降级放行不应丢 session/new 字段：%s", got)
+	}
+	if len(sleeps) != len(mcpGatePrepareRetryDelays) {
+		t.Fatalf("应耗尽全部准备预算 %v，实际 %v", mcpGatePrepareRetryDelays, sleeps)
+	}
+	var total time.Duration
+	for i, d := range sleeps {
+		if d != mcpGatePrepareRetryDelays[i] {
+			t.Fatalf("等待节拍[%d]=%v want %v", i, d, mcpGatePrepareRetryDelays[i])
+		}
+		total += d
+	}
+	if total != 14*time.Second {
+		t.Fatalf("准备预算应为 14s，实际 %v", total)
+	}
+	if strings.Contains(out.String(), `"error"`) {
+		t.Fatalf("降级模式不得回 JSON-RPC error：%s", out.String())
+	}
+	joined := strings.Join(*logs, "\n")
+	for _, want := range []string{
+		"MCP-READY-WARN",
+		"trace=trace-budget",
+		"servers=0",
+		"reason=wrapper_not_effective",
+		"mode=degrade",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("预算耗尽告警缺 %q：%s", want, joined)
+		}
 	}
 }
