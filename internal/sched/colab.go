@@ -657,7 +657,7 @@ func (m *Manager) colabAdmissionMem(c Candidate, now time.Time, sessionSlots boo
 		health = m.Colab.Health[c.Name]
 		// 通用类别名（colab）上的候选可能实际落到具名租约（colab-a）：
 		// 合并真实租约的隔离字段；冷却在最终确定落点后单独检查。
-		mergeCheckoutQuarantine(&health, m.Colab.Health[lease.Backend])
+		mergeCheckoutQuarantine(&health, m.Colab.Health[lease.Backend], now)
 	}
 	adm := ColabAdmission{Lease: lease, Drain: ctl, Health: health, RemainingS: -1}
 	var cooldownReason string
@@ -793,7 +793,7 @@ func (m *Manager) colabAdmissionMem(c Candidate, now time.Time, sessionSlots boo
 			shortDuration(ctl.DrainUntil-now.Unix())+" left）")
 	}
 
-	if health.CheckoutQuarantined {
+	if CheckoutQuarantineActive(health, now) {
 		reason := label + " checkout not ready"
 		if health.CheckoutPath != "" {
 			reason += ": " + health.CheckoutPath

@@ -24,8 +24,9 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: linux
           GOARCH: amd64
+          VERSION: ${{ github.sha }}
         run: |
-          go build -trimpath -ldflags "-s -w" -o acp-remote ./cmd/acp-remote
+          go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o acp-remote ./cmd/acp-remote
           ./acp-remote -h >/dev/null 2>&1 || true
           tar -czf acp-remote.tar.gz acp-remote
           sha256sum acp-remote.tar.gz | tee acp-remote.sha256

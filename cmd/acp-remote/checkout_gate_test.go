@@ -23,6 +23,7 @@ type checkoutGateClient struct {
 	reachable bool
 	pushed    int
 	files     map[string][]byte
+	probed    string
 }
 
 func (f *checkoutGateClient) Stat(context.Context, string) (client.StatResp, error) {
@@ -58,6 +59,9 @@ func (f *checkoutGateClient) Exec(_ context.Context, req client.ExecReq, onEvent
 	}
 	switch script {
 	case checkoutProbeScript:
+		if len(req.Argv) >= 4 {
+			f.probed = req.Argv[3]
+		}
 		if onEvent != nil && f.probeOut != "" {
 			onEvent(client.Event{T: "out", D: base64.StdEncoding.EncodeToString([]byte(f.probeOut))})
 		}
@@ -120,16 +124,59 @@ func TestCheckoutGateAllowsReadyLease(t *testing.T) {
 	}
 }
 
-// 空仓租约被隔离：先重推一次修复，仍缺 .git 就写隔离标记并拒绝绑定。
-func TestCheckoutGateQuarantinesEmptyLease(t *testing.T) {
+// 空工作区缺 .git：先重推一次修复，仍缺 .git 就明确降级放行，不隔离健康租约。
+func TestCheckoutGateDegradesEmptyLeaseWithoutQuarantine(t *testing.T) {
 	local := writeWorkspace(t, map[string]string{"go.mod": "module x\n"})
 	remote := "/work/empty"
 	st := checkoutGateState(t)
 	fc := &checkoutGateClient{probeOut: "exists=1\n"}
 	r := checkoutGateRunner(t, local, remote, st)
+	var logs []string
+	r.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+	if err := r.ensureCheckoutReady(context.Background(), fc, "colab-a", remote); err != nil {
+		t.Fatalf("空工作区缺 .git 应降级放行，got %v", err)
+	}
+	if fc.pushed != 1 {
+		t.Fatalf("降级前应尝试重推一次修复，pushed=%d", fc.pushed)
+	}
+	st.Reload()
+	if h, ok := st.Health["colab-a"]; ok && h.CheckoutQuarantined {
+		t.Fatalf("缺 .git 不应隔离健康租约：%+v", h)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "DISPATCH-CHECKOUT-DEGRADED") {
+		t.Fatalf("降级应有明确日志：%v", logs)
+	}
+}
+
+// origin 不可达也降级放行，不隔离健康租约。
+func TestCheckoutGateDegradesUnreachableOrigin(t *testing.T) {
+	local := writeWorkspace(t, map[string]string{"go.mod": "module x\n"})
+	remote := "/work/unreachable"
+	st := checkoutGateState(t)
+	fc := &checkoutGateClient{
+		probeOut:  "exists=1\ngitdir=1\nhead=1\norigin=https://example.test/bridge.git\n",
+		reachable: false,
+	}
+	r := checkoutGateRunner(t, local, remote, st)
+	if err := r.ensureCheckoutReady(context.Background(), fc, "colab-a", remote); err != nil {
+		t.Fatalf("origin 不可达应降级放行，got %v", err)
+	}
+	st.Reload()
+	if h, ok := st.Health["colab-a"]; ok && h.CheckoutQuarantined {
+		t.Fatalf("origin 不可达不应隔离健康租约：%+v", h)
+	}
+}
+
+// 已证实损坏（有 .git 但 HEAD 无效）且路径正确时才隔离。
+func TestCheckoutGateQuarantinesConfirmedCorruptRepo(t *testing.T) {
+	local := writeWorkspace(t, map[string]string{"go.mod": "module x\n"})
+	remote := "/work/corrupt"
+	st := checkoutGateState(t)
+	fc := &checkoutGateClient{probeOut: "exists=1\ngitdir=1\n"}
+	r := checkoutGateRunner(t, local, remote, st)
 	err := r.ensureCheckoutReady(context.Background(), fc, "colab-a", remote)
 	if !errors.Is(err, errCheckoutQuarantined) {
-		t.Fatalf("空仓租约应返回隔离错误，got %v", err)
+		t.Fatalf("已证实损坏的 checkout 应隔离，got %v", err)
 	}
 	if fc.pushed != 1 {
 		t.Fatalf("隔离前应重推一次修复，pushed=%d", fc.pushed)
@@ -142,26 +189,68 @@ func TestCheckoutGateQuarantinesEmptyLease(t *testing.T) {
 	if h.CheckoutPath != remote {
 		t.Fatalf("隔离应记录路径 %q，got %q", remote, h.CheckoutPath)
 	}
-	if !strings.Contains(h.CheckoutReason, ".git") {
-		t.Fatalf("隔离原因应说明缺 .git，got %q", h.CheckoutReason)
+	if !strings.Contains(h.CheckoutReason, "HEAD") {
+		t.Fatalf("隔离原因应说明 HEAD 无效，got %q", h.CheckoutReason)
 	}
 }
 
-// origin 不可达同样隔离，且原因要能区分。
-func TestCheckoutGateQuarantinesUnreachableOrigin(t *testing.T) {
-	local := writeWorkspace(t, map[string]string{"go.mod": "module x\n"})
-	remote := "/work/unreachable"
-	st := checkoutGateState(t)
-	fc := &checkoutGateClient{
-		probeOut:  "exists=1\ngitdir=1\nhead=1\norigin=https://example.test/bridge.git\n",
-		reachable: false,
+// (i) -cwd /tmp 永不探测/隔离；session cwd 经 path_map 映到真实远端路径；
+// 历史遗留的 /tmp 隔离在启动/派发时被丢弃自愈。
+func TestCheckoutGateSkipsUnsafeCwdAndUsesSessionCwd(t *testing.T) {
+	rules := map[string]string{"/home/collin": "/work"}
+	got, skip := mapCheckoutGatePath("/home/collin/bridge", rules)
+	if skip != "" || got != "/work/bridge" {
+		t.Fatalf("session cwd 应映射到 /work/bridge，got %q skip=%q", got, skip)
 	}
-	r := checkoutGateRunner(t, local, remote, st)
-	if err := r.ensureCheckoutReady(context.Background(), fc, "colab-a", remote); !errors.Is(err, errCheckoutQuarantined) {
-		t.Fatalf("origin 不可达应隔离，got %v", err)
+	if _, skip := mapCheckoutGatePath("", rules); skip == "" {
+		t.Fatal("session cwd 缺失时应跳过门")
+	}
+	if _, skip := mapCheckoutGatePath("/tmp", rules); skip == "" {
+		t.Fatal("session cwd=/tmp 是 unsafe-root，应跳过门")
+	}
+
+	st := checkoutGateState(t)
+	now := time.Now()
+	if err := st.QuarantineCheckout("colab-a", "/tmp", "缺 .git", now); err != nil {
+		t.Fatal(err)
+	}
+	fc := &checkoutGateClient{probeOut: "exists=1\n"}
+	r := checkoutGateRunner(t, "/tmp", "/tmp", st)
+	r.noteSessionCwd("/home/collin/bridge")
+	if err := r.ensureCheckoutReady(context.Background(), fc, "colab-a", "/tmp"); err != nil {
+		t.Fatalf("unsafe-root 路径应跳过门，got %v", err)
+	}
+	if fc.probed != "" || fc.pushed != 0 {
+		t.Fatalf("绝不探测/重推 /tmp：probed=%q pushed=%d", fc.probed, fc.pushed)
 	}
 	st.Reload()
-	if h := st.Health["colab-a"]; !strings.Contains(h.CheckoutReason, "不可达") {
-		t.Fatalf("原因应说明 origin 不可达：%+v", h)
+	if h := st.Health["colab-a"]; h.CheckoutQuarantined {
+		t.Fatalf("遗留 /tmp 隔离应被丢弃自愈：%+v", h)
+	}
+}
+
+// (E) 任何失败退出都必须留下带原因的 end 记录，不能只有 start。
+func TestEnsureTaskEndedWritesFailureReason(t *testing.T) {
+	r, tasksFile := testRunner(t, nil)
+	r.ensureTaskEnded(1, "checkout 门失败：租约耗尽")
+	recs := readTaskPhases(t, tasksFile)
+	if len(recs) < 2 {
+		t.Fatalf("应有 start + end 记录，got %d", len(recs))
+	}
+	last := recs[len(recs)-1]
+	if last["phase"] != "end" {
+		t.Fatalf("最后一条应为 end：%v", last)
+	}
+	if !strings.Contains(toStr(last["error"]), "租约耗尽") {
+		t.Fatalf("end 记录应包含失败原因：%v", last)
+	}
+	if toStr(last["error_code"]) != "exit_without_end" {
+		t.Fatalf("end 记录应带 error_code：%v", last)
+	}
+	// 已写过 end 的不重复追加。
+	before := len(recs)
+	r.ensureTaskEnded(1, "again")
+	if got := len(readTaskPhases(t, tasksFile)); got != before {
+		t.Fatalf("已有 end 不应重复写：before=%d after=%d", before, got)
 	}
 }

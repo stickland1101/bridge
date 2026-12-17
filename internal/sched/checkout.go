@@ -1,6 +1,7 @@
 package sched
 
 import (
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -87,11 +88,77 @@ func DecideCheckoutRepair(p CheckoutProbe, repairTried bool) CheckoutAction {
 	return CheckoutQuarantine
 }
 
+// CheckoutQuarantineTTL 是隔离标记的最长寿命：超过后按过期处理，下一次
+// 探测/派发会重新评估，不再让旧假隔离永久拦住健康租约。正常就绪探测后的
+// ClearCheckoutQuarantine 仍会立即清除。
+const CheckoutQuarantineTTL = time.Hour
+
+// UnsafeCheckoutPath 判断隔离记录里的路径是不是系统/临时根（-cwd /tmp 这类
+// 占位符）。这类路径不可能是真实工作区，历史遗留隔离必须直接丢弃。
+func UnsafeCheckoutPath(p string) bool {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "" || clean == "." {
+		return false
+	}
+	switch clean {
+	case "/", "/tmp", "/var/tmp", "/home", "/root", "/usr", "/etc", "/var":
+		return true
+	}
+	return false
+}
+
+// CheckoutQuarantineActive 判断隔离在 now 是否仍然生效：unsafe-root 路径的
+// 旧隔离视为无效，超过 TTL 的隔离也视为过期。
+func CheckoutQuarantineActive(h ColabHealth, now time.Time) bool {
+	if !h.CheckoutQuarantined {
+		return false
+	}
+	if UnsafeCheckoutPath(h.CheckoutPath) {
+		return false
+	}
+	if h.CheckoutSince > 0 && now.Sub(time.Unix(h.CheckoutSince, 0)) > CheckoutQuarantineTTL {
+		return false
+	}
+	return true
+}
+
+// DropUnsafeCheckoutQuarantines 启动/派发时清理 colab-health.json 里路径为
+// unsafe-root 的历史隔离（旧 -cwd /tmp 误检遗留），让健康租约自愈。返回被
+// 清理的后端名。
+func (s *ColabRuntimeState) DropUnsafeCheckoutQuarantines() []string {
+	if s == nil || s.HealthPath == "" {
+		return nil
+	}
+	var cleared []string
+	err := updateJSON(s.HealthPath, &colabHealthFile{Version: 1, Backends: map[string]ColabHealth{}},
+		func(v any) error {
+			f := v.(*colabHealthFile)
+			for name, h := range f.Backends {
+				if h.CheckoutQuarantined && UnsafeCheckoutPath(h.CheckoutPath) {
+					h.CheckoutQuarantined = false
+					h.CheckoutPath = ""
+					h.CheckoutReason = ""
+					h.CheckoutSince = 0
+					f.Backends[name] = h
+					cleared = append(cleared, name)
+				}
+			}
+			if len(cleared) == 0 {
+				return errNoWrite
+			}
+			return nil
+		})
+	if err == nil && len(cleared) > 0 {
+		s.Reload()
+	}
+	return cleared
+}
+
 // mergeCheckoutQuarantine 把真实租约名下的隔离字段合并到候选名的健康账本上。
 // 只合并隔离字段：冷却/连续失败计数仍以候选名为准，不能让另一个名字的
-// 冷却拖累候选，也不能让候选的冷却被隔离覆盖。
-func mergeCheckoutQuarantine(dst *ColabHealth, src ColabHealth) {
-	if dst == nil || !src.CheckoutQuarantined || dst.CheckoutQuarantined {
+// 冷却拖累候选，也不能让候选的冷却被隔离覆盖。unsafe-root/过期隔离不合并。
+func mergeCheckoutQuarantine(dst *ColabHealth, src ColabHealth, now time.Time) {
+	if dst == nil || !CheckoutQuarantineActive(src, now) || dst.CheckoutQuarantined {
 		return
 	}
 	dst.CheckoutQuarantined = true

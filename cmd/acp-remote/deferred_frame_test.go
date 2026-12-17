@@ -168,6 +168,9 @@ func TestDeferredInitializeFrameIsSingleLineNDJSON(t *testing.T) {
 	if !jsonSemanticallyEqual(t, gotResult, want) {
 		t.Fatalf("应答 result 与缓存 profile 不等价:\n got=%v\nwant=%v", gotResult, want)
 	}
+	// 等后台排队循环收尾，避免测试结束后 goroutine 仍写临时目录导致
+	// TempDir RemoveAll cleanup 偶发 "directory not empty"。
+	fx.stop(t)
 }
 
 // session/new 的本地应答同样必须单行可解析。
@@ -195,6 +198,7 @@ func TestDeferredSessionNewFrameIsSingleLineNDJSON(t *testing.T) {
 	if !strings.HasPrefix(sid, "acp-") {
 		t.Fatalf("sessionId 应是延迟生成的 acp- sid: %+v", resp)
 	}
+	fx.stop(t)
 }
 
 // 纯函数层：jsonRPCResult 对任意（含多行）输入都必须产出单行紧凑帧。

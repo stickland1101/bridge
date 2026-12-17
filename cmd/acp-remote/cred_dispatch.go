@@ -608,13 +608,42 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 	if d.cfg.credDispatchLeaseMode() {
 		// Stage7: reuse the lease capability instead of minting a new one.
 		// Same lane ⇒ the lease token itself; other lane ⇒ one-hop child.
+		// Resolve the admitted lease/backend/lane explicitly from the broker's
+		// parent capability record before deriving: the migration path used to
+		// hit 403 lease-mismatch ("admitted lease, backend and lane are
+		// required") whenever a coordinate was missing. Never fall back to the
+		// scheduler's colab-lab lease for these fields.
 		tokenPath, perr := d.cfg.leaseTokenFileForRepo(spec.Repo, repoSource)
 		if perr == nil {
 			parent, rerr := readLeaseTokenFile(tokenPath)
 			if rerr != nil {
 				perr = rerr
 			} else {
-				h, err = d.client.DeriveFromLease(ctx, parent, spec)
+				binding, berr := d.client.ParentBinding(ctx, parent)
+				if berr != nil {
+					perr = fmt.Errorf("resolve parent lease binding: %w", berr)
+				} else if strings.TrimSpace(binding.Lease) == "" {
+					perr = &credbroker.Denial{Code: credbroker.CodeLeaseMismatch, Hint: "parent capability is not bound to a lease"}
+				} else if strings.TrimSpace(binding.Backend) == "" || strings.TrimSpace(binding.Lane) == "" {
+					perr = &credbroker.Denial{Code: credbroker.CodeLeaseMismatch, Hint: "admitted lease, backend and lane are required"}
+				} else {
+					if strings.TrimSpace(spec.Lease) == "" {
+						spec.Lease = binding.Lease
+					}
+					if strings.TrimSpace(spec.Backend) == "" {
+						spec.Backend = binding.Backend
+					}
+					if strings.TrimSpace(spec.Lane) == "" {
+						spec.Lane = binding.Lane
+					}
+					if spec.Lease != binding.Lease || spec.Backend != binding.Backend {
+						perr = &credbroker.Denial{Code: credbroker.CodeLeaseMismatch, Hint: "capability is not bound to the admitted lease and backend"}
+					} else {
+						d.logf("CRED-DISPATCH-BINDING trace=%s backend=%s lease=%s lane=%s source=parent",
+							r.cfg.trace, spec.Backend, spec.Lease, spec.Lane)
+						h, err = d.client.DeriveFromLease(ctx, parent, spec)
+					}
+				}
 			}
 		}
 		if perr != nil {

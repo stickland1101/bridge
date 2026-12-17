@@ -60,6 +60,11 @@ import (
 	"github.com/stickland1101/bridge/internal/taskqueue"
 )
 
+// Version is stamped at build time (-X main.Version=${VERSION} in the
+// Dockerfile) so the startup log identifies which acp-remote is actually
+// running in a codeg-cached binary slot.
+var Version = "dev"
+
 var secretKV = regexp.MustCompile(`(?i)([A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|AUTH)[A-Z0-9_]*=)[^\s",\\]+`)
 
 func redactSecrets(s string) string {
@@ -2313,6 +2318,23 @@ func (r *acpRunner) endAttempt(code int, errText, errCode string) {
 	r.appendTask(r.rec)
 }
 
+// ensureTaskEnded 是退出兜底：任何失败返回如果还没写 end 记录（例如
+// 延迟绑定排队路径返回 1,msg），在这里补一条带失败原因的 end，保证
+// tasks.jsonl 不再出现只有 start 的 trace。
+func (r *acpRunner) ensureTaskEnded(code int, fatalMsg string) {
+	if r == nil || r.rec.Phase == "end" {
+		return
+	}
+	if code == 0 {
+		code = 1
+	}
+	reason := strings.TrimSpace(fatalMsg)
+	if reason == "" {
+		reason = "process exited before task end record"
+	}
+	r.endAttempt(code, reason, "exit_without_end")
+}
+
 // endTask 结束后退出。
 func (r *acpRunner) endTask(code int, errText string) {
 	r.endTaskWithCode(code, errText, "")
@@ -2449,8 +2471,15 @@ func runAcp(f *acpFlags) (code int, fatalMsg string) {
 			return code, ""
 		}
 	}
+	fmt.Fprintf(os.Stderr, "[acp-remote] VERSION=%s trace=%s\n", Version, cfg.trace)
 	ctx := context.Background()
 	mgr := sched.NewManager(cfg.policy, sched.OpenStore(""))
+	if mgr.Colab != nil {
+		if cleared := mgr.Colab.DropUnsafeCheckoutQuarantines(); len(cleared) > 0 {
+			fmt.Fprintf(os.Stderr, "[acp-remote] trace=%s CHECKOUT-QUARANTINE-DROP-UNSAFE backends=%s\n",
+				cfg.trace, strings.Join(cleared, ","))
+		}
+	}
 	opts := preflight.Options{NeedSession: true, Agent: cfg.agent, EstMB: cfg.estMB, Lane: cfg.lane, RemoteOnly: true,
 		Routing: &cfg.policy.Routing, AdapterPath: f.adapter,
 		ExecutorsDir: filepath.Join(filepath.Dir(f.cfgPath), "executors")}
@@ -2494,6 +2523,7 @@ func runAcp(f *acpFlags) (code int, fatalMsg string) {
 	// 不会重复。延迟绑定排队重入（runQueuedDispatch）在本函数内循环，
 	// 不触发此 defer，会话未终局前不会误写 END。
 	defer func() {
+		r.ensureTaskEnded(code, fatalMsg)
 		r.emitEnd(code, fatalMsg, code != 0)
 	}()
 	r.opts = opts
@@ -2887,11 +2917,15 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			continue
 		}
 
-		// 放置前 checkout 就绪门（2026-12-16 P0）：工作区推上去不等于目标
-		// 目录是可用 checkout。空仓/缺 origin/HEAD 无效/origin 不可达时不
-		// 绑定，先重推一次修复；仍坏就隔离该租约并换下一个。推送失败仍走
-		// 上面的 handleStepError，绑定被阻断。
-		if err := r.ensureCheckoutReady(ctx, c, b.Name, r.cfg.remoteCwd); err != nil {
+		// 放置前 checkout 就绪门：只检查 codeg 在 session cwd 声明的真实
+		// 工作区（经 path_map 映到远端），绝不检查 -cwd 的 unsafe-root 占位符
+		// （如 /tmp）。拿不到 session cwd 时跳过门并留下明确日志、不 quarantine。
+		gatePath, skipReason := r.checkoutGatePath()
+		if skipReason != "" {
+			r.dropUnsafeQuarantine(b.Name)
+			r.logf("DISPATCH-CHECKOUT-GATE-SKIP trace=%s backend=%s session_cwd=%s local_cwd=%s reason=%s",
+				r.cfg.trace, b.Name, r.currentSessionCwd(), r.cfg.localCwd, skipReason)
+		} else if err := r.ensureCheckoutReady(ctx, c, b.Name, gatePath); err != nil {
 			if errors.Is(err, errCheckoutQuarantined) {
 				r.logf("DISPATCH-CHECKOUT-NEXT trace=%s backend=%s reason=%s",
 					r.cfg.trace, b.Name, err)
@@ -3284,10 +3318,72 @@ func (r *acpRunner) checkoutOriginReachable(ctx context.Context, c workspaceSync
 	return err == nil && code == 0
 }
 
-// ensureCheckoutReady 是放置前门：就绪放行；未就绪先重推一次修复，仍坏
-// 则写隔离标记并返回 errCheckoutQuarantined。修复重推失败按普通推送失败
-// 返回（调用方阻断绑定并换端/终局）。
+// mapCheckoutGatePath 把 session cwd 经 path_map 映成远端门检查路径。
+// 只接受绝对、非 unsafe-root 的本地 cwd 与远端路径；任何一项不满足就返回
+// skipReason，调用方跳过门并记录日志，绝不回退去检查 -cwd 的 /tmp。
+func mapCheckoutGatePath(sessionCwd string, rules map[string]string) (remote, skipReason string) {
+	cwd := strings.TrimSpace(sessionCwd)
+	if cwd == "" {
+		return "", "session cwd unavailable"
+	}
+	if !filepath.IsAbs(cwd) {
+		return "", "session cwd is not absolute"
+	}
+	cwd = filepath.Clean(cwd)
+	if unsafeWorkspaceRoot(cwd) || sched.UnsafeCheckoutPath(cwd) {
+		return "", "session cwd is unsafe-root"
+	}
+	mapped := pathmap.Map(cwd, rules)
+	if mapped == string(filepath.Separator) {
+		mapped = "/work"
+	}
+	if mapped == "" || unsafeWorkspaceRoot(mapped) || sched.UnsafeCheckoutPath(mapped) {
+		return "", "mapped remote path is unsafe-root"
+	}
+	return filepath.Clean(mapped), ""
+}
+
+// checkoutGatePath 解析当前会话真实工作区对应的远端门检查路径。
+func (r *acpRunner) checkoutGatePath() (remote, skipReason string) {
+	var rules map[string]string
+	if r != nil && r.cfg != nil && r.cfg.rt != nil {
+		rules = r.cfg.rt.Config().PathMap
+	}
+	if r == nil {
+		return "", "runner unavailable"
+	}
+	return mapCheckoutGatePath(r.currentSessionCwd(), rules)
+}
+
+// dropUnsafeQuarantine 丢弃指定后端（以及全局）遗留的 unsafe-root 隔离。
+func (r *acpRunner) dropUnsafeQuarantine(backend string) {
+	st := r.colabState()
+	if st == nil {
+		return
+	}
+	if cleared := st.DropUnsafeCheckoutQuarantines(); len(cleared) > 0 {
+		r.logf("DISPATCH-CHECKOUT-QUARANTINE-DROP-UNSAFE trace=%s backends=%s",
+			r.cfg.trace, strings.Join(cleared, ","))
+	}
+	if h, ok := st.Health[backend]; ok && h.CheckoutQuarantined && sched.UnsafeCheckoutPath(h.CheckoutPath) {
+		if err := st.ClearCheckoutQuarantine(backend); err == nil {
+			r.logf("DISPATCH-CHECKOUT-CLEARED trace=%s backend=%s reason=unsafe-root", r.cfg.trace, backend)
+		}
+	}
+}
+
+// ensureCheckoutReady 是放置前门：就绪放行；未就绪先重推一次修复。
+// 只有已证实的仓库损坏（有 .git 但 HEAD 无效）且路径正确时才写隔离标记并
+// 返回 errCheckoutQuarantined。空工作区缺 .git / 目录不存在 / origin 问题
+// 一律明确降级放行并记日志，不 quarantine 健康租约。unsafe-root 路径永远
+// 不探测、不隔离。
 func (r *acpRunner) ensureCheckoutReady(ctx context.Context, c workspaceSyncClient, backend, remoteCwd string) error {
+	if remoteCwd == "" || unsafeWorkspaceRoot(remoteCwd) || sched.UnsafeCheckoutPath(remoteCwd) {
+		r.dropUnsafeQuarantine(backend)
+		r.logf("DISPATCH-CHECKOUT-GATE-SKIP trace=%s backend=%s path=%s reason=unsafe-root-or-empty",
+			r.cfg.trace, backend, remoteCwd)
+		return nil
+	}
 	probe := r.probeCheckout(ctx, c, remoteCwd)
 	if sched.DecideCheckoutRepair(probe, false) == sched.CheckoutAllow {
 		r.clearCheckoutQuarantine(backend)
@@ -3322,15 +3418,23 @@ func (r *acpRunner) ensureCheckoutReady(ctx context.Context, c workspaceSyncClie
 	if probe.Detail != "" {
 		reason += ": " + probe.Detail
 	}
-	if st := r.colabState(); st != nil {
-		if err := st.QuarantineCheckout(backend, remoteCwd, reason, time.Now()); err != nil {
-			r.logf("DISPATCH-CHECKOUT-QUARANTINE-WRITE-ERR trace=%s backend=%s err=%v",
-				r.cfg.trace, backend, err)
+	// 只有已证实损坏（存在 .git 但 HEAD 无效）才隔离；空目录/缺 .git/
+	// origin 可达性问题都不足以判定租约坏了，降级放行并清旧隔离。
+	if probe.Exists && probe.GitDir && !probe.HeadOK {
+		if st := r.colabState(); st != nil {
+			if err := st.QuarantineCheckout(backend, remoteCwd, reason, time.Now()); err != nil {
+				r.logf("DISPATCH-CHECKOUT-QUARANTINE-WRITE-ERR trace=%s backend=%s err=%v",
+					r.cfg.trace, backend, err)
+			}
 		}
+		r.logf("DISPATCH-CHECKOUT-QUARANTINE trace=%s backend=%s path=%s reason=%s",
+			r.cfg.trace, backend, remoteCwd, reason)
+		return fmt.Errorf("%w: %s", errCheckoutQuarantined, reason)
 	}
-	r.logf("DISPATCH-CHECKOUT-QUARANTINE trace=%s backend=%s path=%s reason=%s",
+	r.clearCheckoutQuarantine(backend)
+	r.logf("DISPATCH-CHECKOUT-DEGRADED trace=%s backend=%s path=%s reason=%s degrading=allow",
 		r.cfg.trace, backend, remoteCwd, reason)
-	return fmt.Errorf("%w: %s", errCheckoutQuarantined, reason)
+	return nil
 }
 
 // colabState 返回当前调度器的 Colab 状态面（可能为 nil）。

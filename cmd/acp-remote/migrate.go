@@ -34,6 +34,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/piauth"
 	"github.com/stickland1101/bridge/internal/preflight"
 	"github.com/stickland1101/bridge/internal/procsample"
@@ -690,6 +691,24 @@ func (r *acpRunner) migrationPreflight(ctx context.Context, opts preflight.Optio
 	return plan
 }
 
+// migrationCapabilityEnv issues the new lease capability for a migration.
+// If the admitted lease/backend/lane coordinates cannot be resolved (the old
+// 403 lease-mismatch path), it degrades explicitly and returns the base env
+// instead of killing the session through budget_exhausted.
+func (r *acpRunner) migrationCapabilityEnv(ctx context.Context, target preflight.Target, envPairs []string) ([]string, *credbroker.DispatchHandle) {
+	env, h, err := r.issueDispatchCredentialHandle(ctx, target, envPairs)
+	if err == nil {
+		return env, h
+	}
+	r.discardDispatchHandle(h, "migration-capability-unavailable")
+	if r.credDispatch != nil && r.credDispatch.cfg.credDispatchCapabilityOnly() {
+		envPairs, _ = stripStaticCredentialEnv(envPairs)
+	}
+	r.logf("MIGRATE-CRED-DEGRADE trace=%s to=%s err=%v（迁移凭据签发不可用，明确降级继续接管，不杀会话）",
+		r.cfg.trace, target.Lease.Backend, err)
+	return envPairs, nil
+}
+
 // prepareMigrationLease 把新租约准备到「可以建会话」：目录、工作区、认证、
 // 环境下发。与 runTargets 的候选准备保持同一套动作，只是不重跑探针。
 func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.Target) (*client.Client, []string, string, error) {
@@ -743,11 +762,7 @@ func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.
 	// bound to that lease. Do not replace the active handle until the new env
 	// file is uploaded: a failed attempt must leave the serving lease's
 	// capability intact while the migration loop retries.
-	envPairs, newHandle, cerr := r.issueDispatchCredentialHandle(ctx, target, envPairs)
-	if cerr != nil {
-		r.discardDispatchHandle(newHandle, "migration-capability-unavailable")
-		return c, nil, "", fmt.Errorf("capability-only: %w", cerr)
-	}
+	envPairs, newHandle := r.migrationCapabilityEnv(ctx, target, envPairs)
 	argv, envPath, err := buildArgv(ctx, c, r.f.adapter, r.f.adapterArgs, envPairs, r.f.envFile, r.cfg.trace)
 	if err != nil {
 		r.discardDispatchHandle(newHandle, "migration-env-upload-failed")

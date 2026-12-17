@@ -190,3 +190,38 @@ func TestCheckoutQuarantineSurvivesNoteSuccess(t *testing.T) {
 		t.Fatalf("NoteSuccess 应清失败计数/冷却，got %+v", h)
 	}
 }
+
+// 旧 /tmp 隔离必须自愈丢弃；正常隔离超过 TTL 后过期，不再永久拦住租约。
+func TestCheckoutQuarantineUnsafeDropAndExpiry(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	st := newCheckoutTestState(t)
+	if err := st.QuarantineCheckout("colab-a", "/tmp", "缺 .git", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.QuarantineCheckout("colab-b", "/work/bridge", "HEAD 无效", now); err != nil {
+		t.Fatal(err)
+	}
+	cleared := st.DropUnsafeCheckoutQuarantines()
+	if len(cleared) != 1 || cleared[0] != "colab-a" {
+		t.Fatalf("应只丢弃 unsafe-root 隔离 colab-a，got %v", cleared)
+	}
+	st.Reload()
+	if st.Health["colab-a"].CheckoutQuarantined {
+		t.Fatal("/tmp 隔离应已清除")
+	}
+	if !st.Health["colab-b"].CheckoutQuarantined {
+		t.Fatal("正确路径的隔离不应被误删")
+	}
+	if CheckoutQuarantineActive(st.Health["colab-b"], now.Add(30*time.Minute)) != true {
+		t.Fatal("TTL 内隔离应生效")
+	}
+	if CheckoutQuarantineActive(st.Health["colab-b"], now.Add(2*time.Hour)) {
+		t.Fatal("超过 TTL 的隔离应过期")
+	}
+	m := &Manager{Policy: testPolicy(), Colab: st}
+	later := now.Add(2 * time.Hour)
+	adm := m.ColabAdmission(checkoutTestCandidate("colab-b", later), later)
+	if !adm.Admitted {
+		t.Fatalf("过期隔离不应继续拦截：code=%s reason=%s", adm.Code, adm.Reason)
+	}
+}

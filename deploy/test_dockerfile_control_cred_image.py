@@ -148,7 +148,11 @@ def _dockerfile_errors(text):
                           % (name, pkg, out))
             continue
         before = build.split("-o " + out, 1)[0].rsplit("RUN", 1)[-1]
-        if re.search(r"-X\s+main\.Version", before):
+        if name == "acp-remote":
+            if not re.search(r"-X\s+main\.Version=\$\{VERSION\}", before):
+                errors.append("acp-remote must stamp -X main.Version=${VERSION} "
+                              "so its startup log identifies the binary")
+        elif re.search(r"-X\s+main\.Version", before):
             errors.append("%s has no main.Version symbol; -X main.Version "
                           "would fail the build" % name)
 

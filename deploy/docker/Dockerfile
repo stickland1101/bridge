@@ -63,11 +63,13 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # 它。这里把源码构建的产物装进 control 阶段，用
 #   docker create + docker cp 提取 /usr/local/bin/acp-remote
 # 就能发布新 tarball（见 docs/acp-remote-control-image-20261214.md）。
-# 同样没有 main.Version 符号，不能用 -X main.Version。
+# acp-remote 有 main.Version 符号：把 build arg VERSION 烙进二进制，启动日志
+# 会打印 `[acp-remote] VERSION=<...> trace=<...>`，用于区分 codeg 缓存槽里
+# 实际运行的二进制版本（不依赖 registry 0.1.28/0.1.30 标签）。
 # 只进 control：relay/executor/lane 的二进制集合保持原样（lane 的
 # acp-remote 由 codeg 的 acp-binaries 分发，不在镜像里）。
 RUN CGO_ENABLED=0 GOOS=linux go build \
-        -trimpath -ldflags "-s -w" \
+        -trimpath -ldflags "-s -w -X main.Version=${VERSION}" \
         -o /out/acp-remote ./cmd/acp-remote
 
 # ---------- 分发端：relay ----------

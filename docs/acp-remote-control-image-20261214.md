@@ -37,8 +37,10 @@ Baseline: `main` = `1872bed`, `beta` = `0fa9b20`（派发时 `git ls-remote` 实
 
 `deploy/test_dockerfile_control_cred_image.py`：
 
-1. `build` 阶段用 `-s -w`（**不能**加 `-X main.Version`，`cmd/acp-remote`
-   没有 `main.Version` 符号）编译 `./cmd/acp-remote` 到 `/out/acp-remote`；
+1. `build` 阶段用 `-s -w -X main.Version=${VERSION}` 编译 `./cmd/acp-remote`
+   到 `/out/acp-remote`（`VERSION` 是 build arg，启动日志会打
+   `[acp-remote] VERSION=<...> trace=<...>`，用来确认 codeg 缓存槽里实际
+   运行的二进制版本）；
 2. `control` 阶段 `COPY --from=build /out/acp-remote /usr/local/bin/acp-remote`，
    在同一个 `chmod 0755` 块里，构建期跑 `test -x` + `acp-remote --help`；
 3. `cred-git-helper` 仍然**不在** control（lane-only）；

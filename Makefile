@@ -116,7 +116,7 @@ realtest: build
 # tar 固定 mtime/owner 并用 gzip -n，保证同样源码重复构建 sha 不变。
 dist:
 	@mkdir -p dist
-	CGO_ENABLED=0 go build -trimpath -o dist/acp-remote ./cmd/acp-remote
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.Version=$(VERSION)" -o dist/acp-remote ./cmd/acp-remote
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/bridge ./cmd/bridge
 	tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
 		-cf - -C dist acp-remote | gzip -n > $(ACP_TAR)
