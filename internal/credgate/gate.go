@@ -27,6 +27,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -104,6 +106,7 @@ type Config struct {
 // Deps are host dependencies; nil fields use the real host implementation.
 type Deps struct {
 	Getenv           func(string) string
+	LookupEnv        func(string) (string, bool) // needed to distinguish unset from set-empty
 	LookPath         func(string) (string, error)
 	Stat             func(string) (os.FileInfo, error)
 	ReadFile         func(string) ([]byte, error)
@@ -159,16 +162,18 @@ type SpawnRequest struct {
 	Lane     string // trace / lane identifier for audit
 	Lease    string
 	ExtraEnv map[string]string
+	ChildEnv []string // assembled child env before credential injection or sourcing EnvFile
 	EnvFile  string
 	Argv     []string
 }
 
 type leaseState struct {
-	mu            sync.Mutex
-	lastSuccess   time.Time
-	lastFailure   time.Time
-	lastBrokerURL string
-	failures      int
+	mu                 sync.Mutex
+	lastSuccess        time.Time
+	lastFailure        time.Time
+	lastBrokerURL      string
+	lastGitConfigPaths []string
+	failures           int
 }
 
 // Gate is safe for concurrent use across lanes. Side effects are serialized
@@ -184,8 +189,18 @@ type Gate struct {
 // New builds a Gate with defaults filled in.
 func New(cfg Config, deps Deps) *Gate {
 	d := deps
+	if d.LookupEnv == nil {
+		if d.Getenv == nil {
+			d.LookupEnv = os.LookupEnv
+		} else {
+			d.LookupEnv = func(k string) (string, bool) {
+				v := deps.Getenv(k)
+				return v, v != ""
+			}
+		}
+	}
 	if d.Getenv == nil {
-		d.Getenv = os.Getenv
+		d.Getenv = func(k string) string { v, _ := d.LookupEnv(k); return v }
 	}
 	if d.LookPath == nil {
 		d.LookPath = exec.LookPath
@@ -265,7 +280,7 @@ func New(cfg Config, deps Deps) *Gate {
 		}
 	}
 	if len(cfg.GitConfigPaths) == 0 {
-		if p := gitConfigForEnv(d.Getenv); p != "" {
+		if p := gitConfigForEnv(d.LookupEnv); p != "" {
 			cfg.GitConfigPaths = []string{p}
 		}
 	}
@@ -324,22 +339,49 @@ func NewFromEnvForHome(runningVersion, childHome string, logf func(string, ...an
 		// the single-lease canary rollback contract.
 		cfg.AutoDisabled = true
 	}
-	return New(cfg, Deps{Getenv: getenv, Logf: logf})
+	return New(cfg, Deps{Logf: logf})
 }
 
-func gitConfigForEnv(getenv func(string) string) string {
-	if p := getenv("GIT_CONFIG_GLOBAL"); p != "" {
+func gitConfigForEnv(lookup func(string) (string, bool)) string {
+	if p, set := lookup("GIT_CONFIG_GLOBAL"); set {
+		// Git treats an empty override as disabling normal global config lookup.
+		// A relative path is cwd-dependent; do not repair a different file.
 		if filepath.IsAbs(p) {
 			return p
 		}
 		return ""
 	}
-	for _, k := range []string{"HOME", "USERPROFILE"} {
-		if home := getenv(k); filepath.IsAbs(home) {
-			return filepath.Join(home, ".gitconfig")
-		}
+	home, _ := lookup("HOME")
+	if home == "" && runtime.GOOS == "windows" {
+		home, _ = lookup("USERPROFILE")
+	}
+	if filepath.IsAbs(home) {
+		return filepath.Join(home, ".gitconfig")
 	}
 	return ""
+}
+
+func (g *Gate) spawnGitConfigPaths(childEnv []string, sourced map[string]string) []string {
+	if childEnv == nil {
+		return g.cfg.GitConfigPaths
+	}
+	p := gitConfigForEnv(func(key string) (string, bool) {
+		if v, ok := sourced[key]; ok {
+			return v, true
+		}
+		// Match os/exec: the last environment entry wins.
+		for i := len(childEnv) - 1; i >= 0; i-- {
+			k, v, _ := strings.Cut(childEnv[i], "=")
+			if k == key || (runtime.GOOS == "windows" && strings.EqualFold(k, key)) {
+				return v, true
+			}
+		}
+		return "", false
+	})
+	if p == "" {
+		return nil
+	}
+	return []string{p}
 }
 
 func envOn(getenv func(string) string, key string) bool {
@@ -476,7 +518,15 @@ func (g *Gate) PrepareSpawn(ctx context.Context, req SpawnRequest) (map[string]s
 
 	// Resolve the values the child will actually see first, including the
 	// sourced file. Bad spawn input is not evidence of a broken lease refresh.
-	creds, err := g.resolveCreds(envFile, req.ExtraEnv)
+	sourced, err := g.readSpawnEnvFile(envFile)
+	var creds map[string]string
+	if err == nil {
+		creds, err = g.resolveCreds(req.ExtraEnv, sourced)
+	}
+	gitPaths := g.spawnGitConfigPaths(req.ChildEnv, sourced)
+	if err == nil && len(gitPaths) == 0 {
+		err = errors.New("gitremote_rewrite_failed")
+	}
 	if err != nil {
 		audit.Result = "reject"
 		audit.Reason = err.Error()
@@ -506,10 +556,11 @@ func (g *Gate) PrepareSpawn(ctx context.Context, req SpawnRequest) (map[string]s
 		}
 	}
 
-	refreshNeeded := st.lastSuccess.IsZero() || st.lastBrokerURL != brokerURL || now.Sub(st.lastSuccess) >= g.cfg.MinInterval
+	refreshNeeded := st.lastSuccess.IsZero() || st.lastBrokerURL != brokerURL ||
+		!slices.Equal(st.lastGitConfigPaths, gitPaths) || now.Sub(st.lastSuccess) >= g.cfg.MinInterval
 	refreshAction := "noop"
 	if refreshNeeded {
-		act, rerr := g.refreshLeaseLocked(ctx, &audit, brokerURL)
+		act, rerr := g.refreshLeaseLocked(ctx, &audit, brokerURL, gitPaths)
 		if rerr != nil {
 			st.failures++
 			st.lastFailure = now
@@ -526,6 +577,7 @@ func (g *Gate) PrepareSpawn(ctx context.Context, req SpawnRequest) (map[string]s
 		st.failures = 0
 		st.lastSuccess = now
 		st.lastBrokerURL = brokerURL
+		st.lastGitConfigPaths = slices.Clone(gitPaths)
 	}
 	audit.RefreshAction = refreshAction
 	audit.UpdateMode = "atomic_replace_no_restart"
@@ -561,9 +613,9 @@ func BrokerRewriteProof(brokerURL string) string {
 
 // refreshLeaseLocked performs the actual lease-side repair. It is idempotent:
 // when tools/config/version are already current it records no changes.
-func (g *Gate) refreshLeaseLocked(ctx context.Context, audit *Audit, brokerURL string) (string, error) {
+func (g *Gate) refreshLeaseLocked(ctx context.Context, audit *Audit, brokerURL string, gitPaths []string) (string, error) {
 	if brokerURL != "" {
-		if _, ok := credtools.BrokerRemotePrefix(brokerURL); !ok || len(g.cfg.GitConfigPaths) == 0 {
+		if _, ok := credtools.BrokerRemotePrefix(brokerURL); !ok || len(gitPaths) == 0 {
 			audit.Reason = "gitremote_rewrite_failed"
 			return "refreshed", errors.New(audit.Reason)
 		}
@@ -624,7 +676,7 @@ func (g *Gate) refreshLeaseLocked(ctx context.Context, audit *Audit, brokerURL s
 				return credtools.InstallBrokerRemoteRewrite(path, brokerURL)
 			}
 		}
-		for _, p := range g.cfg.GitConfigPaths {
+		for _, p := range gitPaths {
 			if err := rewriteRemote(p); err != nil {
 				audit.Reason = "gitremote_rewrite_failed"
 				return "refreshed", err
@@ -633,7 +685,7 @@ func (g *Gate) refreshLeaseLocked(ctx context.Context, audit *Audit, brokerURL s
 		}
 		audit.GitRemoteRewriteOK = audit.GitRemoteRewrite > 0
 	}
-	for _, p := range g.cfg.GitConfigPaths {
+	for _, p := range gitPaths {
 		if err := g.cfg.RewriteGitConfig(p); err != nil {
 			audit.Reason = "gitconfig_rewrite_failed"
 			return "refreshed", err
@@ -756,10 +808,28 @@ func (g *Gate) atomicReplace(dst string, body []byte) error {
 	return nil
 }
 
+func (g *Gate) readSpawnEnvFile(envFile string) (map[string]string, error) {
+	if envFile == "" {
+		return nil, nil
+	}
+	p, ok := g.safeEnvFile(envFile)
+	if !ok {
+		return nil, errors.New("cred_source_error")
+	}
+	raw, err := g.deps.ReadFile(p)
+	if err != nil {
+		return nil, errors.New("cred_source_error")
+	}
+	if len(raw) > 64<<10 {
+		return nil, errors.New("cred_source_too_large")
+	}
+	return parseEnvPairs(raw), nil
+}
+
 // resolveCreds mirrors the child: the private sourced file overlays request
 // env, and the lease file fills missing keys only. Never use process-wide
 // credentials as a cross-lane fallback. Only the seven contract keys are copied.
-func (g *Gate) resolveCreds(envFile string, extra map[string]string) (map[string]string, error) {
+func (g *Gate) resolveCreds(extra, sourced map[string]string) (map[string]string, error) {
 	creds := credEnvFromMap(extra)
 	merge := func(m map[string]string, overwrite bool) {
 		for _, k := range credtools.CredKeys() {
@@ -770,20 +840,7 @@ func (g *Gate) resolveCreds(envFile string, extra map[string]string) (map[string
 			}
 		}
 	}
-	if envFile != "" {
-		p, ok := g.safeEnvFile(envFile)
-		if !ok {
-			return nil, errors.New("cred_source_error")
-		}
-		raw, err := g.deps.ReadFile(p)
-		if err != nil {
-			return nil, errors.New("cred_source_error")
-		}
-		if len(raw) > 64<<10 {
-			return nil, errors.New("cred_source_too_large")
-		}
-		merge(parseEnvPairs(raw), true)
-	}
+	merge(sourced, true)
 	if len(creds) < len(credtools.CredKeys()) && g.cfg.LaneEnvFile != "" {
 		p, ok := g.safeEnvFile(g.cfg.LaneEnvFile)
 		if !ok {
@@ -886,8 +943,7 @@ func (g *Gate) safeEnvFile(path string) (string, bool) {
 }
 
 // parseEnvPairs extracts KEY=VALUE from raw KEY=VALUE or `export K='V'` files.
-// It returns all keys but callers only ever copy the seven contract keys; no
-// value is logged.
+// Callers use credential keys and Git config selectors; no value is logged.
 func parseEnvPairs(raw []byte) map[string]string {
 	out := map[string]string{}
 	lines := strings.Split(string(raw), "\n")
@@ -959,7 +1015,7 @@ func (g *Gate) RefreshLocal(ctx context.Context) (Audit, error) {
 		}
 	}
 	brokerURL := g.localBrokerURL()
-	act, err := g.refreshLeaseLocked(ctx, &audit, brokerURL)
+	act, err := g.refreshLeaseLocked(ctx, &audit, brokerURL, g.cfg.GitConfigPaths)
 	audit.RefreshAction = act
 	audit.UpdateMode = "atomic_replace_no_restart"
 	audit.ServeRestart = "skipped"
@@ -978,6 +1034,7 @@ func (g *Gate) RefreshLocal(ctx context.Context) (Audit, error) {
 	st.failures = 0
 	st.lastSuccess = now
 	st.lastBrokerURL = brokerURL
+	st.lastGitConfigPaths = slices.Clone(g.cfg.GitConfigPaths)
 	audit.Result = "ok"
 	audit.DiskVersion = g.deps.ProbeVersion(g.cfg.BridgePath)
 	g.logAudit(audit)

@@ -44,7 +44,7 @@ func cmdCred(args []string) {
 	case "install":
 		os.Exit(credtools.RunInstall(args[1:], os.Stdout, os.Stderr))
 	case "refresh-lane":
-		os.Exit(credgate.RunRefreshLane(args[1:], Version, os.Getenv, os.Stdout, os.Stderr))
+		os.Exit(credgate.RunRefreshLane(args[1:], Version, nil, os.Stdout, os.Stderr))
 	case "help", "-h", "--help":
 		fmt.Print(credUsage)
 	default:

@@ -28,6 +28,11 @@ func testCredKeyMap() map[string]string {
 
 func testCredGate(t *testing.T) *credgate.Gate {
 	t.Helper()
+	return newTestCredGate(t, nil)
+}
+
+func newTestCredGate(t *testing.T, configure func(*credgate.Config)) *credgate.Gate {
+	t.Helper()
 	tmp := t.TempDir()
 	tools := map[string]string{}
 	cfg := credgate.Config{
@@ -60,6 +65,9 @@ func testCredGate(t *testing.T) *credgate.Gate {
 		},
 		ProbeVersion: func(string) string { return "vtest" },
 		Logf:         func(string, ...any) {},
+	}
+	if configure != nil {
+		configure(&cfg)
 	}
 	return credgate.New(cfg, deps)
 }

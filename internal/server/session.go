@@ -800,7 +800,7 @@ func (s *Server) startSession(id, token, commandID, cwd string, argv []string, t
 	// Real credential spawn gate at session start. It runs before the session
 	// manager lock and before startProc; a rejection releases the slot and
 	// returns an explicit start error (never falls back to a static PAT).
-	credEnv, cerr := s.prepareCredSpawn(context.Background(), credgate.SpawnRequest{
+	spawnEnv, cerr := s.prepareSpawnEnv(context.Background(), credgate.SpawnRequest{
 		Kind: "session", Lane: trace, Argv: argv,
 	})
 	if cerr != nil {
@@ -819,7 +819,7 @@ func (s *Server) startSession(id, token, commandID, cwd string, argv []string, t
 		s.releaseSession()
 		return nil, errDuplicate
 	}
-	p, err := startProc(argv, cwd, buildEnvHome(s.cfg.ChildHome, credEnv, s.cfg.EnvPassthrough...))
+	p, err := startProc(argv, cwd, spawnEnv)
 	if err != nil {
 		s.smgr.mu.Unlock()
 		s.releaseSession()

@@ -251,18 +251,24 @@ func New(cfg Config) *Server {
 	}
 }
 
-// prepareCredSpawn runs the spawn-time credential gate. It is called from
-// the actual child-process spawn paths (handleExec and startSession), never
-// from a background ensure loop.
-func (s *Server) prepareCredSpawn(ctx context.Context, req credgate.SpawnRequest) (map[string]string, error) {
+// prepareSpawnEnv uses the same assembled environment for the spawn-time
+// credential gate and the child, so refresh targets the config Git will read.
+func (s *Server) prepareSpawnEnv(ctx context.Context, req credgate.SpawnRequest) ([]string, error) {
+	env := buildEnvHome(s.cfg.ChildHome, req.ExtraEnv, s.cfg.EnvPassthrough...)
 	if s.cfg.CredGate == nil {
-		return nil, nil
+		return env, nil
 	}
+	req.ChildEnv = env
 	creds, _, err := s.cfg.CredGate.PrepareSpawn(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", proto.CredSpawnRejected, err)
 	}
-	return creds, nil
+	// os/exec keeps the last entry for duplicate keys. Only the seven
+	// credential keys are injected; Git config selectors cannot change here.
+	for k, v := range creds {
+		env = append(env, k+"="+v)
+	}
+	return env, nil
 }
 
 // Handler 返回带中间件的路由。

@@ -34,6 +34,7 @@ type credRefreshConfig struct {
 	RequiredVersion string
 	StagedDir       string
 	BrokerURL       string
+	GitEnv          map[string]string // selectors that the session wrapper will export
 }
 
 func parseCredRefreshConfig(getenv func(string) string) credRefreshConfig {
@@ -187,7 +188,22 @@ func (r *acpRunner) refreshLaneForDispatch(ctx context.Context, c *client.Client
 			return credRefreshReport{ErrorClass: "cred_url_missing"}, fmt.Errorf("credential dispatch requires a broker URL for lane refresh")
 		}
 	}
+	cfg.GitEnv = refreshGitEnv(r.envPairs, r.credDispatch != nil)
 	return runLaneRefresh(ctx, c, cfg, defaultCredExec)
+}
+
+// Match the session wrapper, including set-empty selectors. A configured
+// issuer strips GIT_CONFIG_GLOBAL from dispatch env along with static PAT
+// pointers, so it must not steer the pre-mint refresh either.
+func refreshGitEnv(pairs []string, issuing bool) map[string]string {
+	env := make(map[string]string)
+	for _, pair := range pairs {
+		k, v, ok := strings.Cut(pair, "=")
+		if ok && (k == "HOME" || k == "USERPROFILE" || (k == "GIT_CONFIG_GLOBAL" && !issuing)) {
+			env[k] = v
+		}
+	}
+	return env
 }
 
 func runLaneRefresh(ctx context.Context, c *client.Client, cfg credRefreshConfig, execFn credExecFunc) (credRefreshReport, error) {
@@ -207,12 +223,16 @@ func runLaneRefresh(ctx context.Context, c *client.Client, cfg credRefreshConfig
 		"BRIDGE_CRED_BRIDGE_SHA256": cfg.BridgeSHA256,
 		envRefreshBrokerHint:        cfg.BrokerURL,
 	}
+	for k, v := range cfg.GitEnv {
+		env[k] = v
+	}
 	req := client.ExecReq{
-		Argv:     []string{"/bin/sh", "-c", refreshScript},
-		Cwd:      "/tmp",
-		Env:      env,
-		TimeoutS: 150,
-		Trace:    "cred-refresh",
+		Argv:           []string{"/bin/sh", "-c", refreshScript},
+		Cwd:            "/tmp",
+		Env:            env,
+		TimeoutS:       150,
+		Trace:          "cred-refresh",
+		SkipBackendEnv: true,
 	}
 	var out []byte
 	code, err := execFn(ctx, c, req, func(ev client.Event) {

@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 )
 
 // RunRefreshLane implements `bridge cred refresh-lane`. Output is a
@@ -28,9 +27,6 @@ func RunRefreshLane(args []string, runningVersion string, getenv func(string) st
 			return 0
 		}
 		return 2
-	}
-	if getenv == nil {
-		getenv = os.Getenv
 	}
 	cfg := Config{
 		Enabled:         true,

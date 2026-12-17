@@ -618,12 +618,15 @@ type ExecReq struct {
 	// Trace 是控制面生成的短 id；作为 X-Bridge-Trace 头发送，服务端会在
 	// meta/exit 事件和日志里回显，失败时便于定位具体执行端/进程。
 	Trace string `json:"trace,omitempty"`
+	// SkipBackendEnv uses the session's env defaults for maintenance Execs.
+	// Only affects client-side assembly; it is not part of the wire request.
+	SkipBackendEnv bool `json:"-"`
 }
 
 // Exec 提交一次性任务并逐条回调事件；返回退出码。
 func (c *Client) Exec(ctx context.Context, r ExecReq, onEvent func(Event)) (int, error) {
 	// 合并后端声明的环境变量；请求里显式给的 env 优先级更高。
-	if len(c.B.Env) > 0 {
+	if !r.SkipBackendEnv && len(c.B.Env) > 0 {
 		merged := make(map[string]string, len(c.B.Env)+len(r.Env))
 		for k, v := range c.B.Env {
 			merged[k] = v

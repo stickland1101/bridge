@@ -165,14 +165,13 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	// and inject a fresh per-lane set of the seven BRIDGE_CRED_* variables
 	// before writing response headers or starting the child. Failure rejects
 	// the spawn (fail-closed, no static-PAT/staged fallback).
-	credEnv, cerr := s.prepareCredSpawn(ctx, credgate.SpawnRequest{
+	spawnEnv, cerr := s.prepareSpawnEnv(ctx, credgate.SpawnRequest{
 		Kind: "exec", Lane: trace, ExtraEnv: req.Env, Argv: req.Argv,
 	})
 	if cerr != nil {
 		http.Error(w, cerr.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	spawnEnv := credgate.MergeEnv(req.Env, credEnv)
 
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -183,7 +182,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	em := &emitter{enc: json.NewEncoder(w), flusher: flusher, max: s.cfg.MaxOutput}
 
 	start := time.Now()
-	p, err := startProc(req.Argv, cwd, buildEnvHome(s.cfg.ChildHome, spawnEnv, s.cfg.EnvPassthrough...))
+	p, err := startProc(req.Argv, cwd, spawnEnv)
 	if err != nil {
 		em.emit(execEvent{T: "exit", Code: -1, Err: err.Error(), Trace: trace})
 		return
