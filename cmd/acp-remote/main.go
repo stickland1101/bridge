@@ -1994,7 +1994,8 @@ func newAcpRunner(f *acpFlags, cfg *acpConfig, mgr *sched.Manager, envPairs []st
 		resumeSID:   resumeSessionIDFromEnv(),
 	}
 	r.resumeSettled = make(chan struct{})
-	if r.resumeSID != "" {
+	placementRequested, _ := parseOnOffDefault(f.lookupEnv(envCredPlacement))
+	if !placementRequested && r.resumeSID != "" {
 		if rec, err := r.resumeStore.load(r.resumeSID); err == nil && rec != nil {
 			r.resumeWillAttach.Store(true)
 		}
@@ -2432,6 +2433,10 @@ func runAcp(f *acpFlags) (code int, fatalMsg string) {
 		recordEarlySpawnFailure(f, cfg, "capability_only_invalid", 1, err)
 		return 1, err.Error()
 	}
+	if err := validatePlacementEnv(f.lookupEnv, f.envFile); err != nil {
+		recordEarlySpawnFailure(f, cfg, "credential_placement_invalid", 1, err)
+		return 1, err.Error()
+	}
 	// A-v1 启动时 dispatch 检查（preflight 之前）：只有显式
 	// BRIDGE_DISPATCH_ID 才能查——首个 prompt 到达前不知道 external_id
 	// 与 prompt 文本，完整的 claim 检查在首个 prompt 处做
@@ -2604,7 +2609,7 @@ func dispatchPlan(targets []preflight.Target, deferEnabled bool, budget time.Dur
 // noTargets 处理“一个可用远端都没有”：本地回退，否则致命。
 func (r *acpRunner) noTargets(rejected string) (int, string) {
 	f := r.f
-	if f.localAdapter != "" && !f.noLocalFallback {
+	if f.localAdapter != "" && !f.noLocalFallback && !r.credentialFallbackForbidden() {
 		if f.verbose {
 			fmt.Fprintf(os.Stderr, "[acp-remote] remote unavailable (%s); local fallback trace=%s adapter=%s\n",
 				rejected, r.cfg.trace, f.localAdapter)
@@ -2770,7 +2775,7 @@ func (r *acpRunner) handleStepError(backend string, err error, errCode string, i
 		}
 		return stepResult{action: stepNext}
 	}
-	if !spec.noLocalFallback && r.f.localAdapter != "" && !r.f.noLocalFallback {
+	if !spec.noLocalFallback && r.f.localAdapter != "" && !r.f.noLocalFallback && !r.credentialFallbackForbidden() {
 		if spec.localLog != "" && r.f.verbose {
 			fmt.Fprintf(os.Stderr, "[acp-remote] %s (trace=%s)\n", spec.localLog, r.cfg.trace)
 		}
@@ -2797,6 +2802,22 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 	defer r.stopColdStart()
 	f := r.f
 	ctx := r.ctx
+	strict := r.strictGitPlacement()
+	if strict {
+		err := r.validateGitPlacementTask(ctx)
+		if err == nil && r.deferHandshakeOn() {
+			err = fmt.Errorf("cred-placement: deferred binding is not yet supported")
+		}
+		if err != nil {
+			for _, target := range targets {
+				r.discardInflight(target.Inflight)
+			}
+			msg := redactSecrets(err.Error())
+			r.surfaceFatal("credential_placement_invalid", "", msg)
+			r.endTaskWithCode(1, msg, "credential_placement_invalid")
+			return 1, msg
+		}
+	}
 	for i, target := range targets {
 		// 接手本轮落点自带的预留（一次 Choose 最多一笔），并交还上一轮的：
 		// 换端/重选不得在交还前重复记账。绑定成功后会在首个 Welcome 处
@@ -2809,29 +2830,30 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			fmt.Fprintf(os.Stderr, "[acp-remote] preflight trace=%s backend=%s reason=%s est_mb=%d\n",
 				r.cfg.trace, b.Name, target.Reason, r.cfg.estMB)
 		}
-		// 租约直连：准入已把本次运行绑定到具体租约（target.Lease.Backend，
-		// 如 colab-d），把它解析到该租约的 relay 直连端口，本次运行的
-		// 全部远端调用（env 文件下发、工作区推送、会话）都走这一个地址，
-		// 不再经 colab_proxy（:19000）按连接独立选路——否则 PUT 与
-		// session/new 可能落到不同租约，adapter 找不到 env 文件而 exit 2。
-		// 解析失败时退回代理行为（旧路径），只记日志，不阻塞建会话。
-		if direct, ok := leaseDirectURL(r.f.cfgPath, target.Lease.Backend); ok && direct != b.URL {
-			if f.verbose {
-				fmt.Fprintf(os.Stderr, "[acp-remote] trace=%s backend=%s 租约直连 %s -> %s\n",
-					r.cfg.trace, b.Name, target.Lease.Backend, direct)
+		var c *client.Client
+		var placement *gitPlacement
+		if strict {
+			var err error
+			placement, err = r.connectGitPlacement(ctx, &target)
+			if err != nil {
+				if s := r.handleStepError(migrationTargetName(target), err, "credential_placement_unverified", i, len(targets), capabilityStep); s.action != stepNext {
+					return s.code, s.fatal
+				}
+				continue
 			}
-			b.URL = direct
-			// 直连已是确定租约：不再静默回退到共享的 19002（colab 与
-			// colab-a 共用该端口，回退会重新引入“PUT 与会话落不同租约”的分裂）。
-			b.FallbackURL = ""
+			c, b = placement.client, placement.client.B
+		} else {
+			// The legacy path still permits sticky proxy routing.
+			if direct, ok := leaseDirectURL(r.f.cfgPath, target.Lease.Backend); ok && direct != b.URL {
+				if f.verbose {
+					fmt.Fprintf(os.Stderr, "[acp-remote] trace=%s backend=%s 租约直连 %s -> %s\n", r.cfg.trace, b.Name, target.Lease.Backend, direct)
+				}
+				b.URL, b.FallbackURL = direct, ""
+			}
+			c = client.New(b)
+			c.StickyTrace = envFileTrace(r.cfg.trace)
+			r.activeClient.Store(c)
 		}
-		c := client.New(b)
-		// 粘性：同一派发的 env PUT 与 session/new 经 proxy 落同一租约。
-		// trace 即 env 文件名里的 acp-<trace>（envFileTrace 已清洗为
-		// 请求头安全字符）；代理以该头为键 pin 租约。直连时该头无用
-		// （直连本就是确定租约），但带上也无害。
-		c.StickyTrace = envFileTrace(r.cfg.trace)
-		r.activeClient.Store(c)
 
 		if f.ensure {
 			if err := ensureArtifacts(ctx, c, f.artifactsPath, f.adapter,
@@ -2864,7 +2886,9 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 		if f.mcpTunnel {
 			eff, err := ensureMCPTunnel(ctx, c, f.mcpURL, f.mcpSecret, f.mcpWrapper, f.verbose)
 			if err != nil {
-				r.mcpWrapperEffective.Store("")
+				if placement == nil {
+					r.mcpWrapperEffective.Store("")
+				}
 				fmt.Fprintf(os.Stderr, "[acp-remote] MCP-TUNNEL-FAIL trace=%s %v\n", r.cfg.trace, err)
 				terr := fmt.Errorf("mcp tunnel prepare failed: %w", err)
 				if s := r.handleStepError(b.Name, terr, "mcp_tunnel_failed", i, len(targets), mcpTunnelStep); s.action != stepNext {
@@ -2872,7 +2896,11 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 				}
 				continue
 			}
-			r.mcpWrapperEffective.Store(eff)
+			if placement != nil {
+				placement.mcpWrapper = eff
+			} else {
+				r.mcpWrapperEffective.Store(eff)
+			}
 		}
 
 		if err := r.maybePushWorkspace(ctx, c); err != nil {
@@ -2886,80 +2914,102 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			continue
 		}
 
-		// 放置前 checkout 就绪门（2026-12-16 P0）：工作区推上去不等于目标
-		// 目录是可用 checkout。空仓/缺 origin/HEAD 无效/origin 不可达时不
-		// 绑定，先重推一次修复；仍坏就隔离该租约并换下一个。推送失败仍走
-		// 上面的 handleStepError，绑定被阻断。
-		if err := r.ensureCheckoutReady(ctx, c, b.Name, r.cfg.remoteCwd); err != nil {
-			if errors.Is(err, errCheckoutQuarantined) {
-				r.logf("DISPATCH-CHECKOUT-NEXT trace=%s backend=%s reason=%s",
-					r.cfg.trace, b.Name, err)
-				r.endAttempt(1, err.Error(), "checkout_not_ready")
-				r.inflight.releaseAll()
-				continue
-			}
-			if s := r.handleStepError(b.Name, err, "sync_failed", i, len(targets), pushStep); s.action != stepNext {
-				return s.code, s.fatal
-			}
-			continue
-		}
-
-		// ACP 会话不走 shim：轮转后的全新运行时上没有 pi 认证时，建会话前
-		// 在这里同步一次，否则 Pi 在 session/new 报 authRequired 起不来。
-		// 与 shim 的 prepareBackend 同款门控；失败只记日志、不阻塞建会话。
-		if r.cfg.rt != nil && r.cfg.rt.Config().SyncPiAuth && sched.Class(r.cfg.agent) == "pi" {
-			piauth.SyncAll(ctx, c, piauth.RemoteAgentDir(target.Health), "", r.logf)
-		}
-
-		// Real dispatch-path refresh: verify/repair the lease credential
-		// plane before building/uploading the per-lane env file. Failure is
-		// fail-closed (never falls back to a staged PAT).
-		if r.credRefresh.Enabled {
-			runningVer := target.Health.BridgeVersion
-			rep, rerr := r.refreshLaneForDispatch(ctx, c, target)
-			r.logCredRefresh(target, rep, runningVer, rerr)
-			if rerr != nil {
-				r.revokeDispatchCred("cred-refresh-failed", false)
-				// 不再裸 return 1：单租约凭据面坏先换租约（旧二进制/无 updater
-				// 是租约局部的），全部用完才显式终局（任务记录 + 回给 codeg
-				// 的可诊断错误）；延迟绑定模式回排队等预算耗尽显式收场。
-				if s := r.handleStepError(b.Name, rerr, "cred_refresh_failed", i, len(targets), credRefreshStep); s.action != stepNext {
+		var argv []string
+		var envPath string // legacy only; placement owns its private file
+		if placement != nil {
+			if err := r.prepareGitPlacement(ctx, target, placement); err != nil {
+				r.discardGitPlacement(placement, "placement-prepare-failed")
+				if errors.Is(err, errCheckoutQuarantined) {
+					r.endAttempt(1, err.Error(), "checkout_not_ready")
+					continue
+				}
+				if s := r.handleStepError(b.Name, err, "credential_placement_failed", i, len(targets), capabilityStep); s.action != stepNext {
 					return s.code, s.fatal
 				}
 				continue
 			}
-			if !applyRefreshedLaneHealth(&target, rep, r.credRefresh.RequiredVersion) {
-				r.revokeDispatchCred("cred-refresh-unverified", false)
-				uerr := fmt.Errorf("credential refresh did not verify lane readiness (disk_version=%q required=%q shims_ok=%t staged_clean=%t)", rep.DiskVersion, r.credRefresh.RequiredVersion, rep.ShimsOK, rep.StagedClean)
-				if s := r.handleStepError(b.Name, uerr, "cred_refresh_unverified", i, len(targets), credRefreshStep); s.action != stepNext {
+			if ctx.Err() != nil {
+				r.discardGitPlacement(placement, "placement-cancelled")
+				return 1, ctx.Err().Error()
+			}
+			argv = placement.argv(f)
+		} else {
+			// 放置前 checkout 就绪门（2026-12-16 P0）：工作区推上去不等于目标
+			// 目录是可用 checkout。空仓/缺 origin/HEAD 无效/origin 不可达时不
+			// 绑定，先重推一次修复；仍坏就隔离该租约并换下一个。推送失败仍走
+			// 上面的 handleStepError，绑定被阻断。
+			if err := r.ensureCheckoutReady(ctx, c, b.Name, r.cfg.remoteCwd); err != nil {
+				if errors.Is(err, errCheckoutQuarantined) {
+					r.logf("DISPATCH-CHECKOUT-NEXT trace=%s backend=%s reason=%s",
+						r.cfg.trace, b.Name, err)
+					r.endAttempt(1, err.Error(), "checkout_not_ready")
+					r.inflight.releaseAll()
+					continue
+				}
+				if s := r.handleStepError(b.Name, err, "sync_failed", i, len(targets), pushStep); s.action != stepNext {
 					return s.code, s.fatal
 				}
 				continue
 			}
-		}
-		envPairs := r.envPairsForSessionTmp(ctx, c, target.Health)
-		// Stage4: issue right before the env file is uploaded. The token only
-		// exists in the 0600 env file (and later the adapter's environment).
-		// Stage8: capability-only mode refuses the lane when this fails instead
-		// of letting it fall back to a pre-staged static PAT.
-		envPairs, cerr := r.issueDispatchCredential(ctx, target, envPairs)
-		if cerr != nil {
-			r.revokeDispatchCred("capability-unavailable", false)
-			r.logf("CRED-DISPATCH-CAPABILITY-ONLY-REFUSE trace=%s err=%v", r.cfg.trace, cerr)
-			// 同上：lane-stale/lease-token 问题是租约局部的，先换租约；
-			// broker 全局故障则逐条试完后显式终局，不静默 EOF 成空壳 cancelled。
-			if s := r.handleStepError(b.Name, cerr, "capability_unavailable", i, len(targets), capabilityStep); s.action != stepNext {
-				return s.code, s.fatal
+
+			// ACP 会话不走 shim：轮转后的全新运行时上没有 pi 认证时，建会话前
+			// 在这里同步一次，否则 Pi 在 session/new 报 authRequired 起不来。
+			// 与 shim 的 prepareBackend 同款门控；失败只记日志、不阻塞建会话。
+			if r.cfg.rt != nil && r.cfg.rt.Config().SyncPiAuth && sched.Class(r.cfg.agent) == "pi" {
+				piauth.SyncAll(ctx, c, piauth.RemoteAgentDir(target.Health), "", r.logf)
 			}
-			continue
-		}
-		argv, envPath, err := buildArgv(ctx, c, f.adapter, f.adapterArgs, envPairs, f.envFile, r.cfg.trace)
-		if err != nil {
-			r.revokeDispatchCred("env-upload-failed", false)
-			if s := r.handleStepError(b.Name, err, "env_upload_failed", i, len(targets), argvStep); s.action != stepNext {
-				return s.code, s.fatal
+
+			// Real dispatch-path refresh: verify/repair the lease credential
+			// plane before building/uploading the per-lane env file. Failure is
+			// fail-closed (never falls back to a staged PAT).
+			if r.credRefresh.Enabled {
+				runningVer := target.Health.BridgeVersion
+				rep, rerr := r.refreshLaneForDispatch(ctx, c, target)
+				r.logCredRefresh(target, rep, runningVer, rerr)
+				if rerr != nil {
+					r.revokeDispatchCred("cred-refresh-failed", false)
+					// 不再裸 return 1：单租约凭据面坏先换租约（旧二进制/无 updater
+					// 是租约局部的），全部用完才显式终局（任务记录 + 回给 codeg
+					// 的可诊断错误）；延迟绑定模式回排队等预算耗尽显式收场。
+					if s := r.handleStepError(b.Name, rerr, "cred_refresh_failed", i, len(targets), credRefreshStep); s.action != stepNext {
+						return s.code, s.fatal
+					}
+					continue
+				}
+				if !applyRefreshedLaneHealth(&target, rep, r.credRefresh.RequiredVersion) {
+					r.revokeDispatchCred("cred-refresh-unverified", false)
+					uerr := fmt.Errorf("credential refresh did not verify lane readiness (disk_version=%q required=%q shims_ok=%t staged_clean=%t)", rep.DiskVersion, r.credRefresh.RequiredVersion, rep.ShimsOK, rep.StagedClean)
+					if s := r.handleStepError(b.Name, uerr, "cred_refresh_unverified", i, len(targets), credRefreshStep); s.action != stepNext {
+						return s.code, s.fatal
+					}
+					continue
+				}
 			}
-			continue
+			envPairs := r.envPairsForSessionTmp(ctx, c, target.Health)
+			// Stage4: issue right before the env file is uploaded. The token only
+			// exists in the 0600 env file (and later the adapter's environment).
+			// Stage8: capability-only mode refuses the lane when this fails instead
+			// of letting it fall back to a pre-staged static PAT.
+			envPairs, cerr := r.issueDispatchCredential(ctx, target, envPairs)
+			if cerr != nil {
+				r.revokeDispatchCred("capability-unavailable", false)
+				r.logf("CRED-DISPATCH-CAPABILITY-ONLY-REFUSE trace=%s err=%v", r.cfg.trace, cerr)
+				// 同上：lane-stale/lease-token 问题是租约局部的，先换租约；
+				// broker 全局故障则逐条试完后显式终局，不静默 EOF 成空壳 cancelled。
+				if s := r.handleStepError(b.Name, cerr, "capability_unavailable", i, len(targets), capabilityStep); s.action != stepNext {
+					return s.code, s.fatal
+				}
+				continue
+			}
+			var err error
+			argv, envPath, err = buildArgv(ctx, c, f.adapter, f.adapterArgs, envPairs, f.envFile, r.cfg.trace)
+			if err != nil {
+				r.revokeDispatchCred("env-upload-failed", false)
+				if s := r.handleStepError(b.Name, err, "env_upload_failed", i, len(targets), argvStep); s.action != stepNext {
+					return s.code, s.fatal
+				}
+				continue
+			}
 		}
 
 		var res sessionclient.Result
@@ -2988,15 +3038,21 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 				continue
 			}
 		} else {
+			if placement != nil {
+				r.activateGitPlacement(placement)
+			}
 			res = r.runSession(ctx, c, argv, envPath, b.Name)
 		}
 		// Settlement starts here: the session has ended (normal completion,
 		// cancel or transport death), so the capability must not outlive it.
-		r.revokeDispatchCred("session-settled", r.ctx.Err() != nil)
+		if !strict {
+			r.revokeDispatchCred("session-settled", r.ctx.Err() != nil)
+		}
 		// ROOTFIX-L5R5-ITEM4：冷启动预算耗尽的终局。此时 codeg 已经收到逐条
 		// JSON-RPC 错误（不是沉默 60s 的空壳），这里只做记账与快速回收：
 		// 交还在途预留、按 coldstart_timeout 结束，不再换端/本地回退。
 		if r.cold != nil && r.cold.timedOut() {
+			r.revokeDispatchCred("coldstart-timeout", true)
 			msg := r.cold.timeoutMessage()
 			r.inflight.releaseAll()
 			if r.flushOut != nil {
@@ -3012,13 +3068,18 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 		for {
 			s := r.handleSessionResult(c, res, i, targets)
 			if s.action != stepMigrate {
+				if strict {
+					r.revokeDispatchCred("session-settled", r.ctx.Err() != nil)
+				}
 				if s.action != stepNext {
 					return s.code, s.fatal
 				}
 				break
 			}
 			mres, mc, fatal := r.migrateSession(c, res, targets, i)
-			r.revokeDispatchCred("migration-settled", r.ctx.Err() != nil)
+			if !strict || fatal != nil {
+				r.revokeDispatchCred("migration-settled", r.ctx.Err() != nil)
+			}
 			if fatal != nil {
 				return fatal.code, fatal.fatal
 			}
@@ -3395,20 +3456,22 @@ func (r *acpRunner) runSession(ctx context.Context, c *client.Client, argv []str
 				append([]any{r.cfg.trace}, args...)...)
 		}, &r.peakRSS)
 	var resumeFrom *sessionclient.ResumeState
-	if rec, err := r.loadResumeState(); err != nil {
-		r.logf("RESUME-STATE-LOAD-ERR sid=%s err=%v（按新会话处理）", r.resumeSID, err)
-	} else if rec != nil {
-		switch {
-		case rec.Backend != "" && backend != "" && rec.Backend != backend:
-			r.logf("RESUME-STATE-SKIP sid=%s reason=backend-changed old=%s new=%s", r.resumeSID, rec.Backend, backend)
-		case rec.RemoteCwd != "" && r.cfg.remoteCwd != "" && rec.RemoteCwd != r.cfg.remoteCwd:
-			r.logf("RESUME-STATE-SKIP sid=%s reason=cwd-changed old=%s new=%s", r.resumeSID, rec.RemoteCwd, r.cfg.remoteCwd)
-		default:
-			resumeFrom = &sessionclient.ResumeState{
-				SessionID: rec.ExecutorSessionID, ResumeToken: rec.ResumeToken, LastSeen: rec.LastSeen,
+	if !r.strictGitPlacement() {
+		if rec, err := r.loadResumeState(); err != nil {
+			r.logf("RESUME-STATE-LOAD-ERR sid=%s err=%v（按新会话处理）", r.resumeSID, err)
+		} else if rec != nil {
+			switch {
+			case rec.Backend != "" && backend != "" && rec.Backend != backend:
+				r.logf("RESUME-STATE-SKIP sid=%s reason=backend-changed old=%s new=%s", r.resumeSID, rec.Backend, backend)
+			case rec.RemoteCwd != "" && r.cfg.remoteCwd != "" && rec.RemoteCwd != r.cfg.remoteCwd:
+				r.logf("RESUME-STATE-SKIP sid=%s reason=cwd-changed old=%s new=%s", r.resumeSID, rec.RemoteCwd, r.cfg.remoteCwd)
+			default:
+				resumeFrom = &sessionclient.ResumeState{
+					SessionID: rec.ExecutorSessionID, ResumeToken: rec.ResumeToken, LastSeen: rec.LastSeen,
+				}
+				r.logf("RESUME-STATE-LOAD sid=%s executor=%s backend=%s last_seen=%d",
+					r.resumeSID, rec.ExecutorSessionID, rec.Backend, rec.LastSeen)
 			}
-			r.logf("RESUME-STATE-LOAD sid=%s executor=%s backend=%s last_seen=%d",
-				r.resumeSID, rec.ExecutorSessionID, rec.Backend, rec.LastSeen)
 		}
 	}
 	res := sessionclient.Run(ctx, sessionclient.Config{
@@ -3443,7 +3506,7 @@ func (r *acpRunner) runSession(ctx context.Context, c *client.Client, argv []str
 		OnWelcome: func(wel proto.Welcome) {
 			// HIB-WAKE-FIX：把执行端会话凭据写到进程外，下一次 acp_connect
 			// 才能用 ResumeFrom 真正 attach（而不是新建会话）。
-			r.resumeAttached.Store(wel.Resumed)
+			r.resumeAttached.Store(resumeFrom != nil && wel.Resumed)
 			if wel.Resumed {
 				r.logf("RESUME-ATTACH-OK executor=%s head=%d backend=%s", wel.SessionID, wel.Head, backend)
 			}
@@ -3490,7 +3553,7 @@ func (r *acpRunner) runSession(ctx context.Context, c *client.Client, argv []str
 		OnHeartbeat: r.onCredHeartbeat,
 	})
 	close(stopSample)
-	if res.ErrorCode != "stdin_offset_gap" {
+	if !r.strictGitPlacement() && res.ErrorCode != "stdin_offset_gap" {
 		r.activeClient.Store(nil)
 	}
 	if r.flushOut != nil {
@@ -3559,7 +3622,9 @@ func (r *acpRunner) handleSessionResult(c *client.Client, res sessionclient.Resu
 	// 租约级传输死亡（1006 预算耗尽 / resume_expired）：不判死，先迁移。
 	// 会话文件已在控制面持续同步，换一条健康租约 session/load 就能续跑；
 	// codeg 侧的 ACP 会话不中断（acp-remote 不退出）。
-	if res.Migratable && (res.ErrorCode == "stdin_offset_gap" || r.migrationOn()) {
+	// Until strict takeover is wired, fail closed rather than fall into
+	// the legacy migration path with an unbound client.
+	if !r.strictGitPlacement() && res.Migratable && (res.ErrorCode == "stdin_offset_gap" || r.migrationOn()) {
 		if r.f.verbose {
 			fmt.Fprintf(os.Stderr, "[acp-remote] %s 租约死亡，转入会话迁移 (trace=%s code=%s): %s\n",
 				b.Name, r.cfg.trace, res.ErrorCode, res.Reason)
@@ -3574,7 +3639,7 @@ func (r *acpRunner) handleSessionResult(c *client.Client, res sessionclient.Resu
 		}
 		return stepResult{action: stepNext}
 	}
-	if res.Fallback && r.f.localAdapter != "" && !r.f.noLocalFallback {
+	if res.Fallback && r.f.localAdapter != "" && !r.f.noLocalFallback && !r.credentialFallbackForbidden() {
 		if r.f.verbose {
 			fmt.Fprintf(os.Stderr, "[acp-remote] %s 不可用；本地回退 (trace=%s code=%s): %s\n",
 				b.Name, r.cfg.trace, res.ErrorCode, res.Reason)

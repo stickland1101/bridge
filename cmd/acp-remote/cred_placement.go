@@ -9,9 +9,12 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/credtools"
+	"github.com/stickland1101/bridge/internal/piauth"
 	"github.com/stickland1101/bridge/internal/preflight"
 	"github.com/stickland1101/bridge/internal/router"
+	"github.com/stickland1101/bridge/internal/sched"
 )
 
 // verifyPlacementTarget proves the destination before minting or writing to
@@ -58,6 +61,115 @@ func verifyPlacementTarget(ctx context.Context, cfgPath string, target preflight
 		return nil, client.Health{}, fmt.Errorf("cred-placement: verify lease %s on %s: %w", lease.ID, lease.Backend, err)
 	}
 	return c, h, nil
+}
+
+// gitPlacement is owned by one attempt until its adapter takes over. Do
+// not publish its client, credential or MCP path while preparing a target.
+type gitPlacement struct {
+	client     *client.Client
+	handle     *credbroker.DispatchHandle
+	file       string
+	mcpWrapper string
+}
+
+func (r *acpRunner) strictGitPlacement() bool {
+	return r != nil && r.credDispatch != nil && r.credDispatch.cfg.Placement
+}
+
+func (r *acpRunner) credentialFallbackForbidden() bool {
+	return r.credDispatch != nil && (r.strictGitPlacement() || r.credDispatch.cfg.CapabilityOnly)
+}
+
+func (r *acpRunner) validateGitPlacementTask(ctx context.Context) error {
+	if err := r.credDispatch.err; err != nil {
+		return fmt.Errorf("cred-placement: dispatch configuration: %w", err)
+	}
+	if _, _, err := r.lockPlacementRepo(ctx); err != nil {
+		return fmt.Errorf("cred-placement: lock task repository: %w", err)
+	}
+	return nil
+}
+
+func (r *acpRunner) connectGitPlacement(ctx context.Context, target *preflight.Target) (*gitPlacement, error) {
+	c, h, err := verifyPlacementTarget(ctx, r.f.cfgPath, *target)
+	if err != nil {
+		return nil, err
+	}
+	target.Health = h
+	return &gitPlacement{client: c}, nil
+}
+
+// prepareGitPlacement requires the already verified client. The caller owns
+// rollback even if PUT returns an error after committing the env file.
+func (r *acpRunner) prepareGitPlacement(ctx context.Context, target preflight.Target, p *gitPlacement) error {
+	if r.cfg.rt != nil && r.cfg.rt.Config().SyncPiAuth && sched.Class(r.cfg.agent) == "pi" {
+		// SyncAll can create other clients for a rotating pool.
+		piauth.Sync(ctx, p.client, piauth.RemoteAgentDir(target.Health), r.logf)
+	}
+	if r.credRefresh.Enabled {
+		rep, err := r.refreshLaneForDispatch(ctx, p.client, target)
+		r.logCredRefresh(target, rep, target.Health.BridgeVersion, err)
+		if err != nil {
+			return fmt.Errorf("cred-placement: lane refresh: %w", err)
+		}
+		if !applyRefreshedLaneHealth(&target, rep, r.credRefresh.RequiredVersion) {
+			return fmt.Errorf("cred-placement: refresh did not verify lane readiness")
+		}
+	}
+	pairs, h, err := r.mintDispatchCredential(ctx, target, r.envPairsForSessionTmp(ctx, p.client, target.Health), true)
+	if err != nil {
+		return err
+	}
+	if h == nil {
+		return fmt.Errorf("cred-placement: broker returned no placement handle")
+	}
+	p.handle = h
+	p.file, err = uploadPlacementEnv(ctx, p.client, h.ID, pairs)
+	if err != nil {
+		return err
+	}
+	cred := checkoutCredential{file: p.file, repo: h.Repo, broker: r.credDispatch.cfg.BrokerURL}
+	return r.ensureCheckoutReadyFor(ctx, p.client, p.client.B.Name, r.cfg.remoteCwd, cred)
+}
+
+func (p *gitPlacement) argv(f *acpFlags) []string {
+	return placementEnvArgv(p.file, append([]string{f.adapter}, f.adapterArgs...)...)
+}
+
+func (r *acpRunner) removePlacementEnv(p *gitPlacement) {
+	if p != nil && p.file != "" {
+		if err := cleanupPlacementEnv(p.client, p.file); err != nil {
+			r.logf("CRED-PLACEMENT-ENV-CLEANUP-ERR trace=%s id=%s backend=%s err=%v", r.cfg.trace, p.handle.ID, p.client.B.Name, err)
+		}
+	}
+}
+
+func (r *acpRunner) discardGitPlacement(p *gitPlacement, reason string) {
+	if p != nil {
+		r.removePlacementEnv(p)
+		r.discardDispatchHandle(p.handle, reason)
+	}
+}
+
+func (r *acpRunner) activateGitPlacement(p *gitPlacement) {
+	d := r.credDispatch
+	d.mu.Lock()
+	old, h := d.placement, d.active
+	d.placement, d.active = p, p.handle
+	r.mcpWrapperEffective.Store(p.mcpWrapper)
+	r.activeClient.Store(p.client)
+	d.mu.Unlock()
+	r.removePlacementEnv(old)
+	r.closeDispatchHandle(h, "superseded", true)
+}
+
+func (r *acpRunner) activeGitPlacement() *gitPlacement {
+	if d := r.credDispatch; d != nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.placement
+	}
+	return nil
 }
 
 const dispatchEnvDir = "/tmp/.acp-env"

@@ -60,6 +60,7 @@ const (
 	// to start (or to dispatch) unless a capability could be issued; it never
 	// falls back to a static PAT in the base environment. Off by default.
 	envCredCapabilityOnly = "BRIDGE_CRED_CAPABILITY_ONLY"
+	envCredPlacement      = "BRIDGE_CRED_PLACEMENT"
 
 	// envCredLaneVersion pins the executor build the lane must report before a
 	// capability is dispatched to it. Unset means "any build that reports the
@@ -105,6 +106,7 @@ type credDispatchConfig struct {
 	// continuing with the base environment (which may still point at the
 	// image's static PAT). It also strips static-PAT git env pointers.
 	CapabilityOnly bool
+	Placement      bool
 	// LaneVersion, when set, is the exact bridge_version a lane must report
 	// before it may receive a capacity-only dispatch. It closes the "old lease
 	// kept the old binary" hole: a lease that never got refreshed fails loudly
@@ -125,18 +127,18 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 	if err != nil {
 		return credDispatchConfig{}, fmt.Errorf("%s: %w", envCredCapabilityOnly, err)
 	}
-	raw := strings.TrimSpace(getenv(envCredDispatch))
-	if raw == "" {
-		if capabilityOnly {
-			return credDispatchConfig{}, fmt.Errorf("%s=on requires %s=on", envCredCapabilityOnly, envCredDispatch)
-		}
-		return credDispatchConfig{}, nil
+	placement, err := parseOnOffDefault(getenv(envCredPlacement))
+	if err != nil {
+		return credDispatchConfig{}, fmt.Errorf("%s: %w", envCredPlacement, err)
 	}
-	on, err := parseOnOff(raw)
+	on, err := parseOnOffDefault(getenv(envCredDispatch))
 	if err != nil {
 		return credDispatchConfig{}, fmt.Errorf("%s: %w", envCredDispatch, err)
 	}
 	if !on {
+		if placement {
+			return credDispatchConfig{}, fmt.Errorf("%s=on requires %s=on", envCredPlacement, envCredDispatch)
+		}
 		if capabilityOnly {
 			return credDispatchConfig{}, fmt.Errorf("%s=on requires %s=on", envCredCapabilityOnly, envCredDispatch)
 		}
@@ -195,6 +197,9 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 	spec := credbroker.DispatchSpec{
 		Repo: repo, Kind: strings.TrimSpace(decl.Kind),
 		TTL: ttl, MaxTTL: maxTTL, Grants: decl.Grants,
+	}
+	if placement && !spec.IsGit() {
+		return credDispatchConfig{}, fmt.Errorf("%s requires a Git declaration", envCredPlacement)
 	}
 	folderRepos, err := parseFolderRepoMap(getenv(envCredFolderRepoMap))
 	if err != nil {
@@ -289,7 +294,7 @@ func parseCredDispatchConfig(getenv func(string) string) (credDispatchConfig, er
 		Mode: mode, LeaseTokenFile: leaseTokenFile, LeaseTokenFiles: leaseTokenFiles,
 		FolderRepos: folderRepos,
 		RepoPinned:  repoPinned, CapabilityOnly: capabilityOnly,
-		LaneVersion: laneVersion,
+		LaneVersion: laneVersion, Placement: placement,
 	}, nil
 }
 
@@ -456,6 +461,21 @@ func validateCapabilityOnlyEnv(getenv func(string) string) error {
 	return nil
 }
 
+func validatePlacementEnv(getenv func(string) string, envFile bool) error {
+	on, err := parseOnOffDefault(getenv(envCredPlacement))
+	if err != nil {
+		return fmt.Errorf("%s: %w", envCredPlacement, err)
+	}
+	if !on {
+		return nil
+	}
+	if !envFile {
+		return fmt.Errorf("%s requires -env-file", envCredPlacement)
+	}
+	_, err = parseCredDispatchConfig(getenv)
+	return err
+}
+
 func envSeconds(getenv func(string) string, key string, fallback int) (time.Duration, error) {
 	raw := strings.TrimSpace(getenv(key))
 	if raw == "" {
@@ -481,6 +501,7 @@ type credDispatchIssuer struct {
 
 	mu         sync.Mutex
 	active     *credbroker.DispatchHandle
+	placement  *gitPlacement
 	taskRepo   string // set before the first Git placement, never re-selected
 	repoSource string
 	err        error
@@ -490,7 +511,11 @@ type credDispatchIssuer struct {
 func newCredDispatchIssuer(getenv func(string) string, envFile bool, logf func(string, ...any)) *credDispatchIssuer {
 	cfg, err := parseCredDispatchConfig(getenv)
 	if err != nil {
-		return &credDispatchIssuer{err: err, logf: logf}
+		// A config file can disappear between startup validation and this read.
+		// Preserve the requested fail-closed modes even on the error path.
+		placement, _ := parseOnOffDefault(getenv(envCredPlacement))
+		capabilityOnly, _ := parseOnOffDefault(getenv(envCredCapabilityOnly))
+		return &credDispatchIssuer{cfg: credDispatchConfig{Placement: placement, CapabilityOnly: capabilityOnly}, err: err, logf: logf}
 	}
 	if cfg.AdminSocket == "" && cfg.BrokerURL == "" {
 		return nil // default off
@@ -532,6 +557,9 @@ func (r *acpRunner) issueDispatchCredential(ctx context.Context, target prefligh
 // the lease that is still serving the session; it commits the new handle only
 // after buildArgv has actually uploaded the new env file.
 func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target preflight.Target, baseEnv []string) ([]string, *credbroker.DispatchHandle, error) {
+	if r.strictGitPlacement() {
+		return nil, nil, fmt.Errorf("cred-placement: refusing legacy issuance")
+	}
 	return r.mintDispatchCredential(ctx, target, baseEnv, false)
 }
 
@@ -711,9 +739,17 @@ func (r *acpRunner) revokeDispatchCred(reason string, cancelled bool) {
 		return
 	}
 	d.mu.Lock()
-	h := d.active
-	d.active = nil
+	h, p := d.active, d.placement
+	d.active, d.placement = nil, nil
+	if p != nil {
+		r.activeClient.CompareAndSwap(p.client, nil)
+	}
 	d.mu.Unlock()
+	r.removePlacementEnv(p)
+	r.closeDispatchHandle(h, reason, cancelled)
+}
+
+func (r *acpRunner) closeDispatchHandle(h *credbroker.DispatchHandle, reason string, cancelled bool) {
 	if h == nil {
 		return
 	}
