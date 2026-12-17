@@ -218,6 +218,8 @@ type Result struct {
 func ClassifyError(reason string, neverConnected bool) string {
 	r := strings.ToLower(reason)
 	switch {
+	case strings.Contains(r, proto.CredSpawnRejected+":"), strings.Contains(r, "start_failed: cred spawn rejected:"):
+		return proto.CredSpawnRejected
 	case strings.Contains(r, "start_failed"):
 		return "adapter_start_failed"
 	case strings.Contains(r, "unknown_session"), strings.Contains(r, "bad_resume_token"):
@@ -1084,7 +1086,7 @@ func (e transientError) Error() string { return e.msg }
 // 调度 headroom=0 → 全站排队。把这一分钟等过去，整条链路就不会崩。
 func transientStartFailure(reason string) bool {
 	r := strings.ToLower(reason)
-	if !strings.Contains(r, "start_failed") {
+	if !strings.Contains(r, "start_failed") || ClassifyError(r, true) == proto.CredSpawnRejected {
 		return false
 	}
 	for _, mark := range []string{

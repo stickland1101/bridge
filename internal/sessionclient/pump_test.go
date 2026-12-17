@@ -847,6 +847,8 @@ func TestClassifyError(t *testing.T) {
 		want   string
 	}{
 		{"server refused session: start_failed", true, "adapter_start_failed"},
+		{"server refused session: start_failed: cred_spawn_rejected: missing_cred_env", true, "cred_spawn_rejected"},
+		{"server refused session: start_failed: cred spawn rejected: refresh_backoff", true, "cred_spawn_rejected"},
 		{"server refused session: unknown_session", true, "resume_expired"},
 		{"server refused session: bad_resume_token", true, "resume_expired"},
 		{"queued position 2", true, "queue_timeout"},

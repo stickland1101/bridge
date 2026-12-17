@@ -343,11 +343,11 @@ func parseOnOffDefault(raw string) (bool, error) {
 
 // staticCredentialEnvKey names the environment entries that can point git at a
 // pre-staged static PAT (a credentials store path or git config that selects
-// one). In capability-only mode they are dropped from the lane environment;
+// one). For configured dispatch they are dropped from the lane environment;
 // the capability plus the broker URL are the only credential material.
 func staticCredentialEnvKey(key string) bool {
 	switch key {
-	case "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT",
+	case "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
 		"GIT_ASKPASS", "SSH_ASKPASS", "GIT_CREDENTIAL_HELPER", "GIT_CREDENTIALS":
 		return true
 	}
@@ -477,12 +477,8 @@ func (r *acpRunner) currentDispatchExternalID() string {
 	return strings.TrimSpace(r.dispatchExternalID)
 }
 
-// issueDispatchCredential returns baseEnv with BRIDGE_CRED_* appended. A
-// broker/declaration failure is logged and the session continues without a
-// capability in the default mode, matching the design's "issuance failure
-// never blocks a lane". In capability-only mode the same failure is returned
-// as an error so the caller refuses the lane instead of falling back to a
-// static PAT.
+// issueDispatchCredential adds a fresh capability. Only the unconfigured
+// (nil issuer) path may continue without one.
 func (r *acpRunner) issueDispatchCredential(ctx context.Context, target preflight.Target, baseEnv []string) ([]string, error) {
 	out, h, err := r.issueDispatchCredentialHandle(ctx, target, baseEnv)
 	if err != nil {
@@ -503,28 +499,25 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 	if d == nil {
 		return baseEnv, nil, nil
 	}
-	capabilityOnly := d.cfg.credDispatchCapabilityOnly()
-	if capabilityOnly {
-		var removed int
-		baseEnv, removed = stripStaticCredentialEnv(baseEnv)
-		if removed > 0 {
-			d.logf("CRED-DISPATCH-CAPABILITY-ONLY trace=%s stripped_static_env=%d", r.cfg.trace, removed)
-		}
-		// Last-mile gate: a lease that is still running a pre-fix binary must
-		// not receive a capability. It would have no helper to use it, so the
-		// session would fall back to whatever stale git credential it has.
+	mode := "credential dispatch"
+	if d.cfg.credDispatchCapabilityOnly() {
+		mode = "capability-only"
+	}
+	if d.err != nil {
+		d.warn.Do(func() { d.logf("CRED-DISPATCH-CONFIG-ERR trace=%s err=%v", r.cfg.trace, d.err) })
+		return nil, nil, fmt.Errorf("%s: dispatch credential unavailable: %w", mode, d.err)
+	}
+	if d.cfg.credDispatchCapabilityOnly() {
+		// Preserve the optional exact-version readiness pin in capability-only mode.
 		if err := checkLaneCredPlane(target.Health, d.cfg.LaneVersion); err != nil {
 			d.logf("CRED-DISPATCH-LANE-STALE trace=%s backend=%s lease=%q version=%q err=%v",
 				r.cfg.trace, target.Backend.Name, target.Lease.ID, target.Health.BridgeVersion, err)
-			return nil, nil, fmt.Errorf("capability-only: %w", err)
+			return nil, nil, fmt.Errorf("%s: %w", mode, err)
 		}
 	}
-	if d.err != nil {
-		d.warn.Do(func() { d.logf("CRED-DISPATCH-OFF trace=%s err=%v", r.cfg.trace, d.err) })
-		if capabilityOnly {
-			return nil, nil, fmt.Errorf("capability-only: dispatch credential unavailable: %w", d.err)
-		}
-		return baseEnv, nil, nil
+	baseEnv, removed := stripStaticCredentialEnv(baseEnv)
+	if removed > 0 {
+		d.logf("CRED-DISPATCH trace=%s stripped_static_env=%d", r.cfg.trace, removed)
 	}
 	spec := d.cfg.Spec
 	spec.Trace = r.cfg.trace
@@ -533,10 +526,7 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 		spec.Lane = r.cfg.trace
 	}
 	spec.Backend = target.Backend.Name
-	spec.Lease = strings.TrimSpace(target.Lease.ID)
-	if spec.Lease == "" {
-		spec.Lease = strings.TrimSpace(target.Lease.Backend)
-	}
+	spec.Lease = firstNonEmpty(target.Lease.ID, target.Health.RuntimeID, target.Lease.Backend)
 	spec.Session = r.currentDispatchExternalID()
 
 	// Bind the capability to the repository of the folder being dispatched.
@@ -552,10 +542,7 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 	if rerr != nil {
 		d.logf("CRED-DISPATCH-REPO-ERR trace=%s session=%s folder=%s declared=%s err=%v",
 			r.cfg.trace, sessionCwd, r.cfg.localCwd, spec.Repo, rerr)
-		if capabilityOnly {
-			return nil, nil, fmt.Errorf("capability-only: repo binding failed: %w", rerr)
-		}
-		return baseEnv, nil, nil
+		return nil, nil, fmt.Errorf("%s: repo binding failed: %w", mode, rerr)
 	}
 	if selectedRepo != "" {
 		if repoSource != dispatchRepoSourceDeclaration {
@@ -584,10 +571,7 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 		if perr != nil {
 			d.logf("CRED-DISPATCH-LEASE-ERR trace=%s backend=%s lease=%s repo=%s err=%v",
 				r.cfg.trace, spec.Backend, spec.Lease, spec.Repo, perr)
-			if capabilityOnly {
-				return nil, nil, fmt.Errorf("capability-only: lease capability unavailable: %w", perr)
-			}
-			return baseEnv, nil, nil
+			return nil, nil, fmt.Errorf("%s: lease capability unavailable: %w", mode, perr)
 		}
 	} else {
 		h, err = d.client.Issue(ctx, spec)
@@ -597,25 +581,22 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 		// is the only component allowed to see the entry configuration.
 		d.logf("CRED-DISPATCH-ISSUE-ERR trace=%s backend=%s lease=%s err=%v",
 			r.cfg.trace, spec.Backend, spec.Lease, err)
-		if capabilityOnly {
-			return nil, nil, fmt.Errorf("capability-only: capability issuance failed: %w", err)
-		}
-		return baseEnv, nil, nil
+		return nil, nil, fmt.Errorf("%s: capability issuance failed: %w", mode, err)
 	}
-	out := append([]string(nil), baseEnv...)
-	out = append(out, credbroker.DispatchEnv(h.Token, d.cfg.BrokerURL, h.Lane, h.ID,
-		h.ExpiresAt, h.MaxExpiresAt, h.Lease)...)
-	// Self-check the seven-key contract before the env leaves this process.
-	// A short env is a bug here, not a lane problem, so it is always fatal
-	// under capability-only (never silently start git without a credential).
-	if missing := credtools.MissingCredKeys(out); len(missing) > 0 {
+	fresh := credbroker.DispatchEnv(h.Token, d.cfg.BrokerURL, h.Lane, h.ID,
+		h.ExpiresAt, h.MaxExpiresAt, h.Lease)
+	// All seven keys must come from this issuance, not from stale base env.
+	if missing := credtools.MissingCredKeys(fresh); len(missing) > 0 {
 		d.logf("CRED-DISPATCH-ENV-SHORT trace=%s id=%s missing=%s",
 			r.cfg.trace, h.ID, strings.Join(missing, ","))
-		if capabilityOnly {
-			r.discardDispatchHandle(h, "dispatch-env-short")
-			return nil, nil, fmt.Errorf("capability-only: dispatched env missing %s", strings.Join(missing, ","))
-		}
+		r.discardDispatchHandle(h, "dispatch-env-short")
+		return nil, nil, fmt.Errorf("%s: dispatched env missing %s", mode, strings.Join(missing, ","))
 	}
+	if h.Lane != spec.Lane || h.Lease != spec.Lease {
+		r.discardDispatchHandle(h, "dispatch-binding-mismatch")
+		return nil, nil, fmt.Errorf("%s: issued capability did not match the selected lane and lease", mode)
+	}
+	out := append(append([]string(nil), baseEnv...), fresh...)
 	if d.cfg.credDispatchLeaseMode() {
 		d.logf("CRED-DISPATCH-LEASE trace=%s id=%s shared=%t derived_from=%s lane=%s backend=%s lease=%s repo=%s binding=%s expires=%s max_expires=%s",
 			r.cfg.trace, h.ID, h.Shared, h.DerivedFrom, h.Lane, h.Backend, h.Lease, h.Repo, repoSource,

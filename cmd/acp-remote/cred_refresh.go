@@ -176,6 +176,9 @@ func defaultCredExec(ctx context.Context, c *client.Client, req client.ExecReq, 
 func (r *acpRunner) refreshLaneForDispatch(ctx context.Context, c *client.Client) (credRefreshReport, error) {
 	cfg := r.credRefresh
 	if r.credDispatch != nil {
+		if r.credDispatch.err != nil {
+			return credRefreshReport{ErrorClass: "cred_dispatch_config_error"}, fmt.Errorf("credential dispatch unavailable: %w", r.credDispatch.err)
+		}
 		if !cfg.Enabled {
 			return credRefreshReport{ErrorClass: "cred_refresh_disabled"}, fmt.Errorf("credential dispatch requires lane refresh")
 		}

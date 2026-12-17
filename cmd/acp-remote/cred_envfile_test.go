@@ -164,7 +164,7 @@ func TestCredDispatchLeaseModeAcceptsIntegrationDeclaration(t *testing.T) {
 	}
 }
 
-func TestCredDispatchLeaseSkipLogsExplicitReason(t *testing.T) {
+func TestCredDispatchLeaseFailureLogsExplicitReason(t *testing.T) {
 	cfg := credDispatchConfig{
 		AdminSocket:    "/nonexistent/cred-derive.sock",
 		BrokerURL:      "https://cred.example/v1",
@@ -177,8 +177,8 @@ func TestCredDispatchLeaseSkipLogsExplicitReason(t *testing.T) {
 	r.credDispatch = &credDispatchIssuer{cfg: cfg, client: mustAdminClient(cfg), logf: r.logf}
 	base := []string{"PATH=/usr/bin"}
 	env, h, err := r.issueDispatchCredentialHandle(context.Background(), stage7Target("lease-skip"), base)
-	if err != nil || h != nil || strings.Join(env, "\n") != strings.Join(base, "\n") {
-		t.Fatalf("non-capability-only skip changed env: env=%v h=%v err=%v", env, h, err)
+	if err == nil || h != nil || env != nil {
+		t.Fatal("configured issuer must reject rather than return the base env")
 	}
 	if len(logs) == 0 || !strings.Contains(strings.Join(logs, "\n"), "CRED-DISPATCH-LEASE-ERR") {
 		t.Fatalf("lease derive skip was silent: %v", logs)

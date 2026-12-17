@@ -1861,7 +1861,8 @@ type acpRunner struct {
 	nowFn   func() time.Time
 	sleepFn func(time.Duration) bool
 	// Stage4：派发时能力票接线（默认关闭；见 cred_dispatch.go）。
-	credDispatch *credDispatchIssuer
+	credDispatch     *credDispatchIssuer
+	credSpawnRefused bool // do not downgrade after an executor credential rejection
 	// 心跳驱动的滑动续期（与 credDispatch 同时创建；见 credHeartbeat）。
 	credRenew *credHeartbeat
 	// 派发路径上的租约凭据刷新（见 cred_refresh.go）。
@@ -2615,9 +2616,14 @@ func dispatchPlan(targets []preflight.Target, deferEnabled bool, budget time.Dur
 }
 
 // noTargets 处理“一个可用远端都没有”：本地回退，否则致命。
+func (r *acpRunner) allowLocalFallback() bool {
+	return r.f.localAdapter != "" && !r.f.noLocalFallback &&
+		r.credDispatch == nil && !r.credRefresh.Enabled && !r.credSpawnRefused
+}
+
 func (r *acpRunner) noTargets(rejected string) (int, string) {
 	f := r.f
-	if f.localAdapter != "" && !f.noLocalFallback {
+	if r.allowLocalFallback() {
 		if f.verbose {
 			fmt.Fprintf(os.Stderr, "[acp-remote] remote unavailable (%s); local fallback trace=%s adapter=%s\n",
 				rejected, r.cfg.trace, f.localAdapter)
@@ -2748,7 +2754,14 @@ var credRefreshStep = stepSpec{
 var capabilityStep = stepSpec{
 	nextLabel:       "capability 下发失败",
 	localReason:     "capability unavailable",
-	fatalFormat:     "capability-only: no capability could be issued: %v (backend=%s trace=%s); refusing static-PAT fallback",
+	fatalFormat:     "no capability could be issued: %v (backend=%s trace=%s); refusing static-PAT fallback",
+	adapterStep:     true,
+	noLocalFallback: true,
+}
+
+var credSpawnStep = stepSpec{
+	nextLabel:       "执行端拒绝凭据",
+	fatalFormat:     "executor credential spawn rejected: %v (backend=%s trace=%s); refusing static-PAT fallback",
 	adapterStep:     true,
 	noLocalFallback: true,
 }
@@ -2773,6 +2786,10 @@ var mcpTunnelStep = stepSpec{
 // 记一次远端失败；还有下一个远端就换端；否则本地回退（跑完即退出）；
 // 否则致命。调用方按返回值继续循环 / 退出 / 返回 fatal。
 func (r *acpRunner) handleStepError(backend string, err error, errCode string, i, ntargets int, spec stepSpec) stepResult {
+	if errCode == proto.CredSpawnRejected || client.IsCredSpawnRejected(err) {
+		r.credSpawnRefused = true
+		errCode, spec = proto.CredSpawnRejected, credSpawnStep
+	}
 	if !spec.adapterStep {
 		r.mgr.NoteRemoteFailure(backend, err.Error())
 	}
@@ -2797,7 +2814,7 @@ func (r *acpRunner) handleStepError(backend string, err error, errCode string, i
 		}
 		return stepResult{action: stepNext}
 	}
-	if !spec.noLocalFallback && r.f.localAdapter != "" && !r.f.noLocalFallback {
+	if !spec.noLocalFallback && r.allowLocalFallback() {
 		if spec.localLog != "" && r.f.verbose {
 			fmt.Fprintf(os.Stderr, "[acp-remote] %s (trace=%s)\n", spec.localLog, r.cfg.trace)
 		}
@@ -2952,12 +2969,12 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 		envPairs := r.envPairsForSessionTmp(ctx, c, target.Health)
 		// Stage4: issue right before the env file is uploaded. The token only
 		// exists in the 0600 env file (and later the adapter's environment).
-		// Stage8: capability-only mode refuses the lane when this fails instead
-		// of letting it fall back to a pre-staged static PAT.
+		// Configured dispatch refuses any issuance failure rather than passing
+		// a pre-staged credential through to the adapter.
 		envPairs, cerr := r.issueDispatchCredential(ctx, target, envPairs)
 		if cerr != nil {
 			r.revokeDispatchCred("capability-unavailable", false)
-			r.logf("CRED-DISPATCH-CAPABILITY-ONLY-REFUSE trace=%s err=%v", r.cfg.trace, cerr)
+			r.logf("CRED-DISPATCH-REFUSE trace=%s err=%v", r.cfg.trace, cerr)
 			// 同上：lane-stale/lease-token 问题是租约局部的，先换租约；
 			// broker 全局故障则逐条试完后显式终局，不静默 EOF 成空壳 cancelled。
 			if s := stepError(cerr, "capability_unavailable", capabilityStep); s.action != stepNext {
@@ -3002,13 +3019,16 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 		} else {
 			res = r.runSession(ctx, c, argv, envPath, b.Name)
 		}
-		// Settlement starts here: the session has ended (normal completion,
-		// cancel or transport death), so the capability must not outlive it.
-		r.revokeDispatchCred("session-settled", r.ctx.Err() != nil)
+		// A migratable transport interruption is not settlement. Keep the
+		// source handle until destination prep succeeds or migration finishes.
+		if res.Exited || !r.shouldMigrate(res) || r.ctx.Err() != nil {
+			r.revokeDispatchCred("session-settled", r.ctx.Err() != nil)
+		}
 		// ROOTFIX-L5R5-ITEM4：冷启动预算耗尽的终局。此时 codeg 已经收到逐条
 		// JSON-RPC 错误（不是沉默 60s 的空壳），这里只做记账与快速回收：
 		// 交还在途预留、按 coldstart_timeout 结束，不再换端/本地回退。
 		if r.cold != nil && r.cold.timedOut() {
+			r.revokeDispatchCred("coldstart-timeout", false)
 			msg := r.cold.timeoutMessage()
 			r.inflight.releaseAll()
 			if r.flushOut != nil {
@@ -3573,6 +3593,13 @@ func (r *acpRunner) handleSessionResult(c *client.Client, res sessionclient.Resu
 		r.endTask(res.Code, "")
 		return stepResult{action: stepExit, code: res.Code}
 	}
+	if res.ErrorCode == proto.CredSpawnRejected {
+		n := len(targets)
+		if !res.Fallback {
+			n = i + 1 // no safe input replay to an alternative
+		}
+		return r.handleStepError(firstNonEmpty(targets[i].Lease.Backend, b.Name), errors.New(res.Reason), res.ErrorCode, i, n, credSpawnStep)
+	}
 	if res.NeverConnected {
 		r.mgr.NoteRemoteFailure(b.Name, res.Reason)
 	} else {
@@ -3596,7 +3623,7 @@ func (r *acpRunner) handleSessionResult(c *client.Client, res sessionclient.Resu
 		}
 		return stepResult{action: stepNext}
 	}
-	if res.Fallback && r.f.localAdapter != "" && !r.f.noLocalFallback {
+	if res.Fallback && r.allowLocalFallback() {
 		if r.f.verbose {
 			fmt.Fprintf(os.Stderr, "[acp-remote] %s 不可用；本地回退 (trace=%s code=%s): %s\n",
 				b.Name, r.cfg.trace, res.ErrorCode, res.Reason)

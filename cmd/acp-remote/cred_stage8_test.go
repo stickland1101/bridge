@@ -147,12 +147,11 @@ func TestCapabilityOnlyStripsStaticPATPointers(t *testing.T) {
 }
 
 func TestCapabilityOnlyDefaultOffKeepsBaseEnv(t *testing.T) {
-	cfg := credDispatchConfig{
-		AdminSocket: "/nonexistent/cred-stage8.sock",
-		BrokerURL:   "https://cred.example/v1",
-		Spec:        credbroker.DispatchSpec{Repo: "owner/demo.git"},
+	r := &acpRunner{}
+	r.credDispatch = newCredDispatchIssuer(envMap(nil), true, t.Logf)
+	if r.credDispatch != nil {
+		t.Fatal("default-off configured an issuer")
 	}
-	r := stage7Runner(cfg, "tr-8-off", "lane-8")
 	base := []string{"PATH=/usr/bin", "GIT_CONFIG_GLOBAL=/work/.gitconfig"}
 	env, h, err := r.issueDispatchCredentialHandle(context.Background(), stage7Target("lease-8"), base)
 	if err != nil {

@@ -25,6 +25,7 @@ import (
 	"github.com/stickland1101/bridge/internal/placement"
 	"github.com/stickland1101/bridge/internal/preflight"
 	"github.com/stickland1101/bridge/internal/procutil"
+	"github.com/stickland1101/bridge/internal/proto"
 	"github.com/stickland1101/bridge/internal/remotepath"
 	"github.com/stickland1101/bridge/internal/router"
 	"github.com/stickland1101/bridge/internal/sched"
@@ -661,6 +662,10 @@ func (r *shimRun) runRemoteSession(b client.Backend, c *client.Client, argv []st
 // done=false 时调用方换下一个后端；否则调用方以 code 退出。
 // （本地回退时 execLocal 接管进程，不返回。）
 func (r *shimRun) finishRemoteSession(b client.Backend, c *client.Client, res sessionclient.Result, sessionRemotePath string, start time.Time) (int, bool) {
+	if res.ErrorCode == proto.CredSpawnRejected {
+		r.logf.event(sessionlog.KindEnd, b.Name, res.Reason, 1, true)
+		return 1, true
+	}
 	if res.NeverConnected && gotSignalOrNil(r.sigDone, &r.gotSignal) == nil {
 		// 这个后端压根没接上：换下一个。输入一个字节都没丢（仍从 0 保留）。
 		r.logf.Printf("DIAL-FAIL backend=%s err=%s%s", b.Name, res.Reason, remoteOwnershipHintText(res.Reason))

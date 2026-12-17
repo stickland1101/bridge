@@ -930,7 +930,7 @@ func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.
 	envPairs, newHandle, cerr := r.issueDispatchCredentialHandle(ctx, target, envPairs)
 	if cerr != nil {
 		r.discardDispatchHandle(newHandle, "migration-capability-unavailable")
-		return c, nil, "", fmt.Errorf("capability-only: %w", cerr)
+		return c, nil, "", fmt.Errorf("capability_unavailable: %w", cerr)
 	}
 	argv, envPath, err := buildArgv(ctx, c, r.f.adapter, r.f.adapterArgs, envPairs, r.f.envFile, r.cfg.trace)
 	if err != nil {
@@ -1246,7 +1246,9 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		r.logf("MIGRATE-LOAD-FAILED trace=%s to=%s degraded_tried=%v err=%s",
 			r.cfg.trace, tgtName, att.degraded, loadErr)
 		r.migrateEvent("load-failed", curName, tgtName, time.Since(step), loadErr, true)
-		r.mgr.NoteRemoteFailure(tgtName, loadErr)
+		if mres.ErrorCode != proto.CredSpawnRejected {
+			r.mgr.NoteRemoteFailure(tgtName, loadErr)
+		}
 		// 该租约确实不可用（瞬时重试已用尽）：这时才占用一条租约名额。
 		ledger.bumpLease()
 		cur, curName, last = mc, tgtName, mres

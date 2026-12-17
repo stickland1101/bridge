@@ -169,7 +169,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		Kind: "exec", Lane: trace, ExtraEnv: req.Env, Argv: req.Argv,
 	})
 	if cerr != nil {
-		http.Error(w, "cred_spawn_rejected: "+cerr.Error(), http.StatusServiceUnavailable)
+		http.Error(w, cerr.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	spawnEnv := credgate.MergeEnv(req.Env, credEnv)

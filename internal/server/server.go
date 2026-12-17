@@ -260,7 +260,7 @@ func (s *Server) prepareCredSpawn(ctx context.Context, req credgate.SpawnRequest
 	}
 	creds, _, err := s.cfg.CredGate.PrepareSpawn(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", proto.CredSpawnRejected, err)
 	}
 	return creds, nil
 }

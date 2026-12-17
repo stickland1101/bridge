@@ -221,6 +221,9 @@ func TestCredDispatchLeaseModeConfig(t *testing.T) {
 	if err := os.WriteFile(loose, []byte("cbt_x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(loose, 0o644); err != nil { // independent of the test runner's umask
+		t.Fatal(err)
+	}
 	if _, err := readLeaseTokenFile(loose); err == nil {
 		t.Fatal("0644 token file accepted")
 	}
@@ -292,11 +295,8 @@ func TestCredDispatchLeaseModeSharesAndDerives(t *testing.T) {
 	}
 	base := []string{"PATH=/usr/bin"}
 	env, h, err = other.issueDispatchCredentialHandle(context.Background(), stage7Target("lease-7"), base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h != nil || strings.Join(env, "\n") != strings.Join(base, "\n") {
-		t.Fatalf("dispatch after lease end still got a capability: %+v", h)
+	if err == nil || h != nil || env != nil {
+		t.Fatal("configured dispatch after lease end must fail closed")
 	}
 }
 

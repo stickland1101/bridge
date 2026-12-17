@@ -333,6 +333,14 @@ func (e *HTTPStatusError) Error() string {
 	return e.Status + ": " + e.Body
 }
 
+// IsCredSpawnRejected distinguishes the pre-stream credential gate from a
+// generic 503 (a busy backend or an empty relay).
+func IsCredSpawnRejected(err error) bool {
+	var e *HTTPStatusError
+	return errors.As(err, &e) && e.Code == http.StatusServiceUnavailable &&
+		strings.HasPrefix(e.Body, proto.CredSpawnRejected+":")
+}
+
 // FailureOf 把一次客户端错误的失败分类归到 Health.Failure 常量。
 // 逐后端展示（agent status / reconcile）用它把“超时”与“HTTP 503”分开标，
 // 单个后端失败只影响它自己那一行。
@@ -644,7 +652,7 @@ func (c *Client) Exec(ctx context.Context, r ExecReq, onEvent func(Event)) (int,
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return -1, fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		return -1, &HTTPStatusError{Status: resp.Status, Code: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64<<10), 16<<20)

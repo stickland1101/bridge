@@ -36,6 +36,9 @@ const (
 	TypeStdinAck  byte = 0x0E // server -> client: 8 字节大端 stdin offset
 )
 
+// CredSpawnRejected is the failure code used before Exec streams or a session starts.
+const CredSpawnRejected = "cred_spawn_rejected"
+
 // MaxFrame 单帧上限，防止恶意方用超大帧耗尽内存。
 const MaxFrame = 4 << 20 // 4 MiB
 
