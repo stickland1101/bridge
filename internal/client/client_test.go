@@ -3,12 +3,14 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -285,5 +287,41 @@ func TestHealthRefusedClassification(t *testing.T) {
 	}
 	if h.Failure != FailRefused {
 		t.Fatalf("Failure = %q，期望 %q（err=%q）", h.Failure, FailRefused, h.ErrText)
+	}
+}
+
+func TestExecMergesBackendAndRequestEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		skip bool
+		want map[string]string
+	}{
+		{"request-overrides-backend", false, map[string]string{"A": "backend", "B": "request", "C": "request"}},
+		{"maintenance-exec-skips-backend", true, map[string]string{"B": "request", "C": "request"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got map[string]string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req ExecReq
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				got = req.Env
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = w.Write([]byte(`{"t":"exit","code":0}` + "\n"))
+			}))
+			defer srv.Close()
+			c := New(Backend{Name: "t", URL: srv.URL, Env: map[string]string{"A": "backend", "B": "backend"}})
+			code, err := c.Exec(context.Background(), ExecReq{
+				Argv: []string{"true"}, Env: map[string]string{"B": "request", "C": "request"}, SkipBackendEnv: tc.skip,
+			}, nil)
+			if err != nil || code != 0 {
+				t.Fatalf("code=%d err=%v", code, err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("child env = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
