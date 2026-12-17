@@ -4,10 +4,12 @@
 Run: python3 deploy/test_session_backups_retention.py
 
 FAIL_TO_PASS fixture: a backup root with 20 timestamp snapshots must be
-trimmed down to the configured count after --apply. Before the retention
-tool existed this failed (tool missing / no cleanup). Boundary cases:
-empty root, non-matching names untouched, symlinks never followed, newest
-snapshot never deleted, age and total-byte limits, dry-run writes nothing.
+trimmed down to the configured count after --apply once the settled-session
+migration gate marker is open. Before the retention tool existed this failed
+(tool missing / no cleanup). Boundary cases: empty root, non-matching names
+untouched, symlinks never followed, newest snapshot never deleted, age and
+total-byte limits, dry-run writes nothing, and closed migration gate blocks
+all destructive deletion.
 """
 import importlib.util
 import os
@@ -43,6 +45,13 @@ class SessionBackupsRetentionTest(unittest.TestCase):
         self.root = Path(self._tmp.name) / "session-backups"
         self.root.mkdir(parents=True)
         self.now = 1_800_000_000.0
+        self.gate = Path(self._tmp.name) / "gate-ok"
+
+    def make_gate(self, path=None, content="settled-sessions-migrated\n"):
+        path = self.gate if path is None else path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        return path
 
     def make_backup(self, name, *, age_hours=0.0, size=32, nfiles=1):
         d = self.root / name
@@ -60,6 +69,9 @@ class SessionBackupsRetentionTest(unittest.TestCase):
 
     def run_tool(self, **kw):
         lines = []
+        gate_path = kw.pop("gate_path", self.gate)
+        if kw.pop("write_gate", True) and gate_path is not None:
+            self.make_gate(gate_path)
         cfg = self.mod.Config(
             max_count=kw.pop("max_count", 6),
             max_age_hours=kw.pop("max_age_hours", 24.0),
@@ -68,7 +80,8 @@ class SessionBackupsRetentionTest(unittest.TestCase):
         )
         summary = self.mod.run(str(self.root), cfg,
                                apply=kw.pop("apply", True),
-                               out=lines.append, now=self.now, **kw)
+                               out=lines.append, now=self.now,
+                               gate_path=gate_path, **kw)
         return summary, lines
 
     # --- FAIL_TO_PASS fixture: 20 snapshots trimmed to 6 newest ----------
@@ -179,6 +192,68 @@ class SessionBackupsRetentionTest(unittest.TestCase):
         self.assertEqual(sentinel.read_text(), "do not delete")
         self.assertEqual(summary["skipped"], 1)
 
+    # --- settled-session migration gate ----------------------------------
+    def test_apply_blocked_without_migration_gate_deletes_nothing(self):
+        for i in range(5):
+            self.make_backup("20261217-%02d0000" % i, age_hours=5 - i)
+        summary, lines = self.run_tool(max_count=2, apply=True,
+                                       write_gate=False)
+        self.assertEqual(summary["gate"], "blocked")
+        self.assertEqual(summary["gate_reason"], "gate-missing")
+        self.assertEqual(summary["deleted"], 0)
+        self.assertEqual(summary["would_delete"], 3)
+        self.assertEqual(len([p for p in self.root.iterdir()
+                              if p.is_dir()]), 5)
+        self.assertIn("gate=blocked", lines[0])
+        self.assertIn("gate_reason=gate-missing", lines[0])
+
+    def test_dry_run_with_closed_gate_only_reports_candidates(self):
+        for i in range(5):
+            self.make_backup("20261217-%02d0000" % i, age_hours=5 - i)
+        summary, lines = self.run_tool(max_count=2, apply=False,
+                                       write_gate=False)
+        self.assertEqual(summary["gate"], "blocked")
+        self.assertEqual(summary["deleted"], 0)
+        self.assertEqual(summary["would_delete"], 3)
+        self.assertEqual(len([p for p in self.root.iterdir()
+                              if p.is_dir()]), 5)
+        self.assertIn("mode=dry-run", lines[0])
+        self.assertIn("gate=blocked", lines[0])
+
+    def test_default_root_gate_rejects_empty_and_symlink_markers(self):
+        for i in range(3):
+            self.make_backup("20261217-%02d0000" % i, age_hours=3 - i)
+        gate = self.root / "SETTLED-SESSIONS-MIGRATED"
+        summary, _ = self.run_tool(max_count=1, apply=True, gate_path=None,
+                                   write_gate=False)
+        self.assertEqual((summary["gate"], summary["gate_reason"]),
+                         ("blocked", "gate-missing"))
+
+        gate.write_text("")
+        summary, _ = self.run_tool(max_count=1, apply=True, gate_path=None,
+                                   write_gate=False)
+        self.assertEqual(summary["gate_reason"], "gate-empty")
+
+        gate.unlink()
+        outside = Path(self._tmp.name) / "outside-gate"
+        outside.write_text("ok")
+        gate.symlink_to(outside)
+        summary, _ = self.run_tool(max_count=1, apply=True, gate_path=None,
+                                   write_gate=False)
+        self.assertEqual(summary["gate_reason"], "gate-symlink")
+        self.assertEqual(len([p for p in self.root.iterdir()
+                              if p.is_dir()]), 3)
+
+        gate.unlink()
+        gate.write_text("settled sessions migrated\n")
+        summary, _ = self.run_tool(max_count=1, apply=True, gate_path=None,
+                                   write_gate=False)
+        self.assertEqual(summary["gate"], "open")
+        self.assertEqual(summary["deleted"], 2)
+        self.assertTrue(gate.is_file())
+        self.assertEqual(len([p for p in self.root.iterdir()
+                              if p.is_dir()]), 1)
+
     def test_refuses_root_slash_or_symlink_root(self):
         rc = self.mod.main(["--root", "/"])
         self.assertEqual(rc, 2)
@@ -187,20 +262,34 @@ class SessionBackupsRetentionTest(unittest.TestCase):
         rc = self.mod.main(["--root", str(link_root)])
         self.assertEqual(rc, 2)
 
-    def test_cli_apply_logs_one_line(self):
+    def test_cli_apply_requires_gate_then_logs_one_line(self):
         for i in range(10):
             self.make_backup("20261217-%02d0000" % i, age_hours=10 - i)
-        proc = subprocess.run(
-            [sys.executable, str(_SCRIPT), "--root", str(self.root),
-             "--max-count", "3", "--apply"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            check=False)
+        cmd = [sys.executable, str(_SCRIPT), "--root", str(self.root),
+               "--max-count", "3", "--apply"]
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, check=False)
+        self.assertEqual(proc.returncode, 3, proc.stderr)
+        self.assertIn("migration gate closed", proc.stderr)
+        self.assertEqual(len(proc.stdout.strip().splitlines()), 1,
+                         proc.stdout)
+        self.assertIn("gate=blocked", proc.stdout)
+        self.assertIn("deleted=0", proc.stdout)
+        self.assertEqual(len([p for p in self.root.iterdir()
+                              if p.is_dir()]), 10)
+
+        gate = self.root / "SETTLED-SESSIONS-MIGRATED"
+        gate.write_text("settled sessions migrated\n")
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(len(proc.stdout.strip().splitlines()), 1,
                          proc.stdout)
+        self.assertIn("gate=open", proc.stdout)
         self.assertIn("deleted=7", proc.stdout)
         self.assertEqual(len([p for p in self.root.iterdir()
                               if p.is_dir()]), 3)
+        self.assertTrue(gate.is_file())
 
 
 if __name__ == "__main__":

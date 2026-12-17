@@ -23,14 +23,22 @@ Safety rules:
     symlink, still a directory with the same inode, and its realpath is
     exactly `<real-root>/<name>` (inside the backup root). Size walks do
     not follow symlinks.
+  * Settled-session migration gate: destructive `--apply` requires a
+    non-empty regular marker file at `<root>/SETTLED-SESSIONS-MIGRATED`
+    (override with `--migration-gate` or BRIDGE_SESSION_BACKUPS_MIGRATION_GATE)
+    confirming settled sessions have been migrated/archived elsewhere.
+    Missing/symlink/empty marker blocks all deletions (dry-run still reports
+    candidates and gate=blocked, exit 0; --apply exits 3 with zero deletion).
   * Dry-run by default: prints candidates only. `--apply` performs
-    deletion. Exactly one summary log line is emitted per run.
+    deletion only when the migration gate is open. Exactly one summary log
+    line is emitted per run.
 
 Env:
   BRIDGE_SESSION_BACKUPS_ROOT
   BRIDGE_SESSION_BACKUPS_MAX_COUNT
   BRIDGE_SESSION_BACKUPS_MAX_AGE_HOURS
   BRIDGE_SESSION_BACKUPS_MAX_TOTAL_BYTES
+  BRIDGE_SESSION_BACKUPS_MIGRATION_GATE
 
 Examples:
   python3 deploy/session-backups-retention.py                    # dry-run
@@ -38,7 +46,8 @@ Examples:
   python3 deploy/session-backups-retention.py --root /path --max-count 6 \
       --max-age-hours 24 --max-total-bytes 1073741824 --apply
 
-Exit codes: 0 ok (including dry-run), 2 bad --root / usage.
+Exit codes: 0 ok (including dry-run), 2 bad --root / usage,
+3 --apply refused because the settled-session migration gate is closed.
 """
 import argparse
 import os
@@ -59,6 +68,8 @@ ENV_ROOT = "BRIDGE_SESSION_BACKUPS_ROOT"
 ENV_MAX_COUNT = "BRIDGE_SESSION_BACKUPS_MAX_COUNT"
 ENV_MAX_AGE = "BRIDGE_SESSION_BACKUPS_MAX_AGE_HOURS"
 ENV_MAX_BYTES = "BRIDGE_SESSION_BACKUPS_MAX_TOTAL_BYTES"
+ENV_MIGRATION_GATE = "BRIDGE_SESSION_BACKUPS_MIGRATION_GATE"
+DEFAULT_MIGRATION_GATE_NAME = "SETTLED-SESSIONS-MIGRATED"
 
 _NAME_RE = re.compile(r"^[0-9]{8}-[0-9]{6}$")
 _UNITS = {"": 1, "b": 1, "k": 1 << 10, "kb": 1 << 10, "kib": 1 << 10,
@@ -203,6 +214,30 @@ def _safe_candidate(real_root, path, rec):
     return real_path != real_root
 
 
+def _check_migration_gate(root, gate_path=None):
+    """Fail-closed settled-session migration gate for destructive --apply."""
+    path = (gate_path or os.environ.get(ENV_MIGRATION_GATE)
+            or os.path.join(root, DEFAULT_MIGRATION_GATE_NAME))
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False, "gate-missing", path
+    except OSError:
+        return False, "gate-unreadable", path
+    if statmod.S_ISLNK(st.st_mode):
+        return False, "gate-symlink", path
+    if not statmod.S_ISREG(st.st_mode):
+        return False, "gate-not-regular", path
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            content = f.read(4096).strip()
+    except OSError:
+        return False, "gate-unreadable", path
+    if not content:
+        return False, "gate-empty", path
+    return True, "open", path
+
+
 def _fsync_dir(path):
     try:
         fd = os.open(path, os.O_RDONLY)
@@ -217,12 +252,14 @@ def _fsync_dir(path):
 
 
 def _one_line(summary, deleted_paths):
-    return ("session-backups-retention mode=%s root=%s backups=%d kept=%d "
+    return ("session-backups-retention mode=%s root=%s gate=%s "
+            "gate_reason=%s backups=%d kept=%d "
             "deleted=%d would_delete=%d deleted_by_age=%d "
             "deleted_by_count=%d deleted_by_bytes=%d skipped=%d "
             "deleted_bytes=%d remaining_bytes=%d max_count=%d "
             "max_age_hours=%g max_total_bytes=%d deleted_paths=%s"
-            % (summary["mode"], summary["root"], summary["backups"],
+            % (summary["mode"], summary["root"], summary["gate"],
+               summary["gate_reason"], summary["backups"],
                summary["kept"], summary["deleted"], summary["would_delete"],
                summary["deleted_by_age"], summary["deleted_by_count"],
                summary["deleted_by_bytes"], summary["skipped"],
@@ -232,11 +269,14 @@ def _one_line(summary, deleted_paths):
                ",".join(deleted_paths) if deleted_paths else "-"))
 
 
-def run(root, cfg, apply=False, out=print, now=None):
+def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
     now = time.time() if now is None else now
+    gate_ok, gate_reason, _gate_file = _check_migration_gate(root, gate_path)
     summary = {
         "mode": "apply" if apply else "dry-run",
         "root": root,
+        "gate": "open" if gate_ok else "blocked",
+        "gate_reason": gate_reason,
         "backups": 0,
         "kept": 0,
         "deleted": 0,
@@ -328,6 +368,11 @@ def run(root, cfg, apply=False, out=print, now=None):
     summary["would_delete"] = len(planned)
     deleted_paths = []
     deleted_set = set()
+    if apply and not gate_ok:
+        summary["kept"] = len(records)
+        summary["remaining_bytes"] = sum(r["size"] for r in records)
+        out(_one_line(summary, []))
+        return summary
     for rec in planned:
         reason = reasons[rec["path"]]
         summary["deleted_by_" + reason] += 1
@@ -375,8 +420,14 @@ def main(argv=None, out=print):
     parser.add_argument("--max-count", default=None)
     parser.add_argument("--max-age-hours", default=None)
     parser.add_argument("--max-total-bytes", default=None)
+    parser.add_argument(
+        "--migration-gate", default=None,
+        help="marker file confirming settled sessions were migrated; "
+             "default <root>/%s (env %s)"
+             % (DEFAULT_MIGRATION_GATE_NAME, ENV_MIGRATION_GATE))
     parser.add_argument("--apply", action="store_true",
-                        help="actually delete snapshots (default dry-run)")
+                        help="actually delete snapshots (default dry-run; "
+                             "requires open migration gate)")
     args = parser.parse_args(argv)
 
     cfg = resolve_config(args.max_count, args.max_age_hours,
@@ -389,7 +440,15 @@ def main(argv=None, out=print):
         print("refusing bad --root: %r (must be an existing directory, "
               "not / or a symlink)" % root, file=sys.stderr)
         return 2
-    run(root, cfg, apply=args.apply, out=out)
+    summary = run(root, cfg, apply=args.apply, out=out,
+                  gate_path=args.migration_gate)
+    if args.apply and summary.get("gate") != "open":
+        print("refusing --apply: settled-session migration gate closed (%s); "
+              "no snapshots deleted. After confirming settled sessions are "
+              "migrated/archived elsewhere, write a non-empty marker at the "
+              "gate path and rerun." % summary.get("gate_reason"),
+              file=sys.stderr)
+        return 3
     return 0
 
 

@@ -8,6 +8,8 @@ Type=oneshot
 # Governs timestamp snapshots written by colab-lab/harness/session_backup_cron.sh.
 # Defaults: 6 snapshots / 24h / 1 GiB; newest never deleted; only
 # YYYYMMDD-HHMMSS real directories directly under the root are touched.
+# --apply is fail-closed until <root>/SETTLED-SESSIONS-MIGRATED exists as a
+# non-empty regular marker confirming settled sessions were migrated.
 # Review a manual dry-run first:
 #   python3 %h/bridge/deploy/session-backups-retention.py --root %h/.local/state/colab-lab/session-backups
 ExecStart=/usr/bin/python3 %h/bridge/deploy/session-backups-retention.py --root %h/.local/state/colab-lab/session-backups --apply

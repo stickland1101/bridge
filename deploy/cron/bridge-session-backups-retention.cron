@@ -14,8 +14,13 @@
 #   sudo touch /var/log/bridge-session-backups-retention.log
 #
 # Defaults: max 6 snapshots, max age 24h, max total 1 GiB, newest always
-# kept, only YYYYMMDD-HHMMSS real dirs under root. Override via env in the
-# command or systemd drop-in:
+# kept, only YYYYMMDD-HHMMSS real dirs under root. Destructive --apply is
+# fail-closed until a non-empty regular marker exists at
+# <root>/SETTLED-SESSIONS-MIGRATED (or --migration-gate PATH / env
+# BRIDGE_SESSION_BACKUPS_MIGRATION_GATE) confirming settled sessions were
+# migrated/archived elsewhere; without it the run logs gate=blocked and
+# deletes nothing (exit 3). Override limits via env in the command or
+# systemd drop-in:
 #   BRIDGE_SESSION_BACKUPS_MAX_COUNT=6
 #   BRIDGE_SESSION_BACKUPS_MAX_AGE_HOURS=24
 #   BRIDGE_SESSION_BACKUPS_MAX_TOTAL_BYTES=1073741824
