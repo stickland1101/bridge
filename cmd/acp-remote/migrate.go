@@ -1443,6 +1443,9 @@ func newDeliveryProof(cursor session.ReadCursor, lease, sid, localPath string, d
 	if lease == "" || sid == "" || localPath == "" {
 		return nil, fmt.Errorf("投递证据缺少 lease/sid/本地会话路径")
 	}
+	if sessionfile.HeaderID(data) != sid {
+		return nil, fmt.Errorf("%w: pushed transcript does not match session %q", session.ErrDeliveryInvalid, sid)
+	}
 	lines := sessionfile.LineCount(data)
 	from := cursor.Delivered
 	if int64(lines) < from {
@@ -1482,6 +1485,13 @@ func (p *deliveryProof) confirm(lease, sid string) error {
 	if sourceLines < p.to {
 		return fmt.Errorf("%w: source=%d pushed=%d", session.ErrDeliveryHash, sourceLines, p.to)
 	}
+	sourceHash, err := session.HashDelivered(data, p.from, p.to)
+	if err != nil {
+		return err
+	}
+	if sourceHash != p.hash {
+		return fmt.Errorf("%w: source transcript changed after push", session.ErrDeliveryHash)
+	}
 	ack := session.DeliveryAck{
 		Lease: p.lease, SessionID: p.sid, Kind: session.DeliveryKindSessionLoad,
 		From: p.from, To: p.to, Hash: p.hash,
@@ -1498,20 +1508,15 @@ func (p *deliveryProof) delivered() int64 {
 }
 
 // pushDeliveryProof 推会话文件并返回与本次推送字节绑定的待回执进度点。
-// 本地文件的 header cwd 会在推送时改写；HashDelivered 会规范化 header，
-// 因此这里读源端副本算出的指纹与目标端实际收到的内容一致。
+// Hash the uploaded snapshot, not a later read of the local transcript.
 func (r *acpRunner) pushDeliveryProof(ctx context.Context, s *sessionSyncer, c *client.Client, lease, sid string, requireSaved bool, cursor session.ReadCursor) (*deliveryProof, string, bool, error) {
-	remote, degraded, err := s.pushSessionForLoad(ctx, c, r.cfg.remoteCwd, requireSaved)
-	if err != nil {
+	remote, data, degraded, err := s.pushSessionPayload(ctx, c, r.cfg.remoteCwd, requireSaved)
+	if err != nil || degraded {
 		return nil, remote, degraded, err
 	}
 	s.mu.Lock()
 	local := s.localPath
 	s.mu.Unlock()
-	data, err := os.ReadFile(local)
-	if err != nil {
-		return nil, remote, degraded, fmt.Errorf("read pushed session source: %w", err)
-	}
 	proof, err := newDeliveryProof(cursor, lease, sid, local, data)
 	return proof, remote, degraded, err
 }
@@ -1986,21 +1991,19 @@ func (r *acpRunner) runTakeover(tio sessionclient.TakeoverIO, initLine, mcpServe
 	if err := awaitACPResult(tio, "bridge-migrate-load", loadLeft); err != nil {
 		return fmt.Errorf("session/load: %w", err)
 	}
-	r.logf("MIGRATE-TAKEOVER-OK trace=%s sid=%s", r.cfg.trace, sid)
-	// 进度点只在这里推进：session/load 的 result 已经收到，并且回执
-	// 对应的正是本次推送的字节；源端在推送后又涨了则不能确认。
-	if proof == nil {
-		return nil
-	}
-	if err := proof.confirm(lease, sid); err != nil {
-		if proof.gap {
-			r.logf("MIGRATE-CURSOR-GAP trace=%s to=%s err=%v delivered=%d（转录涨了但目标端没收到，不推进）",
-				r.cfg.trace, lease, err, proof.delivered())
+	// 进度点只在收到 session/load 回执、校验实际投递字节和源转录后推进。
+	if proof != nil {
+		if err := proof.confirm(lease, sid); err != nil {
+			if proof.gap {
+				r.logf("MIGRATE-CURSOR-GAP trace=%s to=%s err=%v delivered=%d（转录涨了但目标端没收到，不推进）",
+					r.cfg.trace, lease, err, proof.delivered())
+			}
+			return err
 		}
-		return err
+		r.logf("MIGRATE-DELIVERY-OK trace=%s to=%s sid=%s cursor=%d（已确认投递，非转录增长）",
+			r.cfg.trace, lease, sid, proof.delivered())
 	}
-	r.logf("MIGRATE-DELIVERY-OK trace=%s to=%s sid=%s cursor=%d（已确认投递，非转录增长）",
-		r.cfg.trace, lease, sid, proof.delivered())
+	r.logf("MIGRATE-TAKEOVER-OK trace=%s sid=%s", r.cfg.trace, sid)
 	return nil
 }
 

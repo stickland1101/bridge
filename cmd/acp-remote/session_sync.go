@@ -312,11 +312,18 @@ func (s *sessionSyncer) pushSession(ctx context.Context, c *client.Client, remot
 }
 
 func (s *sessionSyncer) pushSessionForLoad(ctx context.Context, c *client.Client, remoteCwd string, requireSaved bool) (string, bool, error) {
+	remote, _, degraded, err := s.pushSessionPayload(ctx, c, remoteCwd, requireSaved)
+	return remote, degraded, err
+}
+
+// Return the actual uploaded snapshot. Re-reading the local file after PUT
+// would let concurrently appended lines masquerade as delivered bytes.
+func (s *sessionSyncer) pushSessionPayload(ctx context.Context, c *client.Client, remoteCwd string, requireSaved bool) (string, []byte, bool, error) {
 	s.mu.Lock()
 	p := s.puller
 	s.mu.Unlock()
 	if p == nil {
-		return "", false, fmt.Errorf("no puller")
+		return "", nil, false, fmt.Errorf("no puller")
 	}
 	s.pullMu.Lock()
 	defer s.pullMu.Unlock()
@@ -324,18 +331,18 @@ func (s *sessionSyncer) pushSessionForLoad(ctx context.Context, c *client.Client
 	data, ok := p.ForPush(remoteCwd)
 	if !ok {
 		if requireSaved {
-			return "", false, fmt.Errorf("stdin offset gap requires a saved session")
+			return "", nil, false, fmt.Errorf("stdin offset gap requires a saved session")
 		}
 		// conv 1816：首回合内死亡，控制面没有副本。不能直接 budget_exhausted
 		// -> cancelled；先补一份空会话（同 sid），迁移后由调用方重放/继续
 		// 那个被打断的 prompt。
 		created, err := s.ensureBootstrap()
 		if err != nil {
-			return "", false, fmt.Errorf("控制面没有可用的会话文件: %w", err)
+			return "", nil, false, fmt.Errorf("控制面没有可用的会话文件: %w", err)
 		}
 		degraded = created
 		if data, ok = p.ForPush(remoteCwd); !ok {
-			return "", false, fmt.Errorf("控制面没有可用的会话文件")
+			return "", nil, false, fmt.Errorf("控制面没有可用的会话文件")
 		}
 	}
 	root := remoteSessionsRoot(ctx, c)
@@ -344,9 +351,9 @@ func (s *sessionSyncer) pushSessionForLoad(ctx context.Context, c *client.Client
 	}
 	remote, err := s.putSessionFile(ctx, c, remoteCwd, root, data)
 	if err != nil {
-		return "", degraded, err
+		return "", nil, degraded, err
 	}
-	return remote, degraded, nil
+	return remote, data, degraded, nil
 }
 
 // putSessionFile 把 data 写到目标租约的 sessions 根下（文件名沿用本地名）。

@@ -4,13 +4,19 @@ package main
 // 源端转录在推送之后继续增长时，确认必须失败，先重推才推进。
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/session"
+	"github.com/stickland1101/bridge/internal/sessionfile"
 )
 
 func writeProofTranscript(t *testing.T, path, sid, cwd string, extra int) []byte {
@@ -77,5 +83,58 @@ func TestDeliveryProofRequiresReceiptAndRejectsSourceGrowth(t *testing.T) {
 	}
 	if refreshed.delivered() != 5 {
 		t.Fatalf("补 gap 后 delivered=%d，want 5", refreshed.delivered())
+	}
+}
+
+func TestDeliveryProofRejectsSameLengthSourceChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sid-1.jsonl")
+	data := writeProofTranscript(t, path, "sid-1", "/control", 0)
+	if _, err := newDeliveryProof(session.ReadCursor{}, "lease-b", "other-sid", path, data); !errors.Is(err, session.ErrDeliveryInvalid) {
+		t.Fatalf("proof accepted the wrong session: %v", err)
+	}
+	proof, err := newDeliveryProof(session.ReadCursor{}, "lease-b", "sid-1", path, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Replace(data, []byte(`"ma"`), []byte(`"mX"`), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := proof.confirm("lease-b", "sid-1"); !errors.Is(err, session.ErrDeliveryHash) || proof.delivered() != 0 {
+		t.Fatalf("changed source was confirmed: delivered=%d err=%v", proof.delivered(), err)
+	}
+}
+
+func TestDeliveryProofUsesSnapshotBeforeUpload(t *testing.T) {
+	r, _ := testRunner(t, nil)
+	r.cfg.remoteCwd = "/work/proj"
+	local := filepath.Join(t.TempDir(), "sid-1.jsonl")
+	data := writeProofTranscript(t, local, "sid-1", "/control", 0)
+	s := &sessionSyncer{r: r, sid: "sid-1", localPath: local, puller: &sessionfile.Puller{LocalPath: local}}
+	lease := newFakeLease(t, "lease-proof", t.TempDir())
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/v1/fs/put" {
+			// The source advances before the target even receives the old snapshot.
+			grown := append(append([]byte(nil), data...), []byte("{\"type\":\"message\",\"id\":\"md\"}\n")...)
+			if err := os.WriteFile(local, grown, 0o600); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
+		lease.srv.Handler().ServeHTTP(w, req)
+	}))
+	defer h.Close()
+	b := lease.backend
+	b.URL = h.URL
+	proof, remote, degraded, err := r.pushDeliveryProof(context.Background(), s, client.New(b), b.Name, s.sid, true, session.ReadCursor{})
+	if err != nil || degraded {
+		t.Fatalf("push: degraded=%v err=%v", degraded, err)
+	}
+	pushed, err := os.ReadFile(remote)
+	if err != nil || int64(sessionfile.LineCount(pushed)) != proof.to || proof.to != 4 {
+		t.Fatalf("proof does not describe uploaded bytes: lines=%d to=%d err=%v", sessionfile.LineCount(pushed), proof.to, err)
+	}
+	if err := proof.confirm(b.Name, s.sid); !errors.Is(err, session.ErrSourceAhead) || proof.delivered() != 0 {
+		t.Fatalf("unuploaded line was confirmed: delivered=%d err=%v", proof.delivered(), err)
 	}
 }
