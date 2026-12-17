@@ -39,6 +39,7 @@ import (
 	"github.com/stickland1101/bridge/internal/sessionlog"
 	"github.com/stickland1101/bridge/internal/tasklog"
 	"github.com/stickland1101/bridge/internal/taskqueue"
+	"github.com/stickland1101/bridge/internal/versiondrift"
 )
 
 // Sample 是一个时间点的趋势样本（只存画曲线要用的几个数，省内存）。
@@ -227,16 +228,18 @@ type Snapshot struct {
 	TS int64 `json:"ts"`
 	// Rev 是结构性状态指纹的递增号（event_push.go）。客户端把上一轮的 rev
 	// 带在 ?rev= 里，服务端据此决定推全量还是增量。
-	Rev        int64                `json:"rev"`
-	Version    string               `json:"version"`
-	Backends   []Backend            `json:"backends"`
-	Queue      QueueState           `json:"queue"`
-	HistoryErr string               `json:"history_err"`
-	Sessions   []sessionlog.Session `json:"sessions"`            // 会话生命周期（最近 N 个）
-	Failures   []sessionlog.Event   `json:"failures"`            // 失败事件（最近 N 条）
-	EventsErr  string               `json:"events_err"`          // 事件文件读取错误
-	TasksErr   string               `json:"tasks_err,omitempty"` // 任务历史读取错误
-	Me         Viewer               `json:"me,omitempty"`        // 当前访问者身份（Handler 注入，不落采集缓存）
+	Rev     int64  `json:"rev"`
+	Version string `json:"version"`
+	// VersionDrift 是版本握手 drift 报告接点（可选，nil 不输出）。
+	VersionDrift *versiondrift.Report `json:"version_drift,omitempty"`
+	Backends     []Backend            `json:"backends"`
+	Queue        QueueState           `json:"queue"`
+	HistoryErr   string               `json:"history_err"`
+	Sessions     []sessionlog.Session `json:"sessions"`            // 会话生命周期（最近 N 个）
+	Failures     []sessionlog.Event   `json:"failures"`            // 失败事件（最近 N 条）
+	EventsErr    string               `json:"events_err"`          // 事件文件读取错误
+	TasksErr     string               `json:"tasks_err,omitempty"` // 任务历史读取错误
+	Me           Viewer               `json:"me,omitempty"`        // 当前访问者身份（Handler 注入，不落采集缓存）
 	// Pins 是会话放置规则（key → 目标后端）。面板据此在会话卡片上显示
 	// "将在哪运行"，并支持拖拽修改。
 	Pins map[string]placement.Pin `json:"pins,omitempty"`
@@ -345,6 +348,9 @@ type Config struct {
 	LocalSys          func() proto.SysInfo  // local 后端画像（cmd 注入，避免依赖 server 包）
 	LocalProcs        func(int) proto.Procs // local 后端进程表
 	Version           string                // 版本号，显示在页脚
+	// VersionDrift 是 drift/health 接点（只留接口+点名，不做 UI 大改）：
+	// 由调用方注入只读检查函数；nil 时不采集，Snapshot 不输出该字段。
+	VersionDrift func() *versiondrift.Report
 
 	AdminStore *AdminStore // 管理员/审计（可选，nil 表示不启用写接口鉴权增强）
 	LogStore   *LogStore   // 日志源（可选，nil 表示不启用日志页）
@@ -641,6 +647,7 @@ func (c *Collector) Snapshot() Snapshot {
 		TS:                 c.snap.TS,
 		Rev:                c.snap.Rev,
 		Version:            c.snap.Version,
+		VersionDrift:       c.snap.VersionDrift,
 		HistoryErr:         c.snap.HistoryErr,
 		Queue:              c.snap.Queue,
 		EventsErr:          c.snap.EventsErr,
@@ -832,6 +839,9 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Priority > ordered[j].Priority })
 
 	out := Snapshot{TS: time.Now().Unix(), Version: c.cfg.Version, Backends: make([]Backend, 0, len(ordered))}
+	if c.cfg.VersionDrift != nil {
+		out.VersionDrift = c.cfg.VersionDrift()
+	}
 	// 调度快照先算：local 卡片的会话数从这里取（见下）。
 	schedState := c.collectSched()
 	// 动态执行端视图：colab 租约展开成一条一卡，服务器执行端一台一卡。

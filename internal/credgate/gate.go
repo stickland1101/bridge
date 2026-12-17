@@ -35,6 +35,7 @@ import (
 
 	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/credtools"
+	"github.com/stickland1101/bridge/internal/versiondrift"
 )
 
 const (
@@ -418,11 +419,10 @@ func probeBridgeVersion(path string) string {
 	if err != nil {
 		return ""
 	}
-	fields := strings.Fields(strings.TrimSpace(string(out)))
-	if len(fields) == 0 {
-		return ""
-	}
-	return fields[len(fields)-1]
+	// 版本握手后 --version 固定输出 `<label> <version> sha256=<hash>`；
+	// 复用统一解析器，同时兼容旧二进制只输出 `bridge <version>`。
+	ver, _ := versiondrift.ParseVersionOutput(string(out))
+	return ver
 }
 
 // localBrokerURL resolves the non-secret broker base for standalone refresh.

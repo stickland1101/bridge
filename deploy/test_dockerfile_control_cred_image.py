@@ -26,8 +26,9 @@ binary set (lanes get acp-remote from codeg's acp-binaries cache, not the image)
 Static checks only (no Docker daemon, safe in CI):
 
   1. the ``build`` stage compiles ``./cmd/cred-key``, ``./cmd/cred-broker``,
-     ``./cmd/cred-lease`` and ``./cmd/acp-remote`` to ``/out/*`` with ``-s -w``
-     only (none has a ``main.Version`` symbol);
+     ``./cmd/cred-lease`` and ``./cmd/acp-remote`` to ``/out/*`` with ``-s -w``;
+     ``acp-remote`` now has ``main.Version`` (version handshake) and must inject
+     it, while the three cred-* binaries still have no Version symbol;
   2. the ``control`` stage COPYs all four into ``/usr/local/bin`` mode 0755 and
      runs ``--help`` at build time, so a missing/broken binary fails the build;
   3. the lane-only ``cred-git-helper`` stays out of the control stage
@@ -148,7 +149,10 @@ def _dockerfile_errors(text):
                           % (name, pkg, out))
             continue
         before = build.split("-o " + out, 1)[0].rsplit("RUN", 1)[-1]
-        if re.search(r"-X\s+main\.Version", before):
+        if name == "acp-remote":
+            if not re.search(r"-X\s+main\.Version", before):
+                errors.append("acp-remote must inject main.Version for version handshake")
+        elif re.search(r"-X\s+main\.Version", before):
             errors.append("%s has no main.Version symbol; -X main.Version "
                           "would fail the build" % name)
 

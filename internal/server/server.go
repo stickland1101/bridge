@@ -42,14 +42,17 @@ type Config struct {
 	// 执行端是否还是旧构建（旧构建什么都不报 = 空串），从而不会静默
 	// 沿用一条旧租约。只含公开的短 commit/版本号，不含凭据。
 	BridgeVersion string
-	AllowedRoots  []string      // 允许的 cwd 前缀；为空表示不限制（仅建议本地用）
-	MaxJobs       int           // 并发任务上限（一次性 exec / fs）
-	MaxSessions   int           // 并发会话上限；<=0 表示与 MaxJobs 相同（旧行为）
-	SessionIdle   time.Duration // 会话空闲上限：超时未收到任何帧即回收；0 表示不回收
-	JobTimeout    time.Duration // 单任务默认超时
-	MaxOutput     int64         // 单任务输出上限（字节）
-	AllowSession  bool          // 是否允许长驻会话
-	ChildHome     string        // 子进程的 HOME；空表示 /tmp（容器/沙箱惯例）。测试用它隔离会话文件
+	// BridgeSHA256 是本进程可执行文件 sha256，与 BridgeVersion 一起以
+	// bridge_sha256 上报；旧执行端为空串。不含凭据。
+	BridgeSHA256 string
+	AllowedRoots []string      // 允许的 cwd 前缀；为空表示不限制（仅建议本地用）
+	MaxJobs      int           // 并发任务上限（一次性 exec / fs）
+	MaxSessions  int           // 并发会话上限；<=0 表示与 MaxJobs 相同（旧行为）
+	SessionIdle  time.Duration // 会话空闲上限：超时未收到任何帧即回收；0 表示不回收
+	JobTimeout   time.Duration // 单任务默认超时
+	MaxOutput    int64         // 单任务输出上限（字节）
+	AllowSession bool          // 是否允许长驻会话
+	ChildHome    string        // 子进程的 HOME；空表示 /tmp（容器/沙箱惯例）。测试用它隔离会话文件
 	// EnvPassthrough 是从 serve 进程环境透传给子进程的变量名（如 Colab 的
 	// LD_LIBRARY_PATH=NVIDIA 驱动库路径）。空表示不透传，保持原行为。
 	EnvPassthrough []string
@@ -466,6 +469,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		// 拒绝而不是静默沿用旧二进制。只上报能力名/布尔/公开版本号，
 		// 不包含任何 token、密钥指纹或主机画像（免签端点的前提不变）。
 		"bridge_version":  s.cfg.BridgeVersion,
+		"bridge_sha256":   s.cfg.BridgeSHA256,
 		"cred_plane":      credtools.Features(),
 		"cred_helper":     credtools.FindTool(credtools.HelperName) != "",
 		"cred_lease":      credtools.FindTool(credtools.LeaseName) != "",

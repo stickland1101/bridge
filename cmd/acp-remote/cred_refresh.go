@@ -134,7 +134,7 @@ sha="${BRIDGE_CRED_BRIDGE_SHA256:-}"
 req="${BRIDGE_CRED_REQUIRED_VERSION:-}"
 staged="${BRIDGE_CRED_STAGED_DIR:-/work/gitcred-stage}"
 fail() { printf '{"ok":false,"error_class":"%s"}\n' "$1"; exit 20; }
-ver() { "$bp" --version 2>/dev/null | awk '{print $NF}'; }
+ver() { "$bp" --version 2>/dev/null | awk '{print $2}'; }
 cur="$(ver)"
 need_update=0
 if [ -n "$req" ] && [ "$cur" != "$req" ]; then need_update=1; fi

@@ -25,6 +25,7 @@ import (
 	"github.com/stickland1101/bridge/internal/selfuninstall"
 	"github.com/stickland1101/bridge/internal/server"
 	"github.com/stickland1101/bridge/internal/tunnel"
+	"github.com/stickland1101/bridge/internal/versiondrift"
 )
 
 // cmdServe 只做一件事：以反向模式主动外连 relay，把本地 handler 跑在反向隧道上。
@@ -151,6 +152,7 @@ func cmdServe(args []string) {
 		Name:               *name,
 		Token:              token,
 		BridgeVersion:      Version,
+		BridgeSHA256:       versiondrift.SelfInfo("bridge", Version).SHA256,
 		AllowedRoots:       rootList,
 		MaxJobs:            *maxJobs,
 		MaxSessions:        *maxSessions,

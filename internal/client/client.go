@@ -262,10 +262,13 @@ type Health struct {
 	// 旧执行端一律不报：BridgeVersion 为空串、CredPlane 为 nil。控制面在
 	// capability-only 模式下据此拒绝「旧二进制租约」，不静默沿用。
 	// 只含公开版本号/能力名/布尔，不含任何 token 或凭据值。
-	BridgeVersion string   `json:"bridge_version,omitempty"`
-	CredPlane     []string `json:"cred_plane,omitempty"`
-	CredHelper    bool     `json:"cred_helper,omitempty"`
-	CredLease     bool     `json:"cred_lease,omitempty"`
+	BridgeVersion string `json:"bridge_version,omitempty"`
+	// BridgeSHA256 是同版本握手的一部分：与 BridgeVersion 一起上报，
+	// 供 drift/health 接点核对「同版本号不同字节」；不含凭据值。
+	BridgeSHA256 string   `json:"bridge_sha256,omitempty"`
+	CredPlane    []string `json:"cred_plane,omitempty"`
+	CredHelper   bool     `json:"cred_helper,omitempty"`
+	CredLease    bool     `json:"cred_lease,omitempty"`
 
 	// —— 资源水位（新执行端才报；旧执行端为零，路由自动退回槽位口径）——
 	FreeSessions int   `json:"free_sessions,omitempty"`

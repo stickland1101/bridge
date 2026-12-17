@@ -58,7 +58,11 @@ import (
 	"github.com/stickland1101/bridge/internal/sessiontmp"
 	"github.com/stickland1101/bridge/internal/tasklog"
 	"github.com/stickland1101/bridge/internal/taskqueue"
+	"github.com/stickland1101/bridge/internal/versiondrift"
 )
+
+// Version 由构建参数注入（与 cmd/bridge 同口径，供版本握手/drift 使用）。
+var Version = "dev"
 
 var secretKV = regexp.MustCompile(`(?i)([A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|AUTH)[A-Z0-9_]*=)[^\s",\\]+`)
 
@@ -1606,11 +1610,42 @@ func resolvePinOptions(f *acpFlags) (lease sched.PinLease, mode string, affinity
 	return lease, mode, affinity, nil
 }
 
+func cmdACPRemoteVersion(args []string) {
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	jsonOut := fs.Bool("json", false, "输出 JSON（version + sha256）")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return
+		}
+		os.Exit(2)
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "acp-remote version: 不认识的参数: %v\n", fs.Args())
+		os.Exit(2)
+	}
+	info := versiondrift.SelfInfo("acp-remote", Version)
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(info)
+		return
+	}
+	fmt.Println(versiondrift.FormatLine(info.Component, info.Version, info.SHA256))
+}
+
 func main() {
 	// 第二部署容器内存优化（可单项回滚）：acp-remote 通常由 agent spec 注入
 	// GOMEMLIMIT=64MiB，此处不覆盖；仅补 GOGC 默认值。预计每路省 1-2MiB RSS，
 	// 风险：长上下文导出时 GC 更频繁，env GOGC 可覆盖。
 	memtune.Apply(memtune.Defaults{MemoryLimit: "64MiB", GCPercent: 75})
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "--version", "-v", "version":
+			cmdACPRemoteVersion(os.Args[2:])
+			return
+		}
+	}
 	f, err := parseAcpFlags(os.Args[1:])
 	if err != nil {
 		if errors.Is(err, errNoAdapter) {

@@ -39,10 +39,13 @@ func main() {
 		return
 	}
 	// 版本查询要先于 drop-in 分流：否则 "-v" 会被当成 shim 的选项，
-	// 永远打不出版本号。
-	if len(os.Args) == 2 && (os.Args[1] == "-v" || os.Args[1] == "--version") {
-		fmt.Printf("bridge %s\n", Version)
-		return
+	// 永远打不出版本号。版本握手（version + sha256）与 drift 也在这里入口。
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "-v", "--version", "version":
+			cmdVersion(os.Args[2:])
+			return
+		}
 	}
 	// 兼容 drop-in 用法：PI_ACP_PI_COMMAND 只能填一个可执行文件路径，
 	// 无法带子命令，因此当第一个参数是选项时（如 "--mode rpc"），
@@ -114,7 +117,7 @@ func main() {
 	case "cred":
 		cmdCred(os.Args[2:])
 	case "version", "-v", "--version":
-		fmt.Printf("bridge %s\n", Version)
+		cmdVersion(os.Args[2:])
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -144,6 +147,7 @@ func usage() {
   bridge queue    list [-json]                           # exec/acp-remote 排队票据
   bridge mcp-bridge [-listen :18995] [-target 127.0.0.1:18990]  # Colab ↔ codeg-mcp WebSocket 桥
   bridge ui-proxy  [-listen 127.0.0.1:18771] [-target http://127.0.0.1:3080]  # 本地 codeg UI ACP 视图补丁代理
+  bridge version  [--json] | drift [--json] [--manifest FILE] [--reference PATH]  # 版本握手 + 组件漂移（逐份点名，UNKNOWN 不当 PASS）
   bridge status  [-v]
   bridge dash    -listen 127.0.0.1:8765 [-auth-file PATH]  # 凭据 0600 文件；-auth 已废弃
   bridge snapshot [-json] [-transcripts DIR] [-inbox DIR]  # keeper 只读复合快照（磁盘/内存/锁/转录/inbox）
