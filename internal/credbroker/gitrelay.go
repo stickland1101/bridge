@@ -488,7 +488,7 @@ const maxAncestryWalkCommits = 1 << 20
 // stale tip look current). Nothing is ever fetched for all heads at once.
 //
 // Deletions use the same walk in reverse: checkPushCommand only admits
-// fix/feat/investigate source refs, and this function proves the deleted
+// fix/feat source refs, and this function proves the deleted
 // ref's live upstream tip is an ancestor of the live beta tip (walking from
 // beta, commit-only). Deletion has an empty pack, so the proof relies on the
 // bounded on-demand expansions; a disproven or inconclusive proof is refused

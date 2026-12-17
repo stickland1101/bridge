@@ -1584,7 +1584,7 @@ body.modal-open .content{overflow:hidden}
               <label>上游地址<input class="input" id="credUpstream" placeholder="https://api.openai.com 或 https://github.com"></label>
               <label>ops（逗号）<input class="input" id="credOps" placeholder="fetch,push / POST / chat"></label>
               <label>repos / hosts<input class="input" id="credScope" placeholder="owner/repo* 或 api.openai.com/v1"></label>
-              <label>refs（git）<input class="input" id="credRefs" placeholder="refs/heads/fix/*, refs/heads/feat/*, refs/heads/investigate/*"></label>
+              <label>refs（git）<input class="input" id="credRefs" placeholder="refs/heads/fix/*, refs/heads/feat/*"></label>
               <label>models（ai）<input class="input" id="credModels" placeholder="gpt-4o*"></label>
               <label>过期<input class="input" id="credExpires" placeholder="90d 或 2027-03-01T00:00:00Z"></label>
               <label>轮换提醒（天）<input class="input" id="credRotateDays" placeholder="90"></label>

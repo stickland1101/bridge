@@ -36,7 +36,7 @@ import (
 //     corrupted or prerequisite-less bundle is refused before any push;
 //   - deletion is expressible only as an explicit empty-body delete request
 //     (X-Cred-Delete), under the same policy as the smart-HTTP plane: the ref
-//     must be an authorized, non-protected fix/feat/investigate source
+//     must be an authorized, non-protected fix/feat source
 //     branch whose live tip is proven to be an ancestor of the live beta
 //     tip (and equal to X-Cred-Expect when one is given); anything else is
 //     refused as delete-denied before upstream is touched;
@@ -530,7 +530,7 @@ func (b *BundlePush) pushBundle(ctx context.Context, entry Entry, repo, ref, hea
 // cannot express a delete at all.
 //
 // Gates, in order, all fail-closed before upstream is touched:
-//   - protected refs and refs outside the fix/feat/investigate source
+//   - protected refs and refs outside the fix/feat source
 //     namespaces are refused as delete-denied (capability scope has already
 //     been judged by Authorize in ServeHTTP);
 //   - the source ref must exist upstream, and beta must exist;
