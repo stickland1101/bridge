@@ -160,15 +160,18 @@ func runVersionDrift(args []string, stdout, stderr *os.File) int {
 		*localBin = defaultLocalBinPath()
 	}
 
-	baseExpect := func(includeRefSHA bool) versiondrift.Expectation {
+	// 默认按版本比较；sha256 仅在 manifest 或显式 --expect-sha256 给出时
+	// 作为硬约束（同版本不同字节同样会报 sha_mismatch）。
+	explicitSHA := strings.TrimSpace(*expectSHA) != ""
+	baseExpect := func() versiondrift.Expectation {
 		e := versiondrift.Expectation{Version: refVersion}
-		if includeRefSHA {
+		if explicitSHA {
 			e.SHA256 = refSHA
 		}
 		return e
 	}
-	expectFor := func(name string, includeRefSHA bool) versiondrift.Expectation {
-		e := baseExpect(includeRefSHA)
+	expectFor := func(name string) versiondrift.Expectation {
+		e := baseExpect()
 		if me, ok := manifestExpects[name]; ok {
 			if me.Version != "" {
 				e.Version = me.Version
@@ -185,25 +188,25 @@ func runVersionDrift(args []string, stdout, stderr *os.File) int {
 		Name:     versiondrift.ComponentBridgeImage,
 		Path:     *bridgeImage,
 		Label:    "bridge image",
-		Expected: expectFor(versiondrift.ComponentBridgeImage, true),
+		Expected: expectFor(versiondrift.ComponentBridgeImage),
 	})
 	components[versiondrift.ComponentACPRemote] = versiondrift.Check(versiondrift.Spec{
 		Name:     versiondrift.ComponentACPRemote,
 		Path:     *acpRemote,
 		Label:    "acp-remote",
-		Expected: expectFor(versiondrift.ComponentACPRemote, false),
+		Expected: expectFor(versiondrift.ComponentACPRemote),
 	})
 	components[versiondrift.ComponentLeaseBin] = versiondrift.Check(versiondrift.Spec{
 		Name:     versiondrift.ComponentLeaseBin,
 		Path:     *leaseBin,
 		Label:    "/opt/bridge-bin/bridge",
-		Expected: expectFor(versiondrift.ComponentLeaseBin, true),
+		Expected: expectFor(versiondrift.ComponentLeaseBin),
 	})
 	components[versiondrift.ComponentLocalBin] = versiondrift.Check(versiondrift.Spec{
 		Name:     versiondrift.ComponentLocalBin,
 		Path:     *localBin,
 		Label:    "~/.local/bin/bridge",
-		Expected: expectFor(versiondrift.ComponentLocalBin, true),
+		Expected: expectFor(versiondrift.ComponentLocalBin),
 	})
 
 	// colab_harness has its own release cadence: only compare when a manifest
