@@ -15,10 +15,15 @@
 #      deploy/docker/control.env up -d，自检端口；relay 容器运行环境文件由
 #      compose 的 env_file 指定，两类 env 文件缺失都在停止旧服务前报错。
 #
-# 回滚：
-#   sudo docker compose -f deploy/docker/compose.control.yml down
-#   crontab 恢复备份：crontab ~/.local/state/bridge/crontab.bak-<日期>
-#   1 分钟内 cron 会把宿主进程全部拉回；relay/dash 用回 run-control-docker.sh。
+# 回滚（镜像标签 + codeg 缓存 acp-remote 二进制一起）：
+#   python3 deploy/sync-acp-remote-from-image.py --rollback <本次 sync manifest> --docker "sudo docker"
+#   再 sudo docker compose -f deploy/docker/compose.control.yml --env-file deploy/docker/control.env up -d --force-recreate
+#   或整组停止：sudo docker compose ... down；crontab 恢复备份
+#   crontab ~/.local/state/bridge/crontab.bak-<日期>，1 分钟内 cron 拉回宿主进程。
+#   构建镜像后会在 compose up 前把镜像内 acp-remote 同步进 codeg 缓存
+#   （~/.local/share/codeg/acp-binaries/<agent>/<version>/<platform>/acp-remote，
+#   至少 pi-remote），并写出唯一 manifest 供上述回滚使用；
+#   可用 ACP_SYNC_MANIFEST 覆盖 manifest 路径。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -50,6 +55,9 @@ SUDO="sudo"
 $SUDO -v
 STATE="$HOME/.local/state/bridge"
 mkdir -p "$STATE"
+# 每次部署唯一 manifest：记录旧/新镜像 ID 与每个 acp-remote 缓存文件的备份。
+SYNC_MANIFEST="${ACP_SYNC_MANIFEST:-$STATE/acp-remote-sync-$(date +%Y%m%d-%H%M%S)-$$.json}"
+CODEG_ACP_BINARIES="${CODEG_ACP_BINARIES:-$HOME/.local/share/codeg/acp-binaries}"
 
 log "=== 0. 当前会话（切之前先看一眼）==="
 ~/.local/bin/bridge sched leases 2>&1 | head -15 || true
@@ -89,10 +97,31 @@ crontab -l 2>/dev/null | sed \
 crontab -l | grep -E "keepalive" || log "  no keepalive cron left (colab harness untouched above)"
 
 log "=== 3. 构建镜像并启动（--env-file $ENV_FILE）==="
+OLD_CONTROL_IMAGE_ID="$($SUDO docker image inspect --format '{{.Id}}' "$CONTROL_IMAGE" 2>/dev/null || true)"
 $SUDO docker build -f deploy/docker/Dockerfile --target control \
   --build-arg VERSION="$CONTROL_VERSION" \
   -t "$CONTROL_IMAGE" .
-$SUDO docker compose -f deploy/docker/compose.control.yml --env-file "$ENV_FILE" up -d
+# 先把新镜像里的 acp-remote 备份并原子同步进 codeg 缓存（至少 pi-remote），
+# 失败则恢复旧镜像标签并终止，不启动半新半旧的部署。
+SYNC_ARGS=(--image "$CONTROL_IMAGE" --cache-root "$CODEG_ACP_BINARIES"
+  --manifest-out "$SYNC_MANIFEST" --docker "$SUDO docker")
+if [ -n "$OLD_CONTROL_IMAGE_ID" ]; then
+  SYNC_ARGS+=(--previous-image-id "$OLD_CONTROL_IMAGE_ID")
+fi
+if ! python3 deploy/sync-acp-remote-from-image.py "${SYNC_ARGS[@]}"; then
+  log "ERROR: acp-remote 缓存同步失败；恢复旧镜像标签（若存在）并终止"
+  if [ -n "$OLD_CONTROL_IMAGE_ID" ]; then
+    $SUDO docker tag "$OLD_CONTROL_IMAGE_ID" "$CONTROL_IMAGE" || true
+  fi
+  exit 1
+fi
+log "  acp-remote sync manifest: $SYNC_MANIFEST"
+if ! $SUDO docker compose -f deploy/docker/compose.control.yml --env-file "$ENV_FILE" up -d; then
+  log "ERROR: compose up 失败，按 manifest 回滚镜像标签+acp-remote 二进制: $SYNC_MANIFEST"
+  python3 deploy/sync-acp-remote-from-image.py --rollback "$SYNC_MANIFEST" \
+    --docker "$SUDO docker" || log "  WARN: 自动回滚失败，请人工按 manifest 处理: $SYNC_MANIFEST"
+  exit 1
+fi
 
 log "=== 4. 自检 ==="
 sleep 10
@@ -109,4 +138,6 @@ $SUDO python3 deploy/check_mcp_relay_override.py --live || {
   log "ERROR: mcp-relay override --live 校验失败；检查只读 bind、工具表与 BLOCKED_TOOLS，请按 README 重建后重试"
   exit 1
 }
-log "done. 日志：sudo docker compose -f deploy/docker/compose.control.yml logs -f <service>"
+log "done. acp-remote sync manifest=$SYNC_MANIFEST"
+log "回滚（镜像+二进制）：python3 deploy/sync-acp-remote-from-image.py --rollback '$SYNC_MANIFEST' --docker 'sudo docker' && sudo docker compose -f deploy/docker/compose.control.yml --env-file '$ENV_FILE' up -d --force-recreate"
+log "日志：sudo docker compose -f deploy/docker/compose.control.yml logs -f <service>"

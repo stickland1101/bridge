@@ -1534,6 +1534,18 @@ func resolvePinOptions(f *acpFlags) (lease sched.PinLease, mode string, affinity
 	return lease, mode, affinity, nil
 }
 
+// Version 由构建参数注入（-X main.Version=...）；启动时打印，便于核对
+// codeg 缓存里实际运行的 acp-remote 与发布镜像是否同版。
+var Version = "dev"
+
+func versionBanner() string {
+	v := strings.TrimSpace(Version)
+	if v == "" {
+		v = "dev"
+	}
+	return fmt.Sprintf("[acp-remote] version=%s", v)
+}
+
 func main() {
 	// 第二部署容器内存优化（可单项回滚）：acp-remote 通常由 agent spec 注入
 	// GOMEMLIMIT=64MiB，此处不覆盖；仅补 GOGC 默认值。预计每路省 1-2MiB RSS，
@@ -2415,6 +2427,7 @@ func recordEarlySpawnFailure(f *acpFlags, cfg *acpConfig, errCode string, exitCo
 // runAcp 是 main 的可测试主体。返回进程退出码；fatalMsg 非空时调用方
 // 用 fail() 打印并以 1 退出（与原来 fatal() 的文案一致）。
 func runAcp(f *acpFlags) (code int, fatalMsg string) {
+	fmt.Fprintln(os.Stderr, versionBanner())
 	cfg, err := loadAcpConfig(f)
 	if err != nil {
 		recordEarlySpawnFailure(f, nil, "config_load_failed", 1, err)

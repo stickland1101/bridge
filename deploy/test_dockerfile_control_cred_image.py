@@ -27,7 +27,8 @@ Static checks only (no Docker daemon, safe in CI):
 
   1. the ``build`` stage compiles ``./cmd/cred-key``, ``./cmd/cred-broker``,
      ``./cmd/cred-lease`` and ``./cmd/acp-remote`` to ``/out/*`` with ``-s -w``
-     only (none has a ``main.Version`` symbol);
+     (cred-key/broker/lease have no ``main.Version``; acp-remote bakes VERSION
+     into ``main.Version`` so its startup log reports the deployed version);
   2. the ``control`` stage COPYs all four into ``/usr/local/bin`` mode 0755 and
      runs ``--help`` at build time, so a missing/broken binary fails the build;
   3. the lane-only ``cred-git-helper`` stays out of the control stage
@@ -148,7 +149,11 @@ def _dockerfile_errors(text):
                           % (name, pkg, out))
             continue
         before = build.split("-o " + out, 1)[0].rsplit("RUN", 1)[-1]
-        if re.search(r"-X\s+main\.Version", before):
+        if name == "acp-remote":
+            if not re.search(r"-X\s+main\.Version=\$\{?VERSION\}?", before):
+                errors.append("acp-remote must bake VERSION via "
+                              "-X main.Version=${VERSION} for its startup banner")
+        elif re.search(r"-X\s+main\.Version", before):
             errors.append("%s has no main.Version symbol; -X main.Version "
                           "would fail the build" % name)
 
@@ -299,6 +304,12 @@ class ControlCredImageTest(unittest.TestCase):
             self.assertIn(key, seen,
                           "lane-facing value %s left DispatchEnv" % key)
 
+    def test_acp_remote_version_startup_banner(self):
+        src = (_REPO / "cmd" / "acp-remote" / "main.go").read_text(encoding="utf-8")
+        self.assertRegex(src, r'var Version\s*=\s*"dev"')
+        self.assertIn('fmt.Fprintln(os.Stderr, versionBanner())', src)
+        self.assertIn('[acp-remote] version=%s', src)
+
     def test_acp_remote_is_control_only(self):
         for stage_name in ("relay", "executor", "lane", "a2a-server"):
             stage = _stage_text(self.text, stage_name)
@@ -342,6 +353,9 @@ class ControlCredImageTest(unittest.TestCase):
                 "WORKDIR /home/bridge\nCOPY master.key /home/bridge/master.key\n"),
             "missing acp-remote COPY": (
                 "COPY --from=build /out/acp-remote /usr/local/bin/acp-remote\n", ""),
+            "acp-remote missing VERSION": (
+                '-ldflags "-s -w -X main.Version=${VERSION}" \\\n        -o /out/acp-remote ./cmd/acp-remote',
+                '-ldflags "-s -w" \\\n        -o /out/acp-remote ./cmd/acp-remote'),
             "acp-remote in executor/lane": (
                 "COPY --from=build /out/cred-lease /usr/local/bin/cred-lease\n"
                 "COPY --from=build /out/cred-git-helper /usr/local/bin/cred-git-helper\n",
