@@ -31,3 +31,17 @@
 - 两次恢复的同一首放基线：`go test ./cmd/acp-remote -run 'TestPlacement|TestCapabilityOnly|TestCheckoutGate|TestMCP' -count=1`，`e32c605f734b` `ok`（0.185s，退出 0），`4e4e93ca6a5c` `ok`（0.242s，退出 0）。不是严格迁移或 deferred 验收。
 - 投递回执：`go test ./cmd/acp-remote -run 'TestDeliveryProof|TestRunTakeoverSequence|TestMigrationRejectsGrownTranscriptUntilGapIsRepushed' -count=1`，`ok`（2.236s，退出 0）。覆盖上传时源增长、同长度内容变化、错 SID 和 legacy 双端 gap 补传；此 checkpoint 未开启严格迁移。
 - 四仓现网：`bridge` 以旧票通过认证读和本 fix branch checkpoint push；`colab-lab`、`one-agent`、`newapi` 旧票均为 `repo-not-allowed`，未写这三仓。新票四仓 clone、`fix/*` push 及真实迁移均待 keeper 部署回测；fixture 不作为现网验收。
+
+## 续跑结论 CAPMINT-V2-0349-DONE
+
+- 起点仍是远端目标分支 `0cfb7a6`（未越过，无需 rebase/停线）。网关中断导致上一隔离树丢失；在新宿主 `98064d75a9f3` 经 broker 单分支 clone 恢复，并按磁盘/对话现状续跑，未从零重做前任工作。Gate0：容器标记存在、`/work` 存在、overlay 约 107 GiB 可用、hostname 非 `hcss-ecs-47d5`；GitHub 到 broker 的 insteadOf 仅在会话专属目录注入。`main` 已从 `58967bb` 前进到 `4d1b072`，本 lane 未合并 main，仍由主会话走 PR。
+- 根因修复（代码检查点 `c121d19`）：
+  - 严格放置模式不再在租约死亡时提前判死：`handleSessionResult` 统一进入迁移，由 `migrateSessionRound` 按 `strictGitPlacement()` 选择路径。
+  - 新增 `prepareMigrationPlacement`：先验证具体 backend+lease，再推工作区/装 MCP 隧道，随后才经 `prepareGitPlacement` 向该已验签租约同步 Pi 认证、签发 exact-repo capability、上传私有 env 并做受认证 checkout 探针。准备期不发布 client/credential/MCP wrapper；失败即 `discardGitPlacement`，成功接管后才 `activateGitPlacement`。
+  - 严格迁移不调用 `piauth.SyncAll`（不会另建未绑定的轮转池客户端），只调用 `piauth.Sync` 到已验签租约；旧租约路径保持不变。
+  - 迁移投递回执测试的种子转录 header 现与 runner 实际服务的 sid 对齐；两个用例原先用错 `sid-resume`（adapter 实际回 `sid-int`），导致投递回执拒绝并误报预算耗尽。
+  - 延迟握手单行 NDJSON 测试改为在 `TempDir` 回收前等待 dispatch 循环结束，消除后台写者造成的 `directory not empty` 清理 flake。
+- 验证（本检查点实跑）：`go test ./... -count=1` → 全部包 `ok`，退出 0。重点包：`cmd/acp-remote`、`internal/credbroker`、`internal/server`、`internal/router`、`internal/piauth`、`internal/sessionfile`。新增 `TestStrictPlacementMigratesOnLeaseDeath` 覆盖严格模式仍选择迁移。
+- 范围内核查：放置 capability 的空 grants 从父租约继承时仍被 placement 策略收窄（父含 `investigate/*`，子只剩 `fix/*`，已有 `TestPlacementNarrowsParentAndBindsDestination`）；非 lease 静态父 token 不能 Derive（已有 `TestLeaseDeriveOneHopOnly`）；exact-repo/ref_allow 护栏未放宽（fix/feat/beta/crawl，main/master 拒绝，delete/force 拒绝）。
+- 未完成的外部验证：四仓现网 capability 仍需 keeper 部署后回测；本 lane 不部署、不重启、不合并 beta。`lane_notify`/`codeg-mcp` 在部分租约仍缺失，属已记录的环境问题。
+- 新问题：无。
