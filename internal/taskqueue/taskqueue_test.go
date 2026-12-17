@@ -1,6 +1,8 @@
 package taskqueue
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -136,5 +138,158 @@ func TestExpiredDeadlineReaped(t *testing.T) {
 	_, _, total, err := q.Head("live")
 	if err != nil || total != 1 {
 		t.Fatalf("Head should reap; total=%d err=%v", total, err)
+	}
+}
+
+func TestSnapshotIsZeroWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	q := Open(path)
+	if _, err := q.Enqueue(Ticket{ID: "a", PID: os.Getpid(), StartTicks: SelfStartTicks()}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stBefore, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		if _, err := q.Snapshot(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stAfter, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) || !stBefore.ModTime().Equal(stAfter.ModTime()) {
+		t.Fatalf("Snapshot mutated queue file")
+	}
+}
+
+func TestHeadDoesNotRewriteUnchangedQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	q := Open(path)
+	tk, err := q.Enqueue(Ticket{ID: "a", PID: os.Getpid(), StartTicks: SelfStartTicks()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stBefore, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		head, pos, total, err := q.HeadOwned(tk)
+		if err != nil || !head || pos != 0 || total != 1 {
+			t.Fatalf("HeadOwned: head=%v pos=%d total=%d err=%v", head, pos, total, err)
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stAfter, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) || !stBefore.ModTime().Equal(stAfter.ModTime()) {
+		t.Fatalf("unchanged HeadOwned rewrote queue file")
+	}
+}
+
+func TestCrossNamespaceLiveTicketNotReaped(t *testing.T) {
+	selfNS := SelfPIDNS()
+	if selfNS == 0 {
+		t.Skip("no Linux PID namespace identity")
+	}
+	q := Open(filepath.Join(t.TempDir(), "queue.json"))
+	// 模拟另一个 PID namespace 中仍存活的等待者：本 namespace 看不到它的
+	// PID（999999 在本机不存在），但绝不能凭本地 /proc 判定它已死。
+	if _, err := q.Enqueue(Ticket{
+		ID: "remote-live", PID: 999999, StartTicks: 1, PIDNS: selfNS + 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	local, err := q.Enqueue(Ticket{ID: "local-live", PID: os.Getpid(), StartTicks: SelfStartTicks()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, pos, total, err := q.HeadOwned(local)
+	if err != nil || head || pos != 1 || total != 2 {
+		t.Fatalf("cross-namespace live ticket was reaped: head=%v pos=%d total=%d err=%v", head, pos, total, err)
+	}
+	snap, err := q.Snapshot()
+	if err != nil || len(snap) != 2 || snap[0].ID != "remote-live" {
+		t.Fatalf("snapshot=%+v err=%v", snap, err)
+	}
+}
+
+func TestOwnershipFencingSameTrace(t *testing.T) {
+	q := Open(filepath.Join(t.TempDir(), "queue.json"))
+	old, err := q.Enqueue(Ticket{ID: "same", PID: 999998, StartTicks: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := q.Enqueue(Ticket{ID: "same", PID: os.Getpid(), StartTicks: SelfStartTicks()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Owner == cur.Owner || cur.Epoch <= old.Epoch {
+		t.Fatalf("ownership did not advance: old=%+v cur=%+v", old, cur)
+	}
+	if _, _, _, err := q.HeadOwned(old); !errors.Is(err, ErrOwnershipLost) {
+		t.Fatalf("old HeadOwned err=%v, want ErrOwnershipLost", err)
+	}
+	if err := q.LeaveOwned(old); !errors.Is(err, ErrOwnershipLost) {
+		t.Fatalf("old LeaveOwned err=%v, want ErrOwnershipLost", err)
+	}
+	if _, err := q.Enqueue(old); !errors.Is(err, ErrOwnershipLost) {
+		t.Fatalf("old Enqueue err=%v, want ErrOwnershipLost", err)
+	}
+	snap, err := q.Snapshot()
+	if err != nil || len(snap) != 1 || snap[0].Owner != cur.Owner || snap[0].Epoch != cur.Epoch || snap[0].PID != cur.PID {
+		t.Fatalf("new ticket was not preserved: snap=%+v err=%v", snap, err)
+	}
+	head, pos, total, err := q.HeadOwned(cur)
+	if err != nil || !head || pos != 0 || total != 1 {
+		t.Fatalf("new HeadOwned: head=%v pos=%d total=%d err=%v", head, pos, total, err)
+	}
+	if err := q.LeaveOwned(cur); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = q.Snapshot()
+	if err != nil || len(snap) != 0 {
+		t.Fatalf("new ticket should be removed by owner: snap=%+v err=%v", snap, err)
+	}
+}
+
+func TestSameOwnerReenqueueKeepsEpoch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	q := Open(path)
+	a, err := q.Enqueue(Ticket{ID: "x", PID: os.Getpid(), StartTicks: SelfStartTicks()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	b, err := q.Enqueue(Ticket{ID: "x", PID: os.Getpid(), StartTicks: SelfStartTicks()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(path)
+	if b.Owner != a.Owner || b.Epoch != a.Epoch || b.EnqueuedAt != a.EnqueuedAt {
+		t.Fatalf("idempotent reenqueue changed ownership: a=%+v b=%+v", a, b)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("idempotent reenqueue rewrote queue file")
 	}
 }

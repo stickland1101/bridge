@@ -1,8 +1,10 @@
 package tasklog
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -137,5 +139,205 @@ func TestReadMergesFallbackAttempts(t *testing.T) {
 	}
 	if got.DurMS != 200 || got.RemotePID != 0 || got.PeakRSSMB != 0 {
 		t.Fatalf("最终尝试字段错误: %+v", got)
+	}
+}
+
+func TestReadIncrementalCursor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.jsonl")
+	if err := Append(path, Record{
+		Phase: "start", Trace: "big", StartedAt: 1,
+		Reason: strings.Repeat("x", 128<<10),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].Trace != "big" {
+		t.Fatalf("initial Read=%+v err=%v", recs, err)
+	}
+	st1, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstSize := st1.Size()
+
+	type span struct{ off, n int64 }
+	var spans []span
+	oldHook := readSpanHook
+	readSpanHook = func(p string, off, n int64) {
+		if p == path {
+			spans = append(spans, span{off, n})
+		}
+	}
+	t.Cleanup(func() { readSpanHook = oldHook })
+
+	if err := Append(path, Record{Phase: "end", Trace: "big", ExitCode: 7, EndedAt: 2}); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBytes := st2.Size() - firstSize
+	recs, err = Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].Phase != "end" || recs[0].ExitCode != 7 || len(recs[0].Reason) != 128<<10 {
+		t.Fatalf("incremental Read=%+v err=%v", recs, err)
+	}
+	if len(spans) != 1 || spans[0].off != firstSize || spans[0].n != newBytes {
+		t.Fatalf("incremental read spans=%+v, want offset=%d n=%d", spans, firstSize, newBytes)
+	}
+	if newBytes >= 4096 {
+		t.Fatalf("test fixture too small to prove no full rescan: newBytes=%d", newBytes)
+	}
+
+	spans = nil
+	recs, err = Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].ExitCode != 7 {
+		t.Fatalf("repeat Read=%+v err=%v", recs, err)
+	}
+	if len(spans) != 0 {
+		t.Fatalf("unchanged Read scanned bytes: %+v", spans)
+	}
+}
+
+func TestReadDetectsOverwriteAndRotation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tasks.jsonl")
+	lineA := "{\"phase\":\"start\",\"trace\":\"aa\",\"started_at\":1}\n"
+	lineB := strings.Replace(lineA, "\"aa\"", "\"bb\"", 1)
+	if len(lineA) != len(lineB) {
+		t.Fatalf("fixture lines must have same size")
+	}
+	if err := os.WriteFile(path, []byte(lineA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].Trace != "aa" {
+		t.Fatalf("Read A=%+v err=%v", recs, err)
+	}
+	// 同 inode、同大小的覆盖写：tail 指纹必须发现并重扫。
+	if err := os.WriteFile(path, []byte(lineB), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs, err = Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].Trace != "bb" {
+		t.Fatalf("Read overwritten=%+v err=%v", recs, err)
+	}
+	// 轮转：旧文件改名 .1，新文件从头读，不能粘旧 trace。
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	lineC := "{\"phase\":\"start\",\"trace\":\"rot\",\"started_at\":3}\n"
+	if err := os.WriteFile(path, []byte(lineC), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs, err = Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].Trace != "rot" {
+		t.Fatalf("Read rotated=%+v err=%v", recs, err)
+	}
+	// 截断为更短文件也必须重置游标。
+	lineD := "{\"phase\":\"start\",\"trace\":\"d\",\"started_at\":4}\n"
+	if err := os.WriteFile(path, []byte(lineD), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs, err = Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].Trace != "d" {
+		t.Fatalf("Read truncated=%+v err=%v", recs, err)
+	}
+}
+
+func TestReadWaitsForCompleteLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.jsonl")
+	if err := Append(path, Record{Phase: "start", Trace: "first", StartedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].Trace != "first" {
+		t.Fatalf("initial Read=%+v err=%v", recs, err)
+	}
+	line := `{"phase":"end","trace":"first","exit_code":9,"ended_at":2}`
+	half := len(line) / 2
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(line[:half]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recs, err = Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].ExitCode != 0 {
+		t.Fatalf("partial line should not apply: %+v err=%v", recs, err)
+	}
+	f, err = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(line[half:] + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recs, err = Read(path, 0)
+	if err != nil || len(recs) != 1 || recs[0].ExitCode != 9 {
+		t.Fatalf("completed line Read=%+v err=%v", recs, err)
+	}
+}
+
+func TestReadIsReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tasks.jsonl")
+	fixture := []byte("{\"phase\":\"start\",\"trace\":\"r\",\"started_at\":1}\n")
+	if err := os.WriteFile(path, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entriesBefore, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := Read(path, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	afterBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entriesAfter, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeBytes, afterBytes) || !beforeInfo.ModTime().Equal(afterInfo.ModTime()) || beforeInfo.Mode() != afterInfo.Mode() {
+		t.Fatalf("Read mutated tasks file")
+	}
+	if len(entriesAfter) != len(entriesBefore) {
+		t.Fatalf("Read created sidecar files: before=%d after=%d", len(entriesBefore), len(entriesAfter))
+	}
+	for _, e := range entriesAfter {
+		if e.Name() != "tasks.jsonl" {
+			t.Fatalf("Read created unexpected entry %q", e.Name())
+		}
+	}
+	missing := filepath.Join(dir, "missing.jsonl")
+	if recs, err := Read(missing, 0); err != nil || len(recs) != 0 {
+		t.Fatalf("missing Read=%+v err=%v", recs, err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("Read created missing file or lock: %v", err)
 	}
 }

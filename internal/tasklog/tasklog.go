@@ -12,8 +12,11 @@ package tasklog
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -124,54 +127,71 @@ func Append(path string, rec Record) error {
 	return err
 }
 
+type readState struct {
+	info    os.FileInfo
+	offset  int64
+	tail    []byte // 最后 <=32 字节，用于发现同 inode 截断/覆盖
+	byTrace map[string]Record
+	order   []string
+}
+
+var (
+	readCacheMu sync.Mutex
+	readCaches  = map[string]*readState{}
+	// readSpanHook 仅供测试观察增量读取范围（生产为 nil）。
+	readSpanHook func(path string, offset, n int64)
+)
+
 // Read 读取并合并任务记录。同一 trace 的 end 覆盖 start；只有 start 的记录
 // 表示任务还在跑或进程被强杀（没有机会写 end）。按开始时间倒序，limit<=0
 // 表示不限。
+//
+// 按路径维护内存游标：首次全量扫描后只读取新追加的字节；inode 变化、截断、
+// 覆盖（tail 指纹不匹配）时自动重置重扫。读取本身不加锁、不写任何文件，
+// dash 周期性刷新不会产生 state 写入或 .lock 文件。
 func Read(path string, limit int) ([]Record, error) {
 	if path == "" {
 		path = DefaultPath()
 	}
-	raw, err := os.ReadFile(path)
+	key := filepath.Clean(path)
+	readCacheMu.Lock()
+	defer readCacheMu.Unlock()
+
+	f, err := os.Open(path)
 	if os.IsNotExist(err) {
+		delete(readCaches, key)
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	byTrace := map[string]Record{}
-	var order []string
-	sc := bufio.NewScanner(strings.NewReader(string(raw)))
-	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
-	for sc.Scan() {
-		var rec Record
-		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil || rec.Trace == "" {
-			continue
-		}
-		old, ok := byTrace[rec.Trace]
-		if !ok {
-			order = append(order, rec.Trace)
-			byTrace[rec.Trace] = rec
-			continue
-		}
-		// 换端重试：上一次已经 end，这一次是新的 start。保留首次开始时间/
-		// 排队耗时，其余上下文用新尝试覆盖（否则旧错误会粘到成功记录上）。
-		if rec.Phase == "start" && old.Phase == "end" {
-			if rec.StartedAt == 0 {
-				rec.StartedAt = old.StartedAt
-			}
-			if rec.QueuedMS == 0 {
-				rec.QueuedMS = old.QueuedMS
-			}
-			byTrace[rec.Trace] = rec
-			continue
-		}
-		if rec.Phase == "end" || old.Phase != "end" {
-			byTrace[rec.Trace] = merge(old, rec)
-		}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
-	out := make([]Record, 0, len(order))
-	for _, tr := range order {
-		out = append(out, byTrace[tr])
+
+	st := readCaches[key]
+	reset := st == nil || st.info == nil || !os.SameFile(st.info, info) ||
+		info.Size() < st.offset || !tailMatches(f, st)
+	if reset {
+		st = &readState{info: info, byTrace: map[string]Record{}}
+		if err := st.consume(f, path, info); err != nil {
+			delete(readCaches, key)
+			return nil, err
+		}
+		readCaches[key] = st
+	} else if info.Size() > st.offset {
+		if err := st.consume(f, path, info); err != nil {
+			return nil, err
+		}
+	} else {
+		st.info = info
+	}
+
+	out := make([]Record, 0, len(st.order))
+	for _, tr := range st.order {
+		out = append(out, cloneRecord(st.byTrace[tr]))
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].StartedAt > out[j].StartedAt
@@ -180,6 +200,109 @@ func Read(path string, limit int) ([]Record, error) {
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func tailMatches(f *os.File, st *readState) bool {
+	if st.offset <= 0 || len(st.tail) == 0 {
+		return true
+	}
+	buf := make([]byte, len(st.tail))
+	n, err := f.ReadAt(buf, st.offset-int64(len(st.tail)))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false
+	}
+	return n == len(buf) && bytes.Equal(buf, st.tail)
+}
+
+func (st *readState) consume(f *os.File, path string, info os.FileInfo) error {
+	size := info.Size()
+	off := st.offset
+	if size <= off {
+		st.info = info
+		return nil
+	}
+	buf := make([]byte, size-off)
+	n, err := f.ReadAt(buf, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	buf = buf[:n]
+	if len(buf) == 0 {
+		st.info = info
+		return nil
+	}
+	if readSpanHook != nil {
+		readSpanHook(path, off, int64(len(buf)))
+	}
+	parseLines := func(b []byte) {
+		sc := bufio.NewScanner(bytes.NewReader(b))
+		sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+		for sc.Scan() {
+			var rec Record
+			if err := json.Unmarshal(sc.Bytes(), &rec); err != nil || rec.Trace == "" {
+				continue
+			}
+			applyRecord(st, rec)
+		}
+	}
+	// 只推进到最后一个完整行：写入中途崩溃留下的半行不吞掉，等补齐后
+	// 下次读取从原 offset 重读。兼容旧文件末尾无换行：尝试解析但暂不推进。
+	complete := bytes.LastIndexByte(buf, '\n') + 1
+	parseLines(buf[:complete])
+	if complete < len(buf) {
+		parseLines(buf[complete:])
+	}
+	st.offset = off + int64(complete)
+	st.info = info
+	if complete == 0 {
+		return nil
+	}
+	const tailMax = 32
+	if complete >= tailMax {
+		st.tail = append(st.tail[:0], buf[complete-tailMax:complete]...)
+	} else {
+		combined := append(append([]byte(nil), st.tail...), buf[:complete]...)
+		if len(combined) > tailMax {
+			combined = combined[len(combined)-tailMax:]
+		}
+		st.tail = combined
+	}
+	return nil
+}
+
+func applyRecord(st *readState, rec Record) {
+	old, ok := st.byTrace[rec.Trace]
+	if !ok {
+		st.order = append(st.order, rec.Trace)
+		st.byTrace[rec.Trace] = rec
+		return
+	}
+	// 换端重试：上一次已经 end，这一次是新的 start。保留首次开始时间/
+	// 排队耗时，其余上下文用新尝试覆盖（否则旧错误会粘到成功记录上）。
+	if rec.Phase == "start" && old.Phase == "end" {
+		if rec.StartedAt == 0 {
+			rec.StartedAt = old.StartedAt
+		}
+		if rec.QueuedMS == 0 {
+			rec.QueuedMS = old.QueuedMS
+		}
+		st.byTrace[rec.Trace] = rec
+		return
+	}
+	if rec.Phase == "end" || old.Phase != "end" {
+		st.byTrace[rec.Trace] = merge(old, rec)
+	}
+}
+
+func cloneRecord(r Record) Record {
+	if r.RejectedCode != nil {
+		m := make(map[string]string, len(r.RejectedCode))
+		for k, v := range r.RejectedCode {
+			m[k] = v
+		}
+		r.RejectedCode = m
+	}
+	return r
 }
 
 // merge 保留 start 里的上下文，用 end 的非零字段覆盖。

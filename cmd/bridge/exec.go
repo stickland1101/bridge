@@ -243,16 +243,16 @@ func (s *execSession) waitForTargets() {
 	if s.f.queueDeadline > 0 && s.f.queueDeadline < waitFor {
 		waitFor = s.f.queueDeadline
 	}
+	deadline := time.Now().Add(waitFor)
 	ticket := taskqueue.Ticket{
 		ID: s.traceID, PID: os.Getpid(), StartTicks: taskqueue.SelfStartTicks(),
 		EstMB: s.estMB, Want: s.f.backend, Agent: s.f.agent,
-		Priority: s.f.queuePriority,
-	}
-	if s.f.queueDeadline > 0 {
-		ticket.DeadlineMS = time.Now().Add(s.f.queueDeadline).UnixMilli()
+		Priority: s.f.queuePriority, DeadlineMS: deadline.UnixMilli(),
 	}
 	queued := false
-	if _, qerr := queue.Enqueue(ticket); qerr != nil {
+	var qerr error
+	ticket, qerr = queue.Enqueue(ticket)
+	if qerr != nil {
 		fmt.Fprintf(os.Stderr, "[bridge] 排队 trace=%s：队列不可用（%v），退化为独立轮询；%s；最多等 %s\n",
 			s.traceID, qerr, reason, waitFor.String())
 	} else {
@@ -260,7 +260,6 @@ func (s *execSession) waitForTargets() {
 		fmt.Fprintf(os.Stderr, "[bridge] 排队 trace=%s：%s；最多等 %s（priority=%d）\n",
 			s.traceID, reason, waitFor.String(), s.f.queuePriority)
 	}
-	deadline := time.Now().Add(waitFor)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	lastPos := -2
@@ -273,10 +272,16 @@ func (s *execSession) waitForTargets() {
 			break
 		}
 		if queued {
-			head, pos, total, herr := queue.Head(s.traceID)
+			head, pos, total, herr := queue.HeadOwned(ticket)
 			if herr != nil {
-				// 票据被回收（损坏重建/PID 判定抖动）：重新入队，保持 ID。
-				if _, e := queue.Enqueue(ticket); e != nil {
+				if errors.Is(herr, taskqueue.ErrOwnershipLost) {
+					// 同 trace 已被新进程接管：不要重新入队或删除新票据。
+					queued = false
+					continue
+				}
+				// 票据被回收（损坏重建/PID 判定抖动）：用返回的新 epoch 重新入队。
+				ticket, qerr = queue.Enqueue(ticket)
+				if qerr != nil {
 					queued = false
 				}
 				continue
@@ -297,11 +302,11 @@ func (s *execSession) waitForTargets() {
 		}
 		s.targets, s.chosen = targets, chosen
 		if len(targets) > 0 && queued {
-			_ = queue.Leave(s.traceID)
+			_ = queue.LeaveOwned(ticket)
 		}
 	}
 	if queued && len(s.targets) == 0 {
-		_ = queue.Leave(s.traceID)
+		_ = queue.LeaveOwned(ticket)
 	}
 	if len(s.targets) > 0 {
 		fmt.Fprintf(os.Stderr, "[bridge] 排队结束 trace=%s：backend=%s reason=%s\n",

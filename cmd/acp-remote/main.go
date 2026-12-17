@@ -1747,16 +1747,16 @@ func waitForTargets(rt *router.Router, ctx context.Context, f *acpFlags, opts pr
 	queue := taskqueue.Open("")
 	waitFor := effectiveWait(waitMax, f.queueDeadline)
 	recheck := dispatchRecheck()
+	deadline := time.Now().Add(waitFor)
 	ticket := taskqueue.Ticket{
 		ID: trace, PID: os.Getpid(), StartTicks: taskqueue.SelfStartTicks(),
 		EstMB: estMB, Want: f.backend, Agent: agent,
-		Priority: f.queuePriority,
-	}
-	if f.queueDeadline > 0 {
-		ticket.DeadlineMS = queueStarted.Add(f.queueDeadline).UnixMilli()
+		Priority: f.queuePriority, DeadlineMS: deadline.UnixMilli(),
 	}
 	queued := false
-	if _, qerr := queue.Enqueue(ticket); qerr != nil {
+	var qerr error
+	ticket, qerr = queue.Enqueue(ticket)
+	if qerr != nil {
 		if f.verbose {
 			fmt.Fprintf(os.Stderr, "[acp-remote] 排队 trace=%s：队列不可用（%v），退化为独立轮询；%s；最多等 %s\n",
 				trace, qerr, rejected, waitFor.String())
@@ -1768,7 +1768,6 @@ func waitForTargets(rt *router.Router, ctx context.Context, f *acpFlags, opts pr
 				trace, rejected, waitFor.String(), f.queuePriority)
 		}
 	}
-	deadline := time.Now().Add(waitFor)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	lastPos := -2
@@ -1776,9 +1775,14 @@ func waitForTargets(rt *router.Router, ctx context.Context, f *acpFlags, opts pr
 	for len(targets) == 0 && time.Now().Before(deadline) {
 		<-tick.C
 		if queued {
-			head, pos, total, herr := queue.Head(trace)
+			head, pos, total, herr := queue.HeadOwned(ticket)
 			if herr != nil {
-				if _, e := queue.Enqueue(ticket); e != nil {
+				if errors.Is(herr, taskqueue.ErrOwnershipLost) {
+					queued = false
+					continue
+				}
+				ticket, qerr = queue.Enqueue(ticket)
+				if qerr != nil {
 					queued = false
 				}
 				continue
@@ -1804,11 +1808,11 @@ func waitForTargets(rt *router.Router, ctx context.Context, f *acpFlags, opts pr
 		}
 		targets, rejected = remoteTargets(rt, ctx, f.backend, opts, f.fallback, trace)
 		if len(targets) > 0 && queued {
-			_ = queue.Leave(trace)
+			_ = queue.LeaveOwned(ticket)
 		}
 	}
 	if queued && len(targets) == 0 {
-		_ = queue.Leave(trace)
+		_ = queue.LeaveOwned(ticket)
 	}
 	if len(targets) > 0 && f.verbose {
 		fmt.Fprintf(os.Stderr, "[acp-remote] 排队结束 trace=%s：backend=%s reason=%s\n",
