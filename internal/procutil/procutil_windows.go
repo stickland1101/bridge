@@ -20,6 +20,16 @@ func childSysProcAttr(interactive bool) *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
 }
 
+func applyChildSysProcAttr(cmd *exec.Cmd, interactive bool) {
+	attr := childSysProcAttr(interactive)
+	if cmd.SysProcAttr != nil && cmd.SysProcAttr.CmdLine != "" {
+		// Preserve the raw command line built for cmd.exe .cmd/.bat shims;
+		// Go would otherwise re-escape its quotes and break paths with spaces.
+		attr.CmdLine = cmd.SysProcAttr.CmdLine
+	}
+	cmd.SysProcAttr = attr
+}
+
 // jobs 保存 leader pid -> Job Object 句柄。leader 退出后由等待协程关闭
 // 句柄；KILL_ON_JOB_CLOSE 会把仍在 Job 里的后代一并带走。
 var (

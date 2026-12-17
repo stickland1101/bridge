@@ -29,6 +29,12 @@ func ChildSysProcAttrFor(interactive bool) *syscall.SysProcAttr {
 	return childSysProcAttr(interactive)
 }
 
+// ApplyChildSysProcAttr 设置平台子进程属性，并保留调用方在 cmd.SysProcAttr
+// 里预置的平台字段（例如 Windows .cmd 包装所需的原始 CmdLine）。
+func ApplyChildSysProcAttr(cmd *exec.Cmd, interactive bool) {
+	applyChildSysProcAttr(cmd, interactive)
+}
+
 // IsTerminal 报告 f 是否是控制终端（字符设备即认定）。
 func IsTerminal(f *os.File) bool {
 	if f == nil {

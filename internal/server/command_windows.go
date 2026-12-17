@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // newProcCommand 解析 Windows 的 npm 包装器：pi/claude 这类 CLI 常以
@@ -23,8 +24,14 @@ func newProcCommand(argv []string) *exec.Cmd {
 	}
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".cmd", ".bat":
-		args := append([]string{"/d", "/s", "/c", name}, argv[1:]...)
-		return exec.Command("cmd.exe", args...)
+		// Keep the quoted command string intact: cmd.exe /s strips the outer
+		// quotes, so a path like C:\Program Files\nodejs\pi.cmd needs its own
+		// wrapping pair. Go's argv escaping uses backslash-escaped quotes which
+		// cmd.exe cannot parse, so supply the raw command line directly.
+		command := cmdExeCommandString(name, argv[1:])
+		cmd := exec.Command("cmd.exe", "/d", "/s", "/c", command)
+		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: "cmd.exe /d /s /c " + command}
+		return cmd
 	}
 	return exec.Command(name, argv[1:]...)
 }

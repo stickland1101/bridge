@@ -48,7 +48,9 @@ func startProc(argv []string, cwd string, env []string) (*proc, error) {
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
 	// 独立进程组/Job Object：回收时能连子孙一起收掉，避免留下孤儿进程。
-	cmd.SysProcAttr = procutil.ChildSysProcAttr()
+	// newProcCommand 可能已经写入平台专属的 SysProcAttr（Windows .cmd 的
+	// 原始 CmdLine），Apply 在设置平台属性的同时保留它。
+	procutil.ApplyChildSysProcAttr(cmd, false)
 
 	err = cmd.Start()
 	if err == nil {

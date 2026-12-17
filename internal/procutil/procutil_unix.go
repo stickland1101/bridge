@@ -17,6 +17,10 @@ func childSysProcAttr(interactive bool) *syscall.SysProcAttr {
 	}
 }
 
+func applyChildSysProcAttr(cmd *exec.Cmd, interactive bool) {
+	cmd.SysProcAttr = childSysProcAttr(interactive)
+}
+
 func signalGroup(pid int, sig syscall.Signal) error { return syscall.Kill(-pid, sig) }
 
 func signalPID(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }

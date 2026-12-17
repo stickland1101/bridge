@@ -169,6 +169,16 @@ dash 命令与上面的手写形式都显式传公开仓 `stickland1101/bridge-r
 
 ## 6. 验证安装
 
+安装前可先运行只读探针 `deploy/windows/probe-unicom-win.ps1`（Gate0 + OS/Node/pi/Git/
+磁盘/休眠/自启/TEMP/RTT；不写文件、不读 token），详见
+`docs/unicom-win-probe-20261217.md`：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\probe-unicom-win.ps1 -Json
+```
+
+安装后验证：
+
 ```powershell
 Get-ScheduledTask -TaskName bridge-serve | Format-List TaskName,State
 Get-Content C:\ProgramData\bridge\serve.log -Tail 50
