@@ -25,7 +25,8 @@ lane 队列只保存任务规格，**不保存凭据、不保存会话 transcrip
 | 派发 seam | `internal/lanequeue/dispatcher.go` | `Dispatcher`/`Capacity` 接口、fail-closed 默认实现 |
 | HTTP 适配器 | 同上 | POST JSON、Bearer、`Idempotency-Key`、非 2xx 分类 |
 | 调度器 | 同上 `Engine` | 过期/恢复 → 探容量 → claim → 派发 → 记账 |
-| CLI | `cmd/bridge/laneq.go` | `enqueue` / `list` / `cancel` / `complete` / `serve` |
+| CLI | `cmd/bridge/laneq.go` | `enqueue` / `list` / `cancel` / `complete` / `pause` / `resume` / `serve` / `inbox-wake` |
+| owner | `bridge laneq serve` | 单实例派发器；`<queue>.serve.lock` 保证同一队列只有一个写者 |
 | dash | `internal/dash` | 只读 SQLite 视图，不参与调度或写操作 |
 
 SQLite 驱动是 `modernc.org/sqlite`（纯 Go，`CGO_ENABLED=0` 可构建）。写连接使用
@@ -70,15 +71,87 @@ bridge laneq list -state queued -limit 30
 bridge laneq list -json
 bridge laneq cancel task-20261216-001 -reason 'superseded'
 bridge laneq complete task-20261216-001 -detail 'receipt observed'
+bridge laneq pause -pause-reason 'cutover pause'
+bridge laneq resume -resume-reason 'rollback complete'
 
-# 常驻派发器；默认 fail-closed：没有 URL/token 拒绝启动
+# 常驻 owner（独立进程）；默认 fail-closed：没有 URL/token 拒绝启动
 BRIDGE_LANE_DISPATCH_TOKEN=... \
 bridge laneq serve -config ~/.config/bridge/backends.json \
-  -dispatch-url https://control.example/v1/lane/dispatch -interval 3s
+  -dispatch-url https://control.example/v1/lane/dispatch -interval 3s \
+  -inbox-root ~/.local/state/bridge/lane-inbox
 
 # 验收/单次 tick
 bridge laneq serve -once -json ...
+
+# lane inbox 唤醒状态（默认只读 Peek；-poll 才推进水位）
+bridge laneq inbox-wake -json
 ```
+
+### 上线（owner）与默认安全态
+
+- **owner 进程**：`bridge laneq serve` 就是队列 owner。它不依赖预置数据库，
+  启动时由 `lanequeue.Open` 自动建父目录（0700）、数据库（0600）、WAL 和
+  schema；失败/并发首次初始化均为幂等。每个数据库只允许一个 `serve`
+  （`<queue>.serve.lock`，第二实例退出码 2）。
+- **默认不是自动“已暂停”**：新库默认 active（可派发），但默认已经是安全态：
+  `serve` 缺少 `-dispatch-url` 或 token 环境变量时 fail-closed 拒绝启动；
+  未配置可用容量时只产生空 tick；默认槽位守卫为 target 13 / floor 8 / hard max 18；
+  队列满在 CLI 以退出码 3 返回；`unknown` 永不自动重试。
+- **计划上线/维护时先 pause**：在启动 owner 或切换端点前执行
+  `bridge laneq pause -pause-reason 'cutover'`。pause 期间 Tick/Refill 零派发，
+  但保留 queued 票据与待补位触发；确认后 `bridge laneq resume` 回滚暂停，
+  待补位触发按原窗口继续，不会因 pause 丢失或重复派发。
+- **done 事件补位 1:1**：`complete`（或 keeper 的完成回执）写 `done` 事件并入队
+  一个 refill trigger；释放一个槽位就只补一张 queued 票，且受默认 13/18/8 槽位帽
+  约束。同一个 30s refill 窗口内多次 done 会合并为一次触发（`RefillRateLimited`
+  期间保持 pending），窗口到期后补位到当前空槽数，不超发。仓库内 keeper 仍负责
+  调 `complete` 或写 lane-inbox done 事件，队列不会自动推断远端会话完成。
+- **dash 读面**：数据库缺失时 dash 返回 `missing=true` 空态且不创建文件（不是
+  错误）；数据库存在后，默认纯被动观察因“不触碰 live WAL/SHM”会报
+  `errLiveSQLite`。上线面板时在 dash 显式加 `-legacy-sqlite-reads`（兼容直读，
+  仍不写队列），或后续改用 owner socket 只读端点；不要让 dash 参与写。
+- **与统一 `bridge.db` 的边界**：phase 1 中 legacy `lane-queue.db` 仍是权威，
+  `BRIDGE_DB_*` 影子写入默认关闭。若启用影子写入，`laneq serve` 会成为目标
+  SQLite 的直写者；此时不要在同一 `bridge.db` 上同时运行独占写锁的
+  `bridge db serve`（`fslock.ErrSQLiteWriterBusy`），除非 `laneq` 改走 owner
+  socket（当前未接线）。`laneq serve` / `laneq complete` 等写命令与
+  `stateowner` 不可共用同一文件。
+
+### 生产部署清单（供主会话执行；本分支不部署）
+
+控制面 compose 新增一个 `laneq` service（与现有服务同一 `bridge-control:local`
+镜像、`network_mode: host`、`restart: unless-stopped`、`init: true`、
+`read_only: true`、`user: "1000:1000"`、`HOME=/home/bridge`）：
+
+- **挂载**：
+  - `/home/collin/.config/bridge:/home/bridge/.config/bridge:ro`（`backends.json`）
+  - `/home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw`
+    （`lane-queue.db`、`lane-queue.db.serve.lock`、`dispatch` 账本、lane-inbox）
+  - `tmpfs: [/tmp]`
+- **入口/命令**：`entrypoint: ["/usr/local/bin/bridge"]`；
+  `laneq serve -config /home/bridge/.config/bridge/backends.json -interval 3s
+  -inbox-root /home/bridge/.local/state/bridge/lane-inbox`
+- **env**：
+  - `HOME=/home/bridge`
+  - `BRIDGE_CONFIG=/home/bridge/.config/bridge/backends.json`
+  - `BRIDGE_LANE_QUEUE=/home/bridge/.local/state/bridge/lane-queue.db`（可选，
+    与默认 HOME 路径一致）
+  - `BRIDGE_LANE_DISPATCH_URL=<dispatch endpoint>`
+  - `BRIDGE_LANE_DISPATCH_TOKEN=<token>`：经宿主 0600 `env_file` 注入，不写 argv，
+    不回显；未配置时 owner 拒绝启动（退出码 2）
+  - phase 1 不设置 `BRIDGE_DB_ENABLE` / `BRIDGE_DB_WRITE` / `BRIDGE_DB_READ`
+    （或仅 dash 按需设置 `BRIDGE_DB_READ=lane_queue`）；若启用 `bridge db serve`，
+    另给 `BRIDGE_DB_SOCKET`，且确保同一 `bridge.db` 上只有 owner 一个写者
+- **`bridge db serve`（若单独启用）**：`-db` 指向统一库，`-socket` 指向同 UID
+  私有目录中的绝对路径；socket 父目录必须事先存在且 0700（`install -d -m 700`），
+  否则 `stateowner.Serve` 会因 `checkPrivateDir` 拒绝启动。DB 文件本身由
+  `bridgedb.Open` 自动创建。
+- **dash**：现有 8765 服务增加 `-legacy-sqlite-reads` 才能展示已存在的 lane 队列；
+  不加时 missing 空态正常、live 文件会报告不可被动直读。不要把 dash 指向单独
+  owner socket 以外的写路径。
+- **上线顺序建议**：先部署 dash/owner → 对空库执行 `laneq pause` → 接入 keeper
+  `complete` / inbox-wake → 确认 `/api/state` 与 `laneq list -json` → resume。
+
 
 `-prompt-file` 读取大任务文本；也可以只写 `-prompt-ref` 让执行端按引用取任务书。
 正文上限 1 MiB。`-prompt` 和 `-prompt-file` 不能同时使用。`complete` 用于回执
