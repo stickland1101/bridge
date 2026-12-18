@@ -187,3 +187,48 @@ func (c *CodegHTTPAPI) DisconnectConnection(ctx context.Context, connectionID st
 	}
 	return nil
 }
+
+// CodegConversationSummary 是 /api/list_all_conversations 返回的会话行字段子集。
+// 字段名按 codeg-server 的 serde 序列化（snake_case；时间为 RFC3339）。
+type CodegConversationSummary struct {
+	ID         int64     `json:"id"`
+	FolderID   int       `json:"folder_id"`
+	Title      string    `json:"title"`
+	AgentType  string    `json:"agent_type"`
+	Status     string    `json:"status"`
+	GitBranch  string    `json:"git_branch"`
+	ExternalID string    `json:"external_id"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// ListAllConversations 列出 codeg 会话摘要。status 非空时由服务端按状态过滤；
+// 返回 null/非数组时按失败处理（fail-closed，避免把"读坏"当成"零僵尸"）。
+func (c *CodegHTTPAPI) ListAllConversations(ctx context.Context, status string) ([]CodegConversationSummary, error) {
+	body := map[string]any{"includeChildren": true}
+	if strings.TrimSpace(status) != "" {
+		body["status"] = status
+	}
+	var out []CodegConversationSummary
+	if err := c.post(ctx, "list_all_conversations", body, &out); err != nil {
+		return nil, fmt.Errorf("list codeg conversations: %w", err)
+	}
+	if out == nil {
+		return nil, fmt.Errorf("list codeg conversations: expected JSON array, not an empty or null response")
+	}
+	return out, nil
+}
+
+// UpdateConversationStatus 通过 codeg 官方端点修改会话状态。
+// 僵尸收口只用它把 in_progress 置为 cancelled，绝不直接改 SQLite。
+func (c *CodegHTTPAPI) UpdateConversationStatus(ctx context.Context, conversationID int64, status string) error {
+	status = strings.TrimSpace(status)
+	if status == "" {
+		return fmt.Errorf("update conversation status %d: empty status", conversationID)
+	}
+	body := map[string]any{"conversationId": conversationID, "status": status}
+	if err := c.post(ctx, "update_conversation_status", body, nil); err != nil {
+		return fmt.Errorf("update conversation %d status to %s: %w", conversationID, status, err)
+	}
+	return nil
+}
