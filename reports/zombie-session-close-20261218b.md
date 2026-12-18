@@ -144,12 +144,16 @@ transcript 增长时绝不误关。
 
 - 迁移后旧主机隔离目录不可达，本轮已在当前主机隔离目录重新落盘并复测；此前
   未推分支，无远端中间状态丢失。未发现新的功能性问题。
+- 尝试删除旧源分支 `fix/zombie-session-close-20261218` 一次被 broker 返回 HTTP 403，
+  已如实记录且未重试，需有权限方清理该旧分支（不影响新分支实现/验收）。
 
 ## 分支推送与源分支清理
 
 - 已推送 `fix/zombie-session-close-20261218b`（不推 beta/main）。
 - 未部署、未在控制面线上 codeg 或 5663/5699 上实际执行；线上收口仍由主会话按审计
   报告步骤 dry-run 核对后再 `-apply`。
-- 源分支 `fix/zombie-session-close-20261218` 的删除尝试结果见 lane 结算/ls-remote 记录。
+- 源分支清理尝试一次：`git push origin --delete fix/zombie-session-close-20261218`
+  返回 `HTTP 403`（`DELETE_RC=1`），未重试；`ls-remote` 复核旧源分支仍为
+  `fb8ad61`，新分支头已推送。
 
 ZOMBIE-SESSION-CLOSE-B-DONE
