@@ -69,8 +69,8 @@ p5 的时间显示是控制面本地时间（UTC+8），而 `CUTOFF_UTC` 是 UTC
 | 审计快照时停长 | 2204.5 min ≈ 36h44m | 2208.4 min ≈ 36h48m |
 | p5 分类 | `STALE_no_turn_end_tail_tool_call_update_tool_incomplete` | 同左 |
 
-截至本报告重建时（2026-12-18T09:41Z）转录仍未再增长，实际停长已超过 42h
-（转录 mtime 未变；这是按 p5 快照推算，现网 API 复核前不当作最终状态）。
+按 p5 快照的 mtime 推算，到本报告重建时（2026-12-18T09:41Z）停长已超过 42h。
+本 lane 无法读取当前转录 mtime，**现网 API 复核前不把 42h 当作最终状态**。
 
 5663/5699 是 p5 中该 STALE 分类里**仅有的两个 `in_progress`**；同分类另外两个
 （5778、5815）已经是 `cancelled`。
@@ -100,8 +100,9 @@ stopReason。若要百分百归因 length，需要 pi 原生会话文件；该�
 - 任务书给定：5663/5699 “无活连接”。
 - 本 lane **不能独立调用** `acp_list_connections`（codeg HTTP API 在控制面
   loopback，本 executor 无入口；控制面 shell 工具未暴露）。
-- 可复核的旁证：`/tmp/p6.out` 的进程快照里，`acp-remote` 进程均为 12-17/12-18
-  启动，没有 12-16 启动的进程；转录 36h+ 零增长也与此一致。
+- 可复核的旁证：`/tmp/p6.out` 的进程快照里，列出的 `acp-remote` 进程都是
+  12-18 当天启动的（同快照里的 `gpt-load` 为 Dec17），没有 12-16 启动的
+  进程；转录 36h+ 零增长也与此一致。
 - 结论：连接状态证据等级为“任务书给定 + 旁证”，**收口前必须用官方 API 再核一次**。
 
 ## 为什么现有 `sched reap` 收不了它们
