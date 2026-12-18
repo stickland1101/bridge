@@ -865,6 +865,7 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 	// 读游标只认目标端回执；本轮从 0 起算，任何进度都要靠 confirm() 换来。
 	cursor := session.ReadCursor{}
 	redrives := 0
+	noAltWait := 0
 	for {
 		if !ledger.slotsLeft() {
 			// 名额用完 / 无可换租约：先把待处理 prompt 自动重驱一次（FI-2）。
@@ -891,7 +892,34 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		target, ok, why := r.migrationTargetLedger(deadline, tried, cfg.recheck, ledger)
 		if !ok {
 			noAlt = why
-			break
+			// 没有一条可换的租约（全死/全冷却/预检空）时，选路器可能立即返回。
+			// 迁移不是终局：在墙钟预算内按有界退避继续观察新租约，替代租约出现
+			// 就重新进入选路并 resume 原会话；只有预算耗尽才 surface blocked。
+			now := time.Now()
+			remaining := time.Until(deadline)
+			if ledger.wallExhausted(now) || r.ctx.Err() != nil || remaining <= 0 {
+				break
+			}
+			wait := migrationNoAltBackoff(cfg.recheck, noAltWait)
+			if wait > remaining/2 {
+				wait = remaining / 2
+			}
+			if wait <= 0 {
+				break
+			}
+			noAltWait++
+			r.logf("MIGRATE-NOALT-WAIT trace=%s wait=%s n=%d reason=%s",
+				r.cfg.trace, wait.Round(time.Millisecond), noAltWait, why)
+			r.migrateEvent("noalt-wait", srcName, "-", wait, why, false)
+			if r.cfg.rt != nil {
+				for _, b := range r.cfg.rt.Config().Backends {
+					r.cfg.rt.Invalidate(b.Name)
+				}
+			}
+			if !r.migrationSleep(wait) {
+				break
+			}
+			continue
 		}
 		// 接手新租约的预留：绑定成功（OnWelcome）/失败/再改选都会交还。
 		r.inflight.holdTarget(target)
@@ -1104,9 +1132,10 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		exhaustedTo = "-"
 	}
 	reason := exhaustedReason(noAlt)
-	// 可恢复性（FI-FIX-20261206 缺陷 3）：墙钟还有剩余，或还有在途 prompt 时，
-	// 这是「可重试类」结束——不能与鉴权/永久失败共用一个可判读标记。
-	recoverable := !ledger.wallExhausted(time.Now()) || r.promptInFlight()
+	// 可恢复性（FI-FIX-20261206 缺陷 3）：只有墙钟还有剩余才可恢复。
+	// 预算已耗尽（包括还有在途 prompt 的情况）不得再标 *_recoverable 后
+	// 被下游当成 auth_required 终局；按结构化 blocked 结束并通知 lane inbox。
+	recoverable := !ledger.wallExhausted(time.Now())
 	r.migrateEvent("exhausted", srcName, exhaustedTo, time.Since(start), fmt.Sprintf("%s recoverable=%v ledger=%s", reason, recoverable, ledger.text()), true)
 	msg := fmt.Sprintf("会话迁移预算耗尽（%s/最多 %d 条租约）：%s (error_code=%s backend=%s trace=%s reason=%s; attempts=%d retries=%d cooldown_waits=%d wall=%s recoverable=%v)",
 		cfg.total, cfg.maxLeases, last.Reason, last.ErrorCode, exhaustedTo, r.cfg.trace, reason,
@@ -1120,7 +1149,10 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		finalCode = code + "_recoverable"
 	}
 	r.decisionf("spawn", "fail", finalCode, "backend=%s recoverable=%v reason=%s", exhaustedTo, recoverable, reason)
-	r.surfaceFatalRecoverable(code, curName, msg, recoverable)
+	r.surfaceFatalExhausted(code, curName, msg, recoverable)
+	if !recoverable {
+		r.noteMigrationBlocked(code, reason, msg)
+	}
 	r.endTaskWithCode(1, msg, finalCode)
 	return last, cur, preflight.Target{}, &stepResult{action: stepFatal, code: 1, fatal: msg}
 }
@@ -1148,6 +1180,32 @@ func (r *acpRunner) migrationNow() time.Time {
 		return r.nowFn()
 	}
 	return time.Now()
+}
+
+// migrationNoAltBackoff 是有界退避：从 250ms 起翻倍，上限取 recheck 与 30s
+// 的较小值（至少 100ms，避免测试里的极小 recheck 空转）。
+func migrationNoAltBackoff(recheck time.Duration, attempt int) time.Duration {
+	capWait := recheck
+	if capWait <= 0 {
+		capWait = 15 * time.Second
+	}
+	if capWait > maxMigrationCooldownWait {
+		capWait = maxMigrationCooldownWait
+	}
+	if capWait < 100*time.Millisecond {
+		capWait = 100 * time.Millisecond
+	}
+	wait := 250 * time.Millisecond
+	if wait > capWait {
+		wait = capWait
+	}
+	for i := 0; i < attempt && wait < capWait; i++ {
+		wait *= 2
+		if wait > capWait {
+			wait = capWait
+		}
+	}
+	return wait
 }
 
 func (r *acpRunner) migrationSleep(d time.Duration) bool {
