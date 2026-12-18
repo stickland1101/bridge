@@ -92,6 +92,9 @@ const (
 	// CheckoutQuarantineTTL bounds how long an instance+repo quarantine can
 	// block before the placement gate re-probes and self-heals it.
 	CheckoutQuarantineTTL = 30 * time.Minute
+	// DefaultCheckoutQuarantineTTL is the compatibility spelling used by the
+	// stale-quarantine reprobe path for legacy records lacking expires_at.
+	DefaultCheckoutQuarantineTTL = CheckoutQuarantineTTL
 	// healthKeyVersionCurrent identifies records written with instance/repo
 	// keying. Version 0 files are legacy backend-name-keyed health files.
 	healthKeyVersionCurrent = 2
@@ -104,6 +107,7 @@ type CheckoutQuarantineRecord struct {
 	Since      int64  `json:"since,omitempty"`
 	InstanceID string `json:"instance_id,omitempty"`
 	ExpiresAt  int64  `json:"expires_at,omitempty"`
+	CheckedAt  int64  `json:"checked_at,omitempty"`
 	Note       string `json:"note,omitempty"`
 }
 
@@ -158,6 +162,9 @@ func (r *CheckoutQuarantineRecord) UnmarshalJSON(data []byte) error {
 	if r.ExpiresAt == 0 {
 		r.ExpiresAt = num("checkout_expires_at", "checkout_until", "quarantine_until", "expires_at", "ttl_until")
 	}
+	if r.CheckedAt == 0 {
+		r.CheckedAt = num("checkout_checked_at", "checked_at")
+	}
 	if r.Note == "" {
 		r.Note = str("checkout_note", "legacy_note", "note")
 	}
@@ -189,6 +196,7 @@ type ColabHealth struct {
 	CheckoutInstanceID  string `json:"checkout_instance_id,omitempty"`
 	CheckoutRepo        string `json:"checkout_repo,omitempty"`
 	CheckoutExpiresAt   int64  `json:"checkout_expires_at,omitempty"`
+	CheckoutCheckedAt   int64  `json:"checkout_checked_at,omitempty"`
 	CheckoutNote        string `json:"checkout_note,omitempty"`
 	CheckoutKeyVersion  int    `json:"checkout_key_version,omitempty"`
 	// Full per-(instance,repo) quarantine set. Top-level fields mirror the
@@ -241,6 +249,9 @@ func (h *ColabHealth) UnmarshalJSON(data []byte) error {
 	}
 	if h.CheckoutExpiresAt == 0 {
 		h.CheckoutExpiresAt = num("checkout_until", "quarantine_until", "expires_at")
+	}
+	if h.CheckoutCheckedAt == 0 {
+		h.CheckoutCheckedAt = num("checked_at")
 	}
 	if h.CheckoutNote == "" {
 		h.CheckoutNote = str("legacy_note", "note")
@@ -363,6 +374,7 @@ func sanitizeColabHealthBackends(backends map[string]ColabHealth) bool {
 				h.CheckoutRepo = ""
 				h.CheckoutInstanceID = ""
 				h.CheckoutExpiresAt = 0
+				h.CheckoutCheckedAt = 0
 				h.CheckoutNote = ""
 				h.CheckoutKeyVersion = 0
 				entryChanged = true
@@ -437,6 +449,7 @@ func recordFromTopLevel(h ColabHealth) CheckoutQuarantineRecord {
 		Since:      h.CheckoutSince,
 		InstanceID: inst,
 		ExpiresAt:  h.CheckoutExpiresAt,
+		CheckedAt:  h.CheckoutCheckedAt,
 		Note:       h.CheckoutNote,
 	}
 }
@@ -449,6 +462,7 @@ func mirrorCheckoutQuarantine(h *ColabHealth, rec CheckoutQuarantineRecord) {
 	h.CheckoutInstanceID = rec.InstanceID
 	h.CheckoutRepo = rec.Repo
 	h.CheckoutExpiresAt = rec.ExpiresAt
+	h.CheckoutCheckedAt = rec.CheckedAt
 	h.CheckoutNote = rec.Note
 	h.CheckoutKeyVersion = healthKeyVersionCurrent
 }
@@ -461,6 +475,7 @@ func clearTopLevelCheckoutQuarantine(h *ColabHealth) {
 	h.CheckoutInstanceID = ""
 	h.CheckoutRepo = ""
 	h.CheckoutExpiresAt = 0
+	h.CheckoutCheckedAt = 0
 	h.CheckoutNote = ""
 	h.CheckoutKeyVersion = 0
 }
