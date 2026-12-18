@@ -121,7 +121,8 @@ func newCheckoutTestState(t *testing.T) *ColabRuntimeState {
 	}
 }
 
-// 空仓租约被隔离：隔离没有到期时间，只有一次就绪探测后的清除才放行。
+// 隔离在 TTL 内仍是硬门（未过期不复探/不放置）；过期后放行到只读复探，
+// 就绪探测后的显式清除才恢复放置。
 func TestCheckoutQuarantineBlocksAdmissionUntilCleared(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	st := newCheckoutTestState(t)
@@ -134,13 +135,13 @@ func TestCheckoutQuarantineBlocksAdmissionUntilCleared(t *testing.T) {
 	if adm.Admitted || adm.Code != WaitReasonCheckoutNotReady {
 		t.Fatalf("隔离租约不应被放置：admitted=%v code=%s reason=%s", adm.Admitted, adm.Code, adm.Reason)
 	}
-	// 冷却会过期，隔离不会：半小时后（仍在租约有效期内）仍必须拒绝。
-	adm = m.ColabAdmission(checkoutTestCandidate("colab-a", now), now.Add(30*time.Minute))
+	// TTL 内仍必须拒绝，不能提前复探或提前放行。
+	adm = m.ColabAdmission(checkoutTestCandidate("colab-a", now), now.Add(10*time.Minute))
 	if adm.Admitted || adm.Code != WaitReasonCheckoutNotReady {
-		t.Fatalf("隔离不应随时间消失：admitted=%v code=%s", adm.Admitted, adm.Code)
+		t.Fatalf("TTL 内隔离不应放行：admitted=%v code=%s", adm.Admitted, adm.Code)
 	}
 
-	// 就绪探测后的显式清除才恢复放置。
+	// 就绪探测后的显式清除在 TTL 内也能恢复放置。
 	if err := st.ClearCheckoutQuarantine("colab-a"); err != nil {
 		t.Fatal(err)
 	}

@@ -3743,12 +3743,19 @@ func (r *acpRunner) ensureCheckoutReadyFor(ctx context.Context, c workspaceSyncC
 	}
 	gateRemote := src.Remote
 	instanceID = strings.TrimSpace(instanceID)
-	if st := r.colabState(); st != nil && instanceID != "" {
+	now := time.Now()
+	expiredReprobe := false
+	if st := r.colabState(); st != nil {
 		if h, ok := st.Health[backend]; ok {
-			if rec, blocked := sched.ActiveCheckoutQuarantine(h, instanceID, gateRemote, time.Now()); blocked {
-				r.logf("DISPATCH-CHECKOUT-QUARANTINED trace=%s backend=%s instance=%s path=%s reason=%s",
-					r.cfg.trace, backend, instanceID, gateRemote, rec.Reason)
-				return fmt.Errorf("%w: %s", errCheckoutQuarantined, rec.Reason)
+			if instanceID != "" {
+				if rec, blocked := sched.ActiveCheckoutQuarantine(h, instanceID, gateRemote, now); blocked {
+					r.logf("DISPATCH-CHECKOUT-QUARANTINED trace=%s backend=%s instance=%s path=%s reason=%s",
+						r.cfg.trace, backend, instanceID, gateRemote, rec.Reason)
+					return fmt.Errorf("%w: %s", errCheckoutQuarantined, rec.Reason)
+				}
+			}
+			if _, expired := sched.ExpiredCheckoutQuarantineFor(h, instanceID, gateRemote, now); expired {
+				expiredReprobe = true
 			}
 		}
 	}
@@ -3756,7 +3763,31 @@ func (r *acpRunner) ensureCheckoutReadyFor(ctx context.Context, c workspaceSyncC
 	if probe.Ready() {
 		r.decisionf("checkout", "ok", "-", "backend=%s path=%s", backend, gateRemote)
 		r.clearCheckoutQuarantineFor(backend, instanceID, gateRemote)
+		if expiredReprobe {
+			r.logf("DISPATCH-CHECKOUT-REPROBE-CLEARED trace=%s backend=%s path=%s（TTL 到期只读复探：origin 可达，解除隔离）",
+				r.cfg.trace, backend, gateRemote)
+		}
 		return nil
+	}
+	// TTL 到期后的复探严格只读：不再重推修复；仍不可达就续期并继续隔离。
+	// 续期只滚动 TTL/复探时间，保留原 reason/since，且绝不触碰 cooldown。
+	if expiredReprobe {
+		reason := checkoutDamageReason(probe)
+		if reason == "" {
+			reason = probe.NotReadyReason()
+		}
+		if reason == "" {
+			reason = "checkout still not ready"
+		}
+		if st := r.colabState(); st != nil {
+			if err := st.RenewCheckoutQuarantineFor(backend, instanceID, gateRemote, now); err != nil {
+				r.logf("DISPATCH-CHECKOUT-REPROBE-RENEW-ERR trace=%s backend=%s err=%v",
+					r.cfg.trace, backend, err)
+			}
+		}
+		r.logf("DISPATCH-CHECKOUT-REPROBE-RENEWED trace=%s backend=%s path=%s reason=%s（TTL 到期只读复探仍不可达，续期隔离）",
+			r.cfg.trace, backend, gateRemote, reason)
+		return fmt.Errorf("%w: %s", errCheckoutQuarantined, reason)
 	}
 	if probe.EmptyWorkspace() {
 		r.clearCheckoutQuarantineFor(backend, instanceID, gateRemote)
