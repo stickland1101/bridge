@@ -1,0 +1,143 @@
+// Acceptance fixture for the 2026-12-18 quarantine/cooldown preflight.
+// This file is injected into internal/sched with `go test -overlay` so the
+// acceptance script stays read-only against the target worktree.
+package sched
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func acceptanceWriteHealth(t *testing.T, path string, backends map[string]map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"version": 1, "backends": backends})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func acceptanceReadBackend(t *testing.T, path, backend string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Backends map[string]map[string]any `json:"backends"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("invalid health JSON: %v\n%s", err, raw)
+	}
+	return file.Backends[backend]
+}
+
+func acceptanceInt(t *testing.T, record map[string]any, key string) int64 {
+	t.Helper()
+	if record == nil {
+		t.Fatalf("missing health record while reading %s", key)
+	}
+	v, ok := record[key].(float64)
+	if !ok {
+		t.Fatalf("missing numeric %s in %+v", key, record)
+	}
+	return int64(v)
+}
+
+// FAIL_TO_PASS target #1 (current production shape): an expired checkout
+// quarantine is eligible for the read-only reprobe path and can be cleared
+// for (instance, repo) without touching cooldown/failure accounting.
+func TestAcceptanceQuarantineExpiredReprobeClearsAndKeepsCooldown(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	path := filepath.Join(t.TempDir(), "colab-health.json")
+	cooldown := now.Add(10 * time.Minute).Unix()
+	since := now.Add(-2 * time.Hour)
+	acceptanceWriteHealth(t, path, map[string]map[string]any{
+		"colab-a": {
+			"instance_id":          "inst-prod-1",
+			"health_key_version":   2,
+			"consecutive_failures": 2,
+			"cooldown_until":       cooldown,
+			"last_error":           "dial failed",
+			"updated_at":           since.Unix(),
+			"checkout_quarantined": true,
+			"checkout_path":        "/work/newapi",
+			"checkout_repo":        "/work/newapi",
+			"checkout_reason":      "origin 不可达",
+			"checkout_since":       since.Unix(),
+			"checkout_until":       since.Add(DefaultCheckoutQuarantineTTL).Unix(),
+			"checkout_instance_id": "inst-prod-1",
+		},
+	})
+	st := &ColabRuntimeState{HealthPath: path}
+	st.Reload()
+	h, ok := st.Health["colab-a"]
+	if !ok {
+		t.Fatal("fixture health record was not loaded")
+	}
+	if !CheckoutQuarantineExpiredFor(h, "inst-prod-1", "/work/newapi", now) {
+		t.Fatalf("expired quarantine must be eligible for read-only reprobe: %+v", h)
+	}
+	if _, active := ActiveCheckoutQuarantine(h, "inst-prod-1", "/work/newapi", now); active {
+		t.Fatalf("expired quarantine must not remain a hard gate: %+v", h)
+	}
+	if err := st.ClearCheckoutQuarantineFor("colab-a", "inst-prod-1", "/work/newapi"); err != nil {
+		t.Fatalf("clear expired quarantine for (instance,repo): %v", err)
+	}
+	disk := acceptanceReadBackend(t, path, "colab-a")
+	if disk == nil {
+		t.Fatal("health record disappeared after clearing quarantine; cooldown ledger must remain")
+	}
+	if quarantined, _ := disk["checkout_quarantined"].(bool); quarantined {
+		t.Fatalf("quarantine must be cleared after ready reprobe: %+v", disk)
+	}
+	if got := acceptanceInt(t, disk, "cooldown_until"); got != cooldown {
+		t.Fatalf("clearing quarantine must preserve cooldown_until=%d, got %d", cooldown, got)
+	}
+	if got := acceptanceInt(t, disk, "consecutive_failures"); got != 2 {
+		t.Fatalf("clearing quarantine must preserve consecutive_failures=2, got %d", got)
+	}
+	st.Reload()
+	if CheckoutQuarantineExpiredFor(st.Health["colab-a"], "inst-prod-1", "/work/newapi", now) {
+		t.Fatalf("cleared quarantine must not still report expired reprobe: %+v", st.Health["colab-a"])
+	}
+}
+
+// FAIL_TO_PASS target #2: a half-open reprobe that fails after cooldown expiry
+// must restart from the base cooldown instead of renewing the old streak.
+func TestAcceptanceCooldownExpiredReprobeDoesNotSelfRenew(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	path := filepath.Join(t.TempDir(), "colab-health.json")
+	acceptanceWriteHealth(t, path, map[string]map[string]any{
+		"colab-a": {
+			"instance_id":          "inst-prod-1",
+			"health_key_version":   2,
+			"consecutive_failures": 2,
+			"cooldown_until":       now.Add(-time.Minute).Unix(),
+			"last_error":           "old half-open dial failed",
+			"updated_at":           now.Add(-10 * time.Minute).Unix(),
+		},
+	})
+	st := &ColabRuntimeState{HealthPath: path}
+	st.Reload()
+	if err := st.NoteFailureFor("colab-a", "inst-prod-1", "half-open probe failed", now, 1, 300); err != nil {
+		t.Fatal(err)
+	}
+	disk := acceptanceReadBackend(t, path, "colab-a")
+	gotUntil := acceptanceInt(t, disk, "cooldown_until")
+	wantUntil := now.Add(300 * time.Second).Unix()
+	if gotUntil != wantUntil {
+		t.Fatalf("expired cooldown reprobe must restart at base 300s: until=%d want=%d (record=%+v)", gotUntil, wantUntil, disk)
+	}
+	if got := acceptanceInt(t, disk, "consecutive_failures"); got != 1 {
+		t.Fatalf("expired cooldown reprobe must restart failure streak at 1, got %d (record=%+v)", got, disk)
+	}
+}
