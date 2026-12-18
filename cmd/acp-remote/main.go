@@ -1927,6 +1927,13 @@ type acpRunner struct {
 	// Stage4：派发时能力票接线（默认关闭；见 cred_dispatch.go）。
 	credDispatch     *credDispatchIssuer
 	credSpawnRefused bool // do not downgrade after an executor credential rejection
+	// 派发能力票的仓绑定探测（见 cred_repo_probe.go）：adapter spawn 后对
+	// 目标仓 info/refs 做一次真实探测，失败按结构化 blocked 终局。
+	credRepoProbeMu      sync.Mutex
+	credRepoProbeTarget  *credRepoProbeTarget
+	credRepoProbeDone    string
+	credRepoProbeFailure *credRepoProbeFailure
+	repoProbeFn          credRepoProbeFunc
 	// 心跳驱动的滑动续期（与 credDispatch 同时创建；见 credHeartbeat）。
 	credRenew *credHeartbeat
 	// 派发路径上的租约凭据刷新（见 cred_refresh.go）。
@@ -3107,6 +3114,10 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			// cleanup runs (unbound lease, bind failure). Delete the env file
 			// explicitly so a capability never survives on the remote disk.
 			cleanupEnvFile(c, envPath)
+			if pf := r.takeRepoProbeFailure(); pf != nil {
+				s := r.repoProbeBlockedResult(pf, b.Name)
+				return s.code, s.fatal
+			}
 			if !bound {
 				// 这条租约上根本没建起会话：换下一条；全部用完就回排队态。
 				// 不本地回退（codeg 已经拿到我们生成的 sid，本地 adapter
@@ -3120,6 +3131,10 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			}
 		} else {
 			res = r.runSession(ctx, c, argv, envPath, b.Name)
+		}
+		if pf := r.takeRepoProbeFailure(); pf != nil {
+			s := r.repoProbeBlockedResult(pf, b.Name)
+			return s.code, s.fatal
 		}
 		// A migratable transport interruption is not settlement. Keep the
 		// source handle until destination prep succeeds or migration finishes.
@@ -3735,6 +3750,10 @@ func (r *acpRunner) runSession(ctx context.Context, c *client.Client, argv []str
 		// 才知道 dispatch_id，所以 Welcome 比 prompt 先到时只存下来，
 		// 等 claim 时再写；prompt 已先到时在这里直接写）。
 		OnWelcome: func(wel proto.Welcome) {
+			// After spawn, verify the capability is actually allowed to reach
+			// the exact repository bound into this dispatch. Failure cancels
+			// the run and is surfaced as structured blocked by runTargets.
+			r.verifyDispatchRepoAccess(r.ctx, backend)
 			// HIB-WAKE-FIX：把执行端会话凭据写到进程外，下一次 acp_connect
 			// 才能用 ResumeFrom 真正 attach（而不是新建会话）。
 			r.resumeAttached.Store(wel.Resumed)

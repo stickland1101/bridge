@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,7 +98,18 @@ func TestDispatchWaitsForSessionCwdBeforeRepoBinding(t *testing.T) {
 			// Configured credential dispatch now requires a verified lane refresh.
 			// Drive the real refresh script against a fake bridge that emits the
 			// exact broker rewrite proof; repo binding remains the subject here.
-			const testBrokerURL = "https://cred.example/v1"
+			probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != "/v1/git/git/github/"+tc.repo+"/info/refs" ||
+					req.URL.Query().Get("service") != "git-upload-pack" ||
+					!strings.HasPrefix(req.Header.Get("Authorization"), "Bearer cbt_") {
+					http.Error(w, "denied", http.StatusForbidden)
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+				_, _ = w.Write([]byte("001e# service=git-upload-pack\n0000"))
+			}))
+			t.Cleanup(probeSrv.Close)
+			testBrokerURL := probeSrv.URL
 			report, err := json.Marshal(credRefreshReport{
 				OK: boolPtr(true), Result: "ok", DiskVersion: testLaneVersion,
 				ShimsOK: true, StagedClean: true, GitConfigOK: true,

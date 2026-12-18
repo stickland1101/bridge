@@ -544,6 +544,7 @@ func (r *acpRunner) issueDispatchCredential(ctx context.Context, target prefligh
 	}
 	if h != nil {
 		r.credDispatch.replace(h, r.credDispatch.logf, r.cfg.trace)
+		r.armDispatchRepoProbe(h, target.Backend.Name)
 	}
 	return out, nil
 }
@@ -587,6 +588,16 @@ func (r *acpRunner) issueDispatchCredentialHandle(ctx context.Context, target pr
 	if spec.Repo != "" && repoSource != dispatchRepoSourceDeclaration {
 		d.logf("CRED-DISPATCH-REPO trace=%s session=%s folder=%s declared=%s selected=%s binding=%s",
 			r.cfg.trace, r.currentSessionCwd(), r.cfg.localCwd, d.cfg.Spec.Repo, spec.Repo, repoSource)
+	}
+	// Explicit binding invariant: a dispatch capability always names one exact
+	// owner/repo.git. Never let a wildcard or malformed selection reach the
+	// issuer (or the post-spawn probe).
+	if strings.TrimSpace(spec.Repo) != "" {
+		if err := credbroker.ValidateExactRepoBinding(spec.Repo); err != nil {
+			d.logf("CRED-DISPATCH-REPO-ERR trace=%s backend=%s lease=%s repo=%q err=%v",
+				r.cfg.trace, spec.Backend, spec.Lease, spec.Repo, err)
+			return nil, nil, fmt.Errorf("%s: repo binding failed: %w", mode, err)
+		}
 	}
 
 	var (
