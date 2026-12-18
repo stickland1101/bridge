@@ -11,9 +11,9 @@ import (
 )
 
 // Regression coverage for `bridge cred install` on a clean HOME. The install
-// command must leave git config untouched without BRIDGE_CRED_URL, and with it
-// must make the credential helper and broker insteadOf rewrite durable enough
-// for capability-only doctor to pass across every pre-existing config shape.
+// command must install the credential helper and broker insteadOf rewrite both
+// with BRIDGE_CRED_URL and with it unset (canonical broker default), durable
+// enough for capability-only doctor to pass across every pre-existing shape.
 const installTestBroker = "https://code.stickland.top/v1/cred"
 
 func installTestSaveEnv(t *testing.T, key string) {
@@ -229,10 +229,13 @@ func TestRunInstallWithBrokerURLDoctorAllGitConfigStates(t *testing.T) {
 	}
 }
 
-func TestRunInstallWithoutBrokerURLKeepsGitConfigUntouched(t *testing.T) {
+func TestRunInstallWithoutBrokerURLInstallsDefaultRewrite(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("requires git")
 	}
+	ghPrefix := DefaultBrokerURL + "/v1/git/git/github/"
+	const ghKey = "url." + "https://code.stickland.top/v1/cred/v1/git/git/github/" + ".insteadOf"
+	const cnbKey = "url." + "https://code.stickland.top/v1/cred/v1/git/git/cnb/" + ".insteadOf"
 	for _, tc := range []struct {
 		name string
 		raw  []byte
@@ -261,21 +264,59 @@ func TestRunInstallWithoutBrokerURLKeepsGitConfigUntouched(t *testing.T) {
 			if code != 0 || stderr != "" || !strings.Contains(stdout, "CRED-INSTALL-OK") {
 				t.Fatalf("cred install without broker URL = code %d stdout=%q stderr=%q", code, stdout, stderr)
 			}
-			got, err := os.ReadFile(path)
-			if tc.raw == nil {
-				if !os.IsNotExist(err) {
-					t.Fatalf("gitconfig created without BRIDGE_CRED_URL: err=%v content=%s", err, got)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("gitconfig not created without BRIDGE_CRED_URL: %v", err)
+			}
+			if !strings.Contains(string(raw), "!cred-git-helper") || strings.Contains(string(raw), "helper = store") {
+				t.Fatalf("credential helper was not replaced/installed: %s", raw)
+			}
+			if strings.Contains(string(raw), "cbt_") {
+				t.Fatalf("gitconfig contains credential material: %s", raw)
+			}
+			if runtime.GOOS != "windows" {
+				fi, err := os.Stat(path)
+				if err != nil || fi.Mode().Perm() != 0o600 {
+					t.Fatalf("installed gitconfig mode = %v err=%v, want 0600", fi, err)
 				}
-			} else {
-				if err != nil || string(got) != string(tc.raw) {
-					t.Fatalf("gitconfig changed without BRIDGE_CRED_URL: err=%v got=%q want=%q", err, got, tc.raw)
+			}
+			for _, key := range []string{ghKey, cnbKey} {
+				out, err := exec.Command("git", "config", "--file", path, "--get-all", key).Output()
+				if err != nil {
+					t.Fatalf("git config get-all %s: %v", key, err)
 				}
-				if runtime.GOOS != "windows" {
-					fi, err := os.Stat(path)
-					if err != nil || fi.Mode().Perm() != 0o600 {
-						t.Fatalf("existing gitconfig mode changed: %v err=%v", fi, err)
+				got := strings.Fields(string(out))
+				if len(got) != 2 {
+					t.Fatalf("%s values = %v, want exactly 2", key, got)
+				}
+				want := map[string]bool{"https://github.com/": true, "git@github.com:": true}
+				if strings.Contains(key, "/cnb/") {
+					want = map[string]bool{"https://cnb.cool/": true, "git@cnb.cool:": true}
+				}
+				for _, v := range got {
+					if !want[v] {
+						t.Fatalf("%s unexpected value %q in %v", key, v, got)
 					}
 				}
+			}
+			env := []string{
+				"HOME=" + home,
+				"USERPROFILE=" + home,
+				"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+				"GIT_CONFIG_NOSYSTEM=1",
+				"GIT_DIR=" + os.DevNull,
+			}
+			for _, v := range os.Environ() {
+				k, _, _ := strings.Cut(strings.ToUpper(v), "=")
+				if k == "PATH" || k == "SYSTEMROOT" {
+					env = append(env, v)
+				}
+			}
+			cmd := exec.Command("git", "ls-remote", "--get-url", "https://github.com/stickland1101/bridge.git")
+			cmd.Dir, cmd.Env = root, env
+			out, err := cmd.Output()
+			if err != nil || strings.TrimSpace(string(out)) != ghPrefix+"stickland1101/bridge.git" {
+				t.Fatalf("fresh git expansion without BRIDGE_CRED_URL = %q err=%v", strings.TrimSpace(string(out)), err)
 			}
 		})
 	}

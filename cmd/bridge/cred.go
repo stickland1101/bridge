@@ -24,7 +24,7 @@ import (
 //	bridge cred lease  bootstrap|watch|renew|end   lease capability client
 //	bridge cred doctor [-json]               lane self-check (exit code)
 //	bridge cred install [-dir DIR]           shims under the historical names;
-//	                                         with BRIDGE_CRED_URL also helper+insteadOf config
+//	                                         helper+insteadOf config (env URL or default)
 //
 // Output contracts are unchanged from the standalone binaries: the helper
 // prints only credential lines, the lease client prints only its JSON summary.
@@ -72,9 +72,9 @@ const credUsage = `usage: bridge cred <command>
                                  leftover staged PAT, build version, broker
   install [-dir /usr/local/bin] [-force]
                                  write cred-git-helper / cred-lease shims that
-                                 exec this binary; with BRIDGE_CRED_URL also
-                                 install credential.helper and broker insteadOf
-                                 rewrite in the global gitconfig
+                                 exec this binary; also install credential.helper
+                                 and broker insteadOf rewrite in the global
+                                 gitconfig (BRIDGE_CRED_URL or canonical default)
   refresh-lane [-json] [-bridge-path P] [-install-dir D] [-staged-dir S]
                                  spawn/dispatch refresh: shims, staged-PAT scrub,
                                  gitconfig helper rewrite, optional atomic binary

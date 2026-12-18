@@ -40,7 +40,7 @@ func TestRefreshInstallsBrokerRemoteRewrite(t *testing.T) {
 	}
 }
 
-func TestRefreshSkipsRemoteRewriteWithoutBrokerURL(t *testing.T) {
+func TestRefreshInstallsDefaultRemoteRewriteWithoutBrokerURL(t *testing.T) {
 	gate, _, _ := newFakeGate(t, "installed")
 	gate.cfg.GitConfigPaths = []string{tmpGitconfig(t)}
 	gate.cfg.BrokerURL = ""
@@ -50,8 +50,11 @@ func TestRefreshSkipsRemoteRewriteWithoutBrokerURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 0 || audit.GitRemoteRewrite != 0 || audit.GitRemoteRewriteOK {
-		t.Fatalf("calls=%d rewrite=%d want skip", calls, audit.GitRemoteRewrite)
+	if calls != 1 || audit.GitRemoteRewrite != 1 || !audit.GitRemoteRewriteOK {
+		t.Fatalf("calls=%d rewrite=%d ok=%v want canonical default install", calls, audit.GitRemoteRewrite, audit.GitRemoteRewriteOK)
+	}
+	if want := BrokerRewriteProof(credtools.DefaultBrokerURL); audit.GitRewriteProof != want {
+		t.Fatalf("proof=%q want=%q", audit.GitRewriteProof, want)
 	}
 }
 
@@ -111,8 +114,8 @@ func TestSpawnEnvFileBootstrapsCleanGitConfig(t *testing.T) {
 
 func TestSpawnRefreshesAfterLocalRefreshWithoutBroker(t *testing.T) {
 	g, _, _ := newFakeGate(t, "installed")
-	if audit, err := g.RefreshLocal(context.Background()); err != nil || audit.GitRemoteRewriteOK {
-		t.Fatalf("URL-less refresh must not claim rewrite success: audit=%+v err=%v", audit, err)
+	if audit, err := g.RefreshLocal(context.Background()); err != nil || !audit.GitRemoteRewriteOK || audit.GitRemoteRewrite != 1 {
+		t.Fatalf("URL-less refresh must install the canonical default rewrite: audit=%+v err=%v", audit, err)
 	}
 	if _, audit, err := g.PrepareSpawn(context.Background(), SpawnRequest{ExtraEnv: fakeCredMap()}); err != nil || !audit.GitRemoteRewriteOK || audit.GitRemoteRewrite != 1 {
 		t.Fatalf("spawn skipped rewrite inside refresh interval: audit=%+v err=%v", audit, err)

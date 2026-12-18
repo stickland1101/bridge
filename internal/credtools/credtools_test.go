@@ -430,6 +430,9 @@ func TestRunDoctorExitCodes(t *testing.T) {
 		t.Fatalf("missing flag value exit = %d", code)
 	}
 	// An empty environment in capability-only mode is a required failure.
+	// Isolate the real host's global gitconfig: with the canonical broker
+	// fallback, an installed rewrite+helper would otherwise make this pass.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	if code := RunDoctor([]string{"-json"}, "", fakeEnv(map[string]string{"BRIDGE_CRED_CAPABILITY_ONLY": "on"}), &out, &errb); code != 1 {
 		t.Fatalf("capability-only empty lane exit = %d", code)
 	}

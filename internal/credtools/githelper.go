@@ -71,6 +71,22 @@ const EnvCredUsername = "BRIDGE_CRED_USERNAME"
 // EnvCredURL is the broker base URL; its host is the only host a cbt_ may be handed to.
 const EnvCredURL = "BRIDGE_CRED_URL"
 
+// DefaultBrokerURL is the canonical capability broker base used when a lane
+// has no BRIDGE_CRED_URL. The broker is shared lane infrastructure, not a
+// per-lane secret: without this fallback, a clean lane that only carries the
+// capability helper skipped the insteadOf rewrite and cloned GitHub directly.
+const DefaultBrokerURL = "https://code.stickland.top/v1/cred"
+
+// EffectiveBrokerURL trims raw and falls back to DefaultBrokerURL when raw is
+// empty. Explicit non-empty values are preserved unchanged so invalid input is
+// rejected rather than silently replaced.
+func EffectiveBrokerURL(raw string) string {
+	if u := strings.TrimSpace(raw); u != "" {
+		return u
+	}
+	return DefaultBrokerURL
+}
+
 // DefaultCredUsername is reported when the lane does not override it.
 const DefaultCredUsername = "x-access-token"
 

@@ -355,6 +355,27 @@ func TestInstallBrokerRemoteRewriteRepairsAllConfigStates(t *testing.T) {
 	}
 }
 
+func TestDoctorBrokerRemoteCheckDefaultsWithoutURL(t *testing.T) {
+	var checkedKey string
+	opts := doctorFor(map[string]string{}, []string{HelperName, LeaseName}, []string{"!cred-git-helper"})
+	opts.GitConfig = func(key string) ([]string, error) {
+		if strings.Contains(key, "insteadOf") {
+			checkedKey = key
+			return []string{"https://github.com/", "git@github.com:"}, nil
+		}
+		return []string{"!cred-git-helper"}, nil
+	}
+	rep := Doctor(opts)
+	c, found := checkByName(rep, "broker-remote")
+	if !found || !c.OK {
+		t.Fatalf("no-URL broker-remote should check canonical default: found=%v check=%+v", found, c)
+	}
+	wantPrefix := DefaultBrokerURL + BrokerGitEntryPath
+	if !strings.Contains(checkedKey, wantPrefix) {
+		t.Fatalf("checked key=%q, want default broker prefix %q", checkedKey, wantPrefix)
+	}
+}
+
 func TestDoctorBrokerRemoteFalseOKStates(t *testing.T) {
 	for _, tc := range []struct {
 		name string

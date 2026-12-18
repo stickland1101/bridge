@@ -430,7 +430,9 @@ func probeBridgeVersion(path string) string {
 }
 
 // localBrokerURL resolves the non-secret broker base for standalone refresh.
-// Preserve an invalid configured value so refresh can reject it, not skip it.
+// Preserve an invalid configured value so refresh can reject it, not skip it;
+// an absent value falls back to the canonical broker base so refresh without
+// BRIDGE_CRED_URL still installs the insteadOf rewrite.
 func (g *Gate) localBrokerURL() string {
 	if g.cfg.BrokerURL != "" {
 		return g.cfg.BrokerURL
@@ -438,11 +440,11 @@ func (g *Gate) localBrokerURL() string {
 	if g.cfg.LaneEnvFile != "" {
 		if p, ok := g.safeEnvFile(g.cfg.LaneEnvFile); ok {
 			if raw, err := g.deps.ReadFile(p); err == nil && len(raw) <= 64<<10 {
-				return strings.TrimSpace(parseEnvPairs(raw)[credbroker.EnvCredURL])
+				return credtools.EffectiveBrokerURL(parseEnvPairs(raw)[credbroker.EnvCredURL])
 			}
 		}
 	}
-	return ""
+	return credtools.DefaultBrokerURL
 }
 
 func rewriteGitConfigCapability(path string) error {
@@ -618,11 +620,10 @@ func BrokerRewriteProof(brokerURL string) string {
 // refreshLeaseLocked performs the actual lease-side repair. It is idempotent:
 // when tools/config/version are already current it records no changes.
 func (g *Gate) refreshLeaseLocked(ctx context.Context, audit *Audit, brokerURL string, gitPaths []string) (string, error) {
-	if brokerURL != "" {
-		if _, ok := credtools.BrokerRemotePrefix(brokerURL); !ok || len(gitPaths) == 0 {
-			audit.Reason = "gitremote_rewrite_failed"
-			return "refreshed", errors.New(audit.Reason)
-		}
+	brokerURL = credtools.EffectiveBrokerURL(brokerURL)
+	if _, ok := credtools.BrokerRemotePrefix(brokerURL); !ok || len(gitPaths) == 0 {
+		audit.Reason = "gitremote_rewrite_failed"
+		return "refreshed", errors.New(audit.Reason)
 	}
 	changed := false
 	// 1) Shim/helper presence.
@@ -692,22 +693,22 @@ func (g *Gate) refreshLeaseLocked(ctx context.Context, audit *Audit, brokerURL s
 	// 3) Bootstrap and verify broker rewrites before switching the helper.
 	// The helper never hands a capability to GitHub/CNB. A missing config is
 	// not a successful no-op: this may be the first spawn on a clean HOME.
-	if brokerURL != "" {
-		rewriteRemote := g.cfg.RewriteGitRemote
-		if rewriteRemote == nil {
-			rewriteRemote = func(path string) error {
-				return credtools.InstallBrokerRemoteRewrite(path, brokerURL)
-			}
+	// brokerURL always carries a value (effective canonical default when the
+	// environment had no BRIDGE_CRED_URL), so the rewrite is never skipped.
+	rewriteRemote := g.cfg.RewriteGitRemote
+	if rewriteRemote == nil {
+		rewriteRemote = func(path string) error {
+			return credtools.InstallBrokerRemoteRewrite(path, brokerURL)
 		}
-		for _, p := range gitPaths {
-			if err := rewriteRemote(p); err != nil {
-				audit.Reason = "gitremote_rewrite_failed"
-				return "refreshed", err
-			}
-			audit.GitRemoteRewrite++
-		}
-		audit.GitRemoteRewriteOK = audit.GitRemoteRewrite > 0
 	}
+	for _, p := range gitPaths {
+		if err := rewriteRemote(p); err != nil {
+			audit.Reason = "gitremote_rewrite_failed"
+			return "refreshed", err
+		}
+		audit.GitRemoteRewrite++
+	}
+	audit.GitRemoteRewriteOK = audit.GitRemoteRewrite > 0
 	for _, p := range gitPaths {
 		if err := g.cfg.RewriteGitConfig(p); err != nil {
 			audit.Reason = "gitconfig_rewrite_failed"

@@ -497,10 +497,7 @@ func Doctor(opts DoctorOptions) DoctorReport {
 // brokerRemoteRewriteOK reports whether effective global gitconfig rewrites
 // https://github.com/ to the broker git relay for BRIDGE_CRED_URL.
 func brokerRemoteRewriteOK(opts DoctorOptions) (bool, string) {
-	brokerURL := strings.TrimSpace(opts.getenv(EnvCredURL))
-	if brokerURL == "" {
-		return false, "no BRIDGE_CRED_URL; broker git remote form unknown"
-	}
+	brokerURL := EffectiveBrokerURL(opts.getenv(EnvCredURL))
 	prefix, ok := BrokerRemotePrefix(brokerURL)
 	if !ok {
 		return false, "BRIDGE_CRED_URL invalid for broker git remote"
