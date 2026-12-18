@@ -43,7 +43,7 @@ func normalizeSchedKey(k string) string {
 //	bridge sched drain <backend>   排空：停止接新会话（-for 30m -reason ...）
 //	bridge sched resume <backend>  取消排空
 func cmdSched(args []string) {
-	const usage = "用法: bridge sched status|leases|affinity|colab|why <key>|clear <key>|forget <key>|gc|drain <backend>|resume <backend>|reap [-dry-run] [-min-age 300s] [-scope wrapper|tree] [-watch] [-config PATH]"
+	const usage = "用法: bridge sched status|leases|affinity|colab|why <key>|clear <key>|forget <key>|gc|drain <backend>|resume <backend>|reap [-dry-run] [-min-age 300s] [-scope wrapper|tree] [-watch] [-config PATH]|close-zombies [-apply] [-stalled-min-age 6h] [-sample-window 30s]"
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -51,6 +51,10 @@ func cmdSched(args []string) {
 	sub := args[0]
 	if sub == "reap" {
 		cmdSchedReap(args[1:])
+		return
+	}
+	if sub == "close-zombies" {
+		cmdSchedZombieClose(args[1:])
 		return
 	}
 	fs := flag.NewFlagSet("sched "+sub, flag.ExitOnError)
