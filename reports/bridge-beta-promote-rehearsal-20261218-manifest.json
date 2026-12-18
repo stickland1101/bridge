@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "created_at": "2026-12-18T16:07:23Z",
+  "release_id": "rehearsal-beta-3e87197",
+  "components": {
+    "bridge_image": {
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "acp_remote": {
+      "version": "3e87197",
+      "sha256": "9d714ee71c3a1c5b930f56a99a377967103e37e50d8050c8d8a9722a4ec002ca"
+    },
+    "lease_bin": {
+      "version": "3e87197",
+      "sha256": "9be3c97c3d14df21df9977adbfc90382a80f0bf94b198ddecf10dd33d3020f63"
+    },
+    "local_bin": {
+      "version": "rehearsal-3e87197",
+      "sha256": "03932b0a348539a4b4fd9cb9a114606dcaf0c25589b9bdf38fd624c2091b0126"
+    },
+    "colab_harness": {
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    }
+  },
+  "config": {
+    "keys": []
+  },
+  "known_good": "known-good-main-b4ce142",
+  "rollback": {
+    "point": {
+      "point_version": 1,
+      "captured_at": "2026-12-18T16:07:23Z",
+      "previous_manifest": "/tmp/bridge-beta-promote-rehearsal-20261218-keeper2333/manifest-baseline.json",
+      "previous_manifest_sha256": "2bf3be59fa3a59c8bf0a5ab0d0a58b30735c5468e099b973fd1fa5129d41e0f6",
+      "previous_release_id": "known-good-main-b4ce142",
+      "previous_known_good": null,
+      "previous_components": {
+        "bridge_image": {
+          "tag": "UNKNOWN",
+          "sha256": "UNKNOWN"
+        },
+        "acp_remote": {
+          "version": "b4ce142",
+          "sha256": "66c785634aee3ceeb4cce1c47c30d624f223d43e42c1ef61c17aa9b29a552ccd"
+        },
+        "lease_bin": {
+          "version": "b4ce142",
+          "sha256": "e0840f1a0e94edc37129f0c77e4e50acc7e0f618e1c8e6ac95aa4fbb768edb50"
+        },
+        "local_bin": {
+          "version": "rehearsal-main-b4ce142",
+          "sha256": "b7668ec3cf83cb9c52dde3ba9a45c0fbc0536b277de6af1e4ace102cc6c3fe8e"
+        },
+        "colab_harness": {
+          "tag": "UNKNOWN",
+          "sha256": "UNKNOWN"
+        }
+      },
+      "previous_config_keys": [],
+      "status": "UNKNOWN"
+    }
+  }
+}

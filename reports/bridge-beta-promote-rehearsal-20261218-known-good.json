@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "created_at": "2026-12-18T16:07:23Z",
+  "release_id": "known-good-main-b4ce142",
+  "components": {
+    "bridge_image": {
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "acp_remote": {
+      "version": "b4ce142",
+      "sha256": "66c785634aee3ceeb4cce1c47c30d624f223d43e42c1ef61c17aa9b29a552ccd"
+    },
+    "lease_bin": {
+      "version": "b4ce142",
+      "sha256": "e0840f1a0e94edc37129f0c77e4e50acc7e0f618e1c8e6ac95aa4fbb768edb50"
+    },
+    "local_bin": {
+      "version": "rehearsal-main-b4ce142",
+      "sha256": "b7668ec3cf83cb9c52dde3ba9a45c0fbc0536b277de6af1e4ace102cc6c3fe8e"
+    },
+    "colab_harness": {
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    }
+  },
+  "config": {
+    "keys": []
+  },
+  "known_good": null,
+  "rollback": {}
+}
