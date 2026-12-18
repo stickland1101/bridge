@@ -267,6 +267,20 @@ type Health struct {
 	CredPlane     []string `json:"cred_plane,omitempty"`
 	CredHelper    bool     `json:"cred_helper,omitempty"`
 	CredLease     bool     `json:"cred_lease,omitempty"`
+	// Health provenance and content-verified credential readiness. Clients
+	// must read data_source/freshness so a cached or liveness-only answer is
+	// not mistaken for a fresh live check. No token or host profile here.
+	DataSource      string `json:"data_source,omitempty"`
+	CheckedAt       int64  `json:"checked_at,omitempty"`
+	CheckedAtMS     int64  `json:"checked_at_ms,omitempty"`
+	AgeS            int64  `json:"age_s,omitempty"`
+	FreshForS       int64  `json:"fresh_for_s,omitempty"`
+	CredStatus      string `json:"cred_status,omitempty"`
+	CredDetail      string `json:"cred_detail,omitempty"`
+	CredDataSource  string `json:"cred_data_source,omitempty"`
+	CredCheckedAt   int64  `json:"cred_checked_at,omitempty"`
+	CredCheckedAtMS int64  `json:"cred_checked_at_ms,omitempty"`
+	CredAgeS        int64  `json:"cred_age_s,omitempty"`
 
 	// —— 资源水位（新执行端才报；旧执行端为零，路由自动退回槽位口径）——
 	FreeSessions int   `json:"free_sessions,omitempty"`

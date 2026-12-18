@@ -416,8 +416,35 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	snap := telemetry.NewMeasured(s.cfg.Name, capturedAtMS,
 		tel.MemTotalMB, tel.MemTotalOK, tel.MemAvailMB, tel.MemAvailOK,
 		tel.Load1, tel.Load1OK, sessions, true)
+	helperReady := credToolReady(credtools.HelperName)
+	leaseReady := credToolReady(credtools.LeaseName)
+	credStatus := "ok"
+	credDetail := "live shim content verified"
+	if !helperReady || !leaseReady {
+		var missing []string
+		if !helperReady {
+			missing = append(missing, credtools.HelperName)
+		}
+		if !leaseReady {
+			missing = append(missing, credtools.LeaseName)
+		}
+		credStatus = "missing_or_stale"
+		credDetail = "missing_or_stale: " + strings.Join(missing, ",")
+	}
+	// Legacy/test servers with no BridgeVersion and no CredGate keep liveness
+	// semantics (ok:true); a deployed executor with a broken/stale credential
+	// plane must fail closed instead of advertising a fake OK.
+	healthOK := true
+	if credStatus != "ok" && (strings.TrimSpace(s.cfg.BridgeVersion) != "" || s.cfg.CredGate != nil) {
+		healthOK = false
+	}
 	body := map[string]any{
-		"ok":                      true,
+		"ok":                      healthOK,
+		"data_source":             "live_probe",
+		"checked_at":              now.Unix(),
+		"checked_at_ms":           now.UnixMilli(),
+		"age_s":                   0,
+		"fresh_for_s":             30,
 		"name":                    s.cfg.Name,
 		"uptime_s":                int(time.Since(s.started).Seconds()),
 		"active":                  atomic.LoadInt64(&s.active),
@@ -478,11 +505,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		// 旧执行端不报这些字段（空串/空数组/零值）→ capability-only 下会被
 		// 拒绝而不是静默沿用旧二进制。只上报能力名/布尔/公开版本号，
 		// 不包含任何 token、密钥指纹或主机画像（免签端点的前提不变）。
-		"bridge_version":  s.cfg.BridgeVersion,
-		"cred_plane":      credtools.Features(),
-		"cred_helper":     credToolReady(credtools.HelperName),
-		"cred_lease":      credToolReady(credtools.LeaseName),
-		"cred_spawn_gate": s.cfg.CredGate != nil,
+		"bridge_version":     s.cfg.BridgeVersion,
+		"cred_plane":         credtools.Features(),
+		"cred_helper":        helperReady,
+		"cred_lease":         leaseReady,
+		"cred_status":        credStatus,
+		"cred_detail":        credDetail,
+		"cred_data_source":   "read_file+stat",
+		"cred_checked_at":    now.Unix(),
+		"cred_checked_at_ms": now.UnixMilli(),
+		"cred_age_s":         0,
+		"cred_spawn_gate":    s.cfg.CredGate != nil,
 
 		// —— 运行时租约：Colab 等"临时执行端"由启动器注入环境变量 ——
 		"runtime_kind":     rt.Kind,

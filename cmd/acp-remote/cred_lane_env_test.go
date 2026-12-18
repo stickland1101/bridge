@@ -29,6 +29,7 @@ func healthyLane() client.Health {
 		CredPlane:     credtools.Features(),
 		CredHelper:    true,
 		CredLease:     true,
+		CredStatus:    "ok",
 	}
 }
 
@@ -57,6 +58,15 @@ func TestLaneGateMatrix(t *testing.T) {
 				CredPlane:     credtools.Features(),
 			},
 			wantErr: "cred-git-helper",
+		},
+		{
+			name: "stale credential plane status",
+			health: func() client.Health {
+				h := healthyLane()
+				h.CredStatus = "missing_or_stale"
+				return h
+			}(),
+			wantErr: "credential plane missing_or_stale",
 		},
 		{
 			name:    "pin mismatch",

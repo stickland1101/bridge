@@ -400,6 +400,9 @@ func checkLaneCredPlane(h client.Health, requireVersion string) error {
 		return fmt.Errorf("lane bridge_version %q has no %s on PATH (run `bridge cred install` on the lane)",
 			ver, credtools.HelperName)
 	}
+	if st := strings.TrimSpace(h.CredStatus); st != "" && st != "ok" {
+		return fmt.Errorf("lane bridge_version %q credential plane %s (run `bridge cred install` on the lane)", ver, st)
+	}
 	return nil
 }
 

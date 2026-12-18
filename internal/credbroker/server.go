@@ -103,14 +103,26 @@ func (s *Server) checkKeyGrant(repo string, grants []Grant) error {
 	return nil
 }
 
+// writeBrokerLiveness is the self-describing liveness body: it says what was
+// checked (process liveness), when, and how long it stays fresh, without
+// claiming entry readiness (entries are deliberately not probed). Keeping the
+// `"ok":true` substring preserves the ingress contract.
+func writeBrokerLiveness(w http.ResponseWriter) {
+	now := time.Now()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(fmt.Sprintf(
+		`{"age_s":0,"check":"liveness","checked_at":%d,"checked_at_ms":%d,"data_source":"broker_process","entries":"not-probed","fresh_for_s":5,"ok":true}`+"\n",
+		now.Unix(), now.UnixMilli())))
+}
+
 // DataHandler is what binds to 127.0.0.1:18996 (and via the tunnel to
 // colab.uglycat.cc/v1/cred/*).
 func (s *Server) DataHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		// Liveness only: no entry count, no entry names.
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
+		writeBrokerLiveness(w)
 	})
 	// Capability self-service (data plane): a lane reads its own grant
 	// coordinates with its own token. This is the one /v1/capability/*
@@ -186,7 +198,7 @@ func stripDataPrefix(h http.Handler) http.Handler {
 func (s *Server) AdminHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
+		writeBrokerLiveness(w)
 	})
 	mux.HandleFunc("/v1/capability", s.handleIssue)
 	// The runner verifies fresh handoffs locally through the admin socket.

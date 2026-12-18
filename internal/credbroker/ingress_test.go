@@ -37,8 +37,14 @@ func TestDataPlaneIngressPrefix(t *testing.T) {
 	}
 
 	for _, path := range []string{"/healthz", DataPathPrefix + "/healthz"} {
-		if code, body := get(path, ""); code != http.StatusOK || !strings.Contains(body, `"ok":true`) {
+		code, body := get(path, "")
+		if code != http.StatusOK || !strings.Contains(body, `"ok":true`) {
 			t.Fatalf("%s health = %d %q", path, code, body)
+		}
+		for _, want := range []string{`"data_source":"broker_process"`, `"fresh_for_s":5`, `"checked_at":`} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s health body missing %s: %q", path, want, body)
+			}
 		}
 	}
 

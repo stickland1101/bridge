@@ -296,7 +296,8 @@ func TestDoctorBrokerProbe(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"check":"liveness","data_source":"broker_process"}` + "\n"))
 	}))
 	defer srv.Close()
 	env := fullEnv(time.Now())

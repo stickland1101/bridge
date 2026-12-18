@@ -17,6 +17,7 @@
 package credtools
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -160,6 +161,16 @@ type DoctorOptions struct {
 	GitConfig func(key string) ([]string, error)
 	// HTTPGet does the broker probe. nil uses a short-timeout client.
 	HTTPGet func(string) (*http.Response, error)
+	// HTTPGetAuth does the authenticated capability-scope probe. nil uses a
+	// short-timeout client that sends Authorization: Bearer <BRIDGE_CRED_TOKEN>.
+	HTTPGetAuth func(url, token string) (*http.Response, error)
+	// CheckoutDir is the working tree whose .git/HEAD content is verified.
+	// Empty means the current directory; a non-git cwd is skipped unless the
+	// dir was set explicitly.
+	CheckoutDir string
+	// CheckoutProbe inspects dir for a real checkout and returns ok plus a
+	// one-line evidence detail. nil uses the git probe.
+	CheckoutProbe func(dir string) (bool, string)
 }
 
 func (o DoctorOptions) getenv(k string) string {
@@ -211,6 +222,12 @@ type DoctorReport struct {
 	GitHelpers    []string      `json:"git_helpers,omitempty"`
 	StagedStore   string        `json:"staged_store,omitempty"`
 	BrokerURLHost string        `json:"broker_url_host,omitempty"`
+	// Provenance: a report must say when and how it was produced so a stale
+	// or cached OK cannot be mistaken for a live observation.
+	DataSource  string `json:"data_source"`
+	CheckedAt   int64  `json:"checked_at"`
+	CheckedAtMS int64  `json:"checked_at_ms"`
+	FreshForS   int    `json:"fresh_for_s"`
 }
 
 // CredKeys is the seven-key contract a dispatched lane must carry.
@@ -284,7 +301,12 @@ func Doctor(opts DoctorOptions) DoctorReport {
 	if capPresent == 0 && !opts.RequireCapability && !opts.Strict {
 		mode = DoctorModeBootstrap
 	}
-	rep := DoctorReport{Version: opts.Version, Mode: mode, Features: Features(), OK: true}
+	checkedAt := time.Now()
+	rep := DoctorReport{
+		Version: opts.Version, Mode: mode, Features: Features(), OK: true,
+		DataSource: "live_probe", CheckedAt: checkedAt.Unix(),
+		CheckedAtMS: checkedAt.UnixMilli(), FreshForS: 30,
+	}
 	fatalIf := func(cond bool) bool { return cond || opts.Strict }
 
 	// 1. The seven-key contract, graded by mode.
@@ -343,7 +365,7 @@ func Doctor(opts DoctorOptions) DoctorReport {
 	// unless capability-only/strict was requested.
 	bootstrapActive := mode == DoctorModeBootstrap &&
 		(opts.CapabilityOnly || opts.Strict || strings.TrimSpace(opts.getenv(credbroker.EnvCredURL)) != "")
-	coreFatal := fatalIf(opts.CapabilityOnly || bootstrapActive)
+	coreFatal := fatalIf(opts.CapabilityOnly || opts.RequireCapability || bootstrapActive)
 
 	// 2. Helper + lease availability. A shim, the standalone binary or
 	// `bridge cred ...` all count: what matters is that git and the bootstrap
@@ -424,6 +446,14 @@ func Doctor(opts DoctorOptions) DoctorReport {
 		})
 	}
 
+	// 3c. The checkout itself: existence of a directory is not enough; .git/HEAD
+	// must be readable and resolve to a commit. An empty repo or an unreadable
+	// .git/HEAD previously looked fine while every dispatch failed.
+	{
+		chk := checkCheckout(opts)
+		rep.Checks = append(rep.Checks, chk)
+	}
+
 	// 4. No static PAT may be relied on. Existence only.
 	var staged []string
 	for _, p := range stagedStorePaths(opts.getenv) {
@@ -474,12 +504,40 @@ func Doctor(opts DoctorOptions) DoctorReport {
 	})
 
 	// 6. Broker reachability (optional, the only network call).
+	brokerURL := strings.TrimSpace(opts.getenv(credbroker.EnvCredURL))
 	if opts.SkipBroker {
 		rep.Checks = append(rep.Checks, DoctorCheck{Name: "broker", OK: true, Detail: "skipped"})
-	} else if u := strings.TrimSpace(opts.getenv(credbroker.EnvCredURL)); u != "" {
-		rep.Checks = append(rep.Checks, probeBroker(opts, u))
+	} else if brokerURL != "" {
+		chk := probeBroker(opts, brokerURL)
+		chk.Fatal = opts.CapabilityOnly || opts.RequireCapability || opts.Strict
+		rep.Checks = append(rep.Checks, chk)
 	} else {
 		rep.Checks = append(rep.Checks, DoctorCheck{Name: "broker", OK: false, Detail: "no BRIDGE_CRED_URL"})
+	}
+
+	// 6b. Capability scope: a 200 from /healthz only proves the process answers.
+	// The grant scope itself comes from /v1/capability/self with the lane token.
+	// Full-mode only; skipped under -no-broker.
+	scopeFatal := opts.CapabilityOnly || opts.RequireCapability
+	switch {
+	case opts.SkipBroker:
+		rep.Checks = append(rep.Checks, DoctorCheck{
+			Name: "capability-scope", OK: true, Skipped: true, Detail: "skipped: -no-broker",
+		})
+	case mode != DoctorModeFull:
+		rep.Checks = append(rep.Checks, DoctorCheck{
+			Name: "capability-scope", OK: true, Skipped: true,
+			Detail: "skipped: bootstrap: no capability yet",
+		})
+	case brokerURL == "":
+		rep.Checks = append(rep.Checks, DoctorCheck{
+			Name: "capability-scope", OK: false, Fatal: scopeFatal,
+			Detail: "no BRIDGE_CRED_URL; cannot verify capability scope",
+		})
+	default:
+		chk := probeCapabilityScope(opts, brokerURL)
+		chk.Fatal = scopeFatal
+		rep.Checks = append(rep.Checks, chk)
 	}
 
 	rep.Ready = true
@@ -499,6 +557,9 @@ func Doctor(opts DoctorOptions) DoctorReport {
 func brokerRemoteRewriteOK(opts DoctorOptions) (bool, string) {
 	brokerURL := strings.TrimSpace(opts.getenv(EnvCredURL))
 	if brokerURL == "" {
+		if opts.RequireCapability || opts.Strict {
+			return false, "no BRIDGE_CRED_URL; cannot verify capability scope"
+		}
 		return false, "no BRIDGE_CRED_URL; broker git remote form unknown"
 	}
 	prefix, ok := BrokerRemotePrefix(brokerURL)
@@ -599,21 +660,127 @@ func gitConfigValue(opts DoctorOptions, key string) ([]string, error) {
 		return opts.GitConfig(key)
 	}
 	cmd := exec.Command("git", "config", "--global", "--get-all", key)
-	out, err := cmd.Output()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	warn := strings.TrimSpace(stderr.String())
 	if err != nil {
-		// Exit code 1 from `git config --get-all` means "not set", not an error.
-		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 {
+		// Exit code 1 from `git config --get-all` means "not set" ONLY when
+		// stderr is empty. An unreadable config file (directory, permissions,
+		// broken symlink) also exits 1 with stderr warnings; treating that as
+		// "unset" hides the real fault and is exactly the fake-OK shape this
+		// audit forbids.
+		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 && warn == "" {
 			return nil, nil
+		}
+		if msg := flattenToolError(warn); msg != "" {
+			return nil, fmt.Errorf("%s", msg)
 		}
 		return nil, err
 	}
+	if warn != "" {
+		return nil, fmt.Errorf("%s", flattenToolError(warn))
+	}
 	var vals []string
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(stdout.String(), "\n") {
 		if s := strings.TrimSpace(line); s != "" {
 			vals = append(vals, s)
 		}
 	}
 	return vals, nil
+}
+
+// flattenToolError folds an external tool's multi-line stderr into one bounded
+// line so a doctor detail stays one line and can never leak a credential value.
+func flattenToolError(raw string) string {
+	var parts []string
+	for _, line := range strings.Split(raw, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	out := RedactKeyish(strings.Join(parts, "; "))
+	if len(out) > 240 {
+		out = out[:240] + "..."
+	}
+	return out
+}
+
+// defaultCheckoutProbe verifies real checkout content: .git/HEAD must be
+// readable and resolve to a commit. Directory existence alone is not enough.
+func defaultCheckoutProbe(dir string) (bool, string) {
+	dotGit := filepath.Join(dir, ".git")
+	fi, err := os.Stat(dotGit)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, "checkout .git missing in " + dir
+		}
+		return false, "checkout .git unreadable: " + toolErrText(err)
+	}
+	gitDir := dotGit
+	if !fi.IsDir() {
+		raw, err := os.ReadFile(dotGit)
+		if err != nil {
+			return false, "checkout .git unreadable: " + toolErrText(err)
+		}
+		line := strings.TrimSpace(string(raw))
+		if !strings.HasPrefix(line, "gitdir:") {
+			return false, "checkout .git file has no gitdir pointer"
+		}
+		gitDir = strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(dir, gitDir)
+		}
+	}
+	head, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return false, "checkout .git/HEAD unreadable: " + toolErrText(err)
+	}
+	if strings.TrimSpace(string(head)) == "" {
+		return false, "checkout .git/HEAD is empty"
+	}
+	cmd := exec.Command("git", "-C", dir, "rev-parse", "--verify", "HEAD^{commit}")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := flattenToolError(stderr.String())
+		if msg == "" {
+			msg = toolErrText(err)
+		}
+		return false, "checkout HEAD has no commit (empty repo or invalid ref): " + msg
+	}
+	return true, "checkout HEAD resolves to a commit"
+}
+
+func toolErrText(err error) string {
+	if os.IsPermission(err) {
+		return "permission denied"
+	}
+	return flattenToolError(err.Error())
+}
+
+func checkCheckout(opts DoctorOptions) DoctorCheck {
+	dir := strings.TrimSpace(opts.CheckoutDir)
+	explicit := dir != ""
+	if dir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return DoctorCheck{Name: "checkout", OK: false, Fatal: true,
+				Detail: "checkout cwd unreadable: " + toolErrText(err)}
+		}
+		dir = wd
+	}
+	probe := opts.CheckoutProbe
+	if probe == nil {
+		probe = defaultCheckoutProbe
+	}
+	ok, detail := probe(dir)
+	if !explicit && !ok && strings.Contains(detail, ".git missing") {
+		return DoctorCheck{Name: "checkout", OK: true, Skipped: true,
+			Detail: "skipped: not inside a git checkout"}
+	}
+	return DoctorCheck{Name: "checkout", OK: ok, Fatal: true, Detail: detail}
 }
 
 // gitHelperOK accepts the capability helper in either spelling (standalone
@@ -678,14 +845,130 @@ func probeBroker(opts DoctorOptions, brokerURL string) DoctorCheck {
 			last = "unreachable: " + RedactKeyish(err.Error())
 			continue
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return DoctorCheck{Name: "broker", OK: true, Detail: "healthz HTTP " + fmt.Sprint(resp.StatusCode)}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			last = fmt.Sprintf("healthz HTTP %d", resp.StatusCode)
+			continue
 		}
-		last = fmt.Sprintf("healthz HTTP %d", resp.StatusCode)
+		// 2xx alone is not liveness: a proxy/landing page or a broker that
+		// reports ok:false must not be audited as OK. Demand explicit JSON ok.
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			last = fmt.Sprintf("healthz HTTP %d body unreadable JSON", resp.StatusCode)
+			continue
+		}
+		okv, hasOK := payload["ok"]
+		if !hasOK {
+			last = fmt.Sprintf("healthz HTTP %d body missing ok", resp.StatusCode)
+			continue
+		}
+		if b, _ := okv.(bool); !b {
+			last = fmt.Sprintf("healthz HTTP %d body ok=false", resp.StatusCode)
+			continue
+		}
+		ds, _ := payload["data_source"].(string)
+		if ds == "" {
+			ds = "healthz-body"
+		}
+		return DoctorCheck{Name: "broker", OK: true,
+			Detail: fmt.Sprintf("healthz HTTP %d ok=true data_source=%s", resp.StatusCode, RedactKeyish(ds))}
+	}
+	if last == "" {
+		last = "healthz unreachable"
 	}
 	return DoctorCheck{Name: "broker", OK: false, Detail: last}
+}
+
+// capabilitySelfURLs mirrors brokerHealthURLs for /v1/capability/self.
+func capabilitySelfURLs(brokerURL string) []string {
+	base := strings.TrimRight(strings.TrimSpace(brokerURL), "/")
+	if base == "" {
+		return nil
+	}
+	suffix := "/v1/capability/self"
+	out := []string{base + suffix}
+	prefix := credbroker.DataPathPrefix
+	if !strings.HasSuffix(base, prefix) {
+		out = append(out, base+prefix+suffix)
+	}
+	return out
+}
+
+// probeCapabilityScope verifies the capability's real scope from
+// /v1/capability/self: active status, a repo, at least one grant, and an id
+// matching BRIDGE_CRED_ID. The token is sent only as a Bearer header and the
+// detail reports id/repo/grant count through RedactKeyish, never the token.
+func probeCapabilityScope(opts DoctorOptions, brokerURL string) DoctorCheck {
+	targets := capabilitySelfURLs(brokerURL)
+	token := strings.TrimSpace(opts.getenv(credbroker.EnvCredToken))
+	if token == "" {
+		return DoctorCheck{Name: "capability-scope", OK: false,
+			Detail: "no BRIDGE_CRED_TOKEN; cannot verify capability scope"}
+	}
+	to := opts.BrokerTimeout
+	if to <= 0 {
+		to = 5 * time.Second
+	}
+	getAuth := opts.HTTPGetAuth
+	if getAuth == nil {
+		cl := &http.Client{Timeout: to}
+		getAuth = func(u, tok string) (*http.Response, error) {
+			req, err := http.NewRequest(http.MethodGet, u, nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
+			return cl.Do(req)
+		}
+	}
+	var last string
+	for _, target := range targets {
+		resp, err := getAuth(target, token)
+		if err != nil {
+			last = "capability-self unreachable: " + RedactKeyish(err.Error())
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			last = fmt.Sprintf("capability-self HTTP %d", resp.StatusCode)
+			continue
+		}
+		var scope struct {
+			ID     string            `json:"id"`
+			Status string            `json:"status"`
+			Repo   string            `json:"repo"`
+			Grants []json.RawMessage `json:"grants"`
+		}
+		if err := json.Unmarshal(body, &scope); err != nil {
+			last = "capability-self body unreadable JSON"
+			continue
+		}
+		if strings.TrimSpace(scope.ID) == "" || strings.TrimSpace(scope.Repo) == "" {
+			last = "capability-self scope incomplete (missing id or repo)"
+			continue
+		}
+		if scope.Status != "active" {
+			last = fmt.Sprintf("capability-self status %q != active", RedactKeyish(scope.Status))
+			continue
+		}
+		if len(scope.Grants) == 0 {
+			last = "capability-self scope missing grants"
+			continue
+		}
+		if wantID := strings.TrimSpace(opts.getenv(credbroker.EnvCredID)); wantID != "" && scope.ID != wantID {
+			last = fmt.Sprintf("capability-self id %q != BRIDGE_CRED_ID %q", RedactKeyish(scope.ID), RedactKeyish(wantID))
+			continue
+		}
+		return DoctorCheck{Name: "capability-scope", OK: true,
+			Detail: fmt.Sprintf("capability-self id=%s repo=%s grants=%d",
+				RedactKeyish(scope.ID), RedactKeyish(scope.Repo), len(scope.Grants))}
+	}
+	if last == "" {
+		last = "capability-self unreachable"
+	}
+	return DoctorCheck{Name: "capability-scope", OK: false, Detail: last}
 }
 
 // RunDoctor is the CLI entry point for `bridge cred doctor`.
@@ -697,6 +980,7 @@ func RunDoctor(args []string, version string, getenv func(string) string, stdout
 		capOnly    bool
 		skipBroke  bool
 		reqVer     string
+		checkout   string
 	)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -711,6 +995,13 @@ func RunDoctor(args []string, version string, getenv func(string) string, stdout
 			capOnly = true
 		case "-no-broker", "--no-broker":
 			skipBroke = true
+		case "-checkout", "--checkout":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "cred doctor: -checkout needs a value")
+				return 2
+			}
+			i++
+			checkout = args[i]
 		case "-require-version", "--require-version":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "cred doctor: -require-version needs a value")
@@ -737,7 +1028,8 @@ func RunDoctor(args []string, version string, getenv func(string) string, stdout
 		CapabilityOnly: capOnly, Strict: strict,
 		RequireCapability: requireCap || strict,
 		SkipBroker:        skipBroke, Getenv: getenv,
-		ReadFile: os.ReadFile, Stat: os.Stat,
+		CheckoutDir: checkout,
+		ReadFile:    os.ReadFile, Stat: os.Stat,
 	})
 	if asJSON {
 		enc := json.NewEncoder(stdout)
@@ -776,12 +1068,13 @@ func orDash(s string) string {
 	return s
 }
 
-const doctorUsage = `usage: bridge cred doctor [-json] [-strict] [-require-capability] [-capability-only] [-no-broker] [-require-version V]
+const doctorUsage = `usage: bridge cred doctor [-json] [-strict] [-require-capability] [-capability-only] [-no-broker] [-require-version V] [-checkout DIR]
 
   Reports whether this lane can do capability-only git right now:
   the seven BRIDGE_CRED_* keys, the credential helper + lease tools,
   git's global credential.helper, broker insteadOf rewrite, any leftover
-  staged PAT, the build version and (optionally) the broker health endpoint.
+  staged PAT, the checkout HEAD, the build version and (optionally) the
+  broker health endpoint and capability scope.
 
   Modes: bootstrap (all six capability values absent, URL optional) checks
   helper/gitconfig/broker-remote and marks env skipped; full (any capability
