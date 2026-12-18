@@ -46,7 +46,7 @@ func TestExampleConfigHasCNBKeystoreEntry(t *testing.T) {
 
 // The deploy lease template is the in-repo declaration copy. Every shipped
 // git grant must keep the lane-prefix allow set from DefaultGrants and the
-// keystore default: fix/*, feat/*, investigate/*. Integration refs (beta,
+// keystore default: fix/*, feat/*. Integration refs (beta,
 // crawl/*) are allowed only with explicit allow_integration; protected
 // main/master refs must never appear in this template.
 func TestExampleLeaseGrantsKeepRefAllowSync(t *testing.T) {

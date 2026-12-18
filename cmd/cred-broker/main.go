@@ -150,7 +150,7 @@ func main() {
 			}
 		}
 		// Fail loud on ref-policy drift: a persisted git entry ceiling that
-		// no longer covers the code lane policy (fix/feat/investigate/*)
+		// no longer covers the code lane policy (fix/feat/*)
 		// would otherwise look healthy here and refuse every affected lane
 		// at mint time with an opaque 403 scope-exceeded. Refuse to start
 		// instead, naming the entry and the missing patterns; the operator

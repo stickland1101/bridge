@@ -958,7 +958,7 @@ func (c *Capability) remainingTokens(g *Grant) int64 {
 }
 
 // DefaultGrants is the保守 default pre-authorization: read everything in the
-// bound repo, write only lane branches (fix/*, feat/*, investigate/*), never
+// bound repo, write only lane branches (fix/*, feat/*), never
 // integration refs, never force, never delete. The ref set comes from
 // DefaultLaneRefAllow, the same single source normalizePolicy's git entry
 // default and ValidateLaneRefSync use, so the three cannot drift apart.
