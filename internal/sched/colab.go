@@ -1351,6 +1351,12 @@ func (s *ColabRuntimeState) NoteFailureFor(backend, instanceID, reason string, n
 			if instanceID != "" {
 				h.InstanceID = instanceID
 			}
+			// A failure after the cooldown expired is a half-open reprobe, not a
+			// continuation of the old streak: start from the base cooldown so a
+			// stale streak cannot renew itself exponentially forever.
+			if h.CooldownUntil > 0 && now.Unix() >= h.CooldownUntil {
+				h.ConsecutiveFailures = 0
+			}
 			h.HealthKeyVer = healthKeyVersionCurrent
 			h.ConsecutiveFailures++
 			h.LastError = strings.TrimSpace(reason)

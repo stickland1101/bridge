@@ -1,0 +1,53 @@
+package main
+
+// COOLDOWN-REPROBE-DEADLOCK 验收夹具（cmd/acp-remote 侧）。
+//
+// FAIL_TO_PASS：所有候选都只是 cooldown、且解冻点在迁移预算之外时，
+// 终局不得直接 surfaceFatal/endTask（下游会读成 auth_required 并杀会话）。
+// 应进入终局退避，等到解冻后重新选路并 resume 原会话。
+//
+// 本测试只断言「解冻后确实重新选路」与「有终局退避日志」；后续 prepare
+// 失败仍可正常耗尽，不在本测试范围内。
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stickland1101/bridge/internal/preflight"
+	"github.com/stickland1101/bridge/internal/sched"
+)
+
+func TestMigrationTerminalCooldownBacksOffAndResumes(t *testing.T) {
+	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "300ms")
+	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "20ms")
+
+	r, lg := coolingRunner(t, map[string]time.Duration{"colab-x": time.Second})
+	r.ctx = context.Background()
+
+	target := migrateTargetFixture("colab-x", sched.ColabLease{Status: "active"}, "http://127.0.0.1:1")
+	source := migrateTargetFixture("colab-src", sched.ColabLease{Status: "lost"}, "")
+	thaw := time.Now().Add(time.Second)
+	var resumed atomic.Bool
+	r.admitFn = func(preflight.Options) []preflight.Target {
+		if !time.Now().Before(thaw) {
+			resumed.Store(true)
+			return nil
+		}
+		return []preflight.Target{target}
+	}
+
+	_, _, _, _ = r.migrateSessionRound(nil, migrateResult(), source, "colab-src")
+
+	if !resumed.Load() {
+		t.Fatalf("冷却解冻后应重新选路 resume，而不是终局杀会话；lines=%v", lg.lines)
+	}
+	if !lg.has("MIGRATE-TERMINAL-BACKOFF") {
+		t.Fatalf("终局退避应留 MIGRATE-TERMINAL-BACKOFF 日志；lines=%v", lg.lines)
+	}
+	if strings.Contains(strings.Join(lg.lines, "\n"), "auth_required") {
+		t.Fatalf("退避 resume 路径不得出现 auth_required：%v", lg.lines)
+	}
+}

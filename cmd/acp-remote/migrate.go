@@ -100,6 +100,13 @@ const minCooldownMargin = 5 * time.Second
 // 新租约入池、健康翻转或大会话被取消，长睡会把它们全错过。
 const maxMigrationCooldownWait = 30 * time.Second
 
+// maxMigrationTerminalBackoffs bounds how many times one migration round may
+// re-arm its budget after waiting out a cooldown that ended past the deadline.
+// Without a bound a rolling cooldown could keep the process alive forever; a
+// handful of re-arms is enough to ride out the pool-wide thaw that used to end
+// in a terminal auth_required kill.
+const maxMigrationTerminalBackoffs = 3
+
 // cooldownReserve 是等冷却后必须留在预算内的余量。固定 5s 余量会把秒级
 // 冷却（如剩 1s）在预算边缘误判耗尽：1s 冷却留 1s 余量足够完成一次被
 // 剩余预算裁短的接管尝试；长冷却仍按原来的 5s 余量走。
@@ -352,6 +359,11 @@ type migrationLedger struct {
 	maxRetries    int
 	cooldownWaits int
 	cooldownSpent time.Duration
+	// thaw is the earliest cooldown thaw seen when the last selection gave up
+	// because the thaw did not leave enough budget for a valid attempt. The
+	// migration loop uses it for a terminal backoff instead of killing the
+	// session while the whole pool is merely cooling.
+	thaw time.Time
 }
 
 func newMigrationLedger(start time.Time, cfg migrationConfig) *migrationLedger {
@@ -379,6 +391,10 @@ func (l *migrationLedger) bumpCooldown(d time.Duration) {
 
 // resetRound 给「耗尽后重驱一次」重新开一轮名额（attempts 不归零，账不造假）。
 func (l *migrationLedger) resetRound() { l.roundUsed = 0 }
+
+// rearm extends the wall deadline after a terminal cooldown backoff. Attempts
+// and cooldown accounting are kept: this is a resume, not a fresh migration.
+func (l *migrationLedger) rearm(deadline time.Time) { l.deadline = deadline }
 
 // wallExhausted 表示墙钟（而不是次数）已经用完。
 func (l *migrationLedger) wallExhausted(now time.Time) bool { return !now.Before(l.deadline) }
@@ -508,6 +524,9 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 	lastWhy := ""
 	minLoad := migrationConfigFromEnv().minLoadTimeout
 	coolProgress := make(map[string]cooldownProgress)
+	if ledger != nil {
+		ledger.thaw = time.Time{}
+	}
 	for {
 		if r.ctx.Err() != nil || !r.migrationOn() || !r.migrationNow().Before(deadline) {
 			return preflight.Target{}, false, lastWhy
@@ -598,6 +617,9 @@ func (r *acpRunner) migrationTargetLedger(deadline time.Time, tried *migrationTr
 				lastWhy += "; "
 			}
 			lastWhy += "全部候选不可用: " + strings.Join(skipped, "; ")
+		}
+		if ledger != nil && thaw != 0 {
+			ledger.thaw = time.Unix(thaw, 0)
 		}
 		if lastWhy == "" {
 			lastWhy = "预检无可用目标"
@@ -837,6 +859,30 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 	cursor := session.ReadCursor{}
 	redrives := 0
 	noAltWait := 0
+	terminalBackoffs := 0
+	// tryTerminalResume waits out a pool-wide cooldown whose thaw is past the
+	// budget, then re-arms the round and resumes the same session. It returns
+	// true when the caller should continue the loop. Bounded so a rolling
+	// cooldown cannot keep the process alive forever.
+	tryTerminalResume := func(why string) bool {
+		if r.ctx.Err() != nil || terminalBackoffs >= maxMigrationTerminalBackoffs || ledger.thaw.IsZero() {
+			return false
+		}
+		terminalBackoffs++
+		wait := max(0, ledger.thaw.Sub(r.migrationNow()))
+		r.logf("MIGRATE-TERMINAL-BACKOFF trace=%s wait=%s thaw=%s n=%d reason=%s",
+			r.cfg.trace, wait.Round(time.Millisecond), ledger.thaw.Format(time.RFC3339), terminalBackoffs, why)
+		r.migrateEvent("terminal-backoff", srcName, "-", wait, why, false)
+		if wait > 0 && !r.migrationSleep(wait) {
+			return false
+		}
+		deadline = r.migrationNow().Add(cfg.total)
+		ledger.rearm(deadline)
+		tried = newMigrationTried(source)
+		noAlt, noAltWait = "", 0
+		ledger.thaw = time.Time{}
+		return true
+	}
 	for {
 		if !ledger.slotsLeft() {
 			// 名额用完 / 无可换租约：先把待处理 prompt 自动重驱一次（FI-2）。
@@ -852,6 +898,9 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			break
 		}
 		if ledger.wallExhausted(time.Now()) || r.ctx.Err() != nil {
+			if tryTerminalResume(noAlt) {
+				continue
+			}
 			break
 		}
 		if !fullLoad && !r.migrationOn() {
@@ -869,6 +918,9 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			now := time.Now()
 			remaining := time.Until(deadline)
 			if ledger.wallExhausted(now) || r.ctx.Err() != nil || remaining <= 0 {
+				if tryTerminalResume(why) {
+					continue
+				}
 				break
 			}
 			wait := migrationNoAltBackoff(cfg.recheck, noAltWait)
