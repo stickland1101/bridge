@@ -688,7 +688,11 @@ func (s *Server) attachBackend(name string) {
 	s.mu.Unlock()
 }
 
-// detachBackend 撤销白名单、配额，并踢掉挂在该名下的执行端。
+// detachBackend 撤销白名单、配额，并摘掉挂在该名下的执行端。
+//
+// 摘牌不等于杀流：该隧道上可能还有在飞请求，直接 Close 会把每条流复位成
+// tunnel-closed（STREAM-DROP）。与同名顶替/租约轮换一致，走 drain：不再接
+// 新流，等在途流自然结束后由 retireAgent 关闭隧道。
 func (s *Server) detachBackend(name string) {
 	s.mu.Lock()
 	delete(s.allowed, name)
@@ -698,8 +702,28 @@ func (s *Server) detachBackend(name string) {
 	delete(s.regs, name)
 	s.mu.Unlock()
 	if ag != nil {
-		s.closeDetached(ag, "backend-removed")
+		s.drainDetached(ag, "backend-removed")
 	}
+}
+
+// drainDetached 把已从 agents 表摘下的隧道转入 drain 并交给 retireAgent。
+// 与顶替路径共用同一机制：登记到 detached 便于进程关闭时兜底回收，在途流
+// 归零前不关闭 mux。
+func (s *Server) drainDetached(ag *agent, reason string) {
+	if ag == nil {
+		return
+	}
+	s.mu.Lock()
+	if ag.closed == "" {
+		ag.closed = reason
+	}
+	if s.detached == nil {
+		s.detached = make(map[*agent]struct{})
+	}
+	s.detached[ag] = struct{}{}
+	ag.retiring.Store(true)
+	s.mu.Unlock()
+	s.retireAgent(ag)
 }
 
 // retireAgent 回收被同名新注册顶替的旧隧道。
