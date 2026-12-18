@@ -6,8 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -18,6 +21,7 @@ import (
 	"github.com/stickland1101/bridge/internal/envsep"
 	"github.com/stickland1101/bridge/internal/fslock"
 	"github.com/stickland1101/bridge/internal/laneinbox"
+	"github.com/stickland1101/bridge/internal/laneqsink"
 	"github.com/stickland1101/bridge/internal/lanequeue"
 	"github.com/stickland1101/bridge/internal/sched"
 )
@@ -103,7 +107,28 @@ func cmdLaneq(args []string) {
 	inboxDebounce := fs.Duration("inbox-debounce", laneinbox.DefaultDebounce, "serve/inbox-wake: done/blocked 唤醒防抖 quiet 窗口")
 	inboxPoll := fs.Bool("poll", false, "inbox-wake: 执行一次 Poll 并落盘水位（默认只读 Peek，不消费唤醒）")
 
-	flagArgs, rest := splitFlags(args, "json", "quiet", "once", "poll")
+	sinkListen := fs.String("sink-listen", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_LISTEN", "127.0.0.1:8791")), "sink: 监听地址（必须 loopback）")
+	sinkMode := fs.String("sink-mode", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_MODE", "shadow")), "sink: shadow（默认，安全验证）或 real")
+	sinkPaused := fs.Bool("sink-paused", envBool("BRIDGE_LANE_SINK_PAUSED", false), "sink: 逃生暂停（返回 429+Retry-After，不派发）")
+	sinkLedger := fs.String("sink-ledger", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_LEDGER", "")), "sink/sink-log: 记账 JSONL 路径")
+	sinkModels := fs.String("sink-models", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_MODELS", "")), "sink: 模型占位符绑定 JSON 路径")
+	sinkTokenEnv := fs.String("sink-token-env", "BRIDGE_LANE_DISPATCH_TOKEN", "sink: 入站 Bearer token 环境变量名")
+	sinkCodegBase := fs.String("sink-codeg-base-url", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_CODEG_BASE_URL", "")), "sink: codeg API base URL（默认 loopback :3080/api）")
+	sinkCodegTokenEnv := fs.String("sink-codeg-token-env", "CODEG_TOKEN", "sink: codeg Bearer token 环境变量名")
+	sinkCodegTimeout := fs.Duration("sink-codeg-timeout", 120*time.Second, "sink: 单次 codeg HTTP 超时")
+	sinkSetModeSettle := fs.Duration("sink-set-mode-settle", 2*time.Second, "sink: acp_set_mode 后复核 mode 的等待")
+	sinkSpawnTimeout := fs.Duration("sink-spawn-timeout", 30*time.Second, "sink: 新会话/转录 spawn 证明超时")
+	sinkSpawnPoll := fs.Duration("sink-spawn-poll", 500*time.Millisecond, "sink: spawn 证明轮询间隔")
+	sinkSettings := fs.String("sink-settings", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_SETTINGS", "")), "sink: 逗号分隔的 Pi settings 文件（默认 ~/.pi/agent/settings.json 与 ~/.config/bridge/pi-sync/settings.json）")
+	sinkPromptRoot := fs.String("sink-prompt-root", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_PROMPT_ROOT", "")), "sink: prompt_ref 根目录")
+	sinkLockRoot := fs.String("sink-lock-root", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_LOCK_ROOT", laneqsink.DefaultLockRoot())), "sink: 既有 dispatch-lock-<project> 根目录")
+	sinkLockTTL := fs.Duration("sink-lock-ttl", 20*time.Minute, "sink: per-project lock stale 阈值")
+	sinkModelLock := fs.String("sink-model-lock", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_MODEL_LOCK", "")), "sink: 全局模型锁文件路径")
+	sinkCodegDB := fs.String("sink-codeg-db", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_CODEG_DB", "")), "sink: codeg SQLite DB 路径")
+	sinkTranscriptDir := fs.String("sink-transcript-dir", strings.TrimSpace(envOr("BRIDGE_LANE_SINK_TRANSCRIPT_DIR", "")), "sink: codeg 转录目录（pi-remote）")
+	sinkLogLimit := fs.Int("sink-log-limit", 30, "sink-log: 显示最近多少条记录（<=0 全部）")
+
+	flagArgs, rest := splitFlags(args, "json", "quiet", "once", "poll", "sink-paused")
 	fs.Parse(flagArgs)
 	sub := "help"
 	if len(rest) > 0 {
@@ -132,6 +157,13 @@ func cmdLaneq(args []string) {
 			*inboxRoot, *inboxWatermark, *inboxDebounce)
 	case "inbox-wake":
 		laneqInboxWake(rest, *inboxRoot, *inboxWatermark, *inboxDebounce, *inboxPoll, *jsonOut)
+	case "sink":
+		laneqSink(*sinkListen, *sinkMode, *sinkPaused, *sinkLedger, *sinkModels, *sinkTokenEnv,
+			*sinkCodegBase, *sinkCodegTokenEnv, *sinkCodegTimeout, *sinkSetModeSettle,
+			*sinkSpawnTimeout, *sinkSpawnPoll, *sinkSettings, *sinkPromptRoot,
+			*sinkLockRoot, *sinkLockTTL, *sinkModelLock, *sinkCodegDB, *sinkTranscriptDir, *quiet)
+	case "sink-log":
+		laneqSinkLog(rest, *sinkLedger, *sinkLogLimit, *jsonOut)
 	case "help", "-h", "--help":
 		laneqUsage(os.Stdout)
 	default:
@@ -142,7 +174,7 @@ func cmdLaneq(args []string) {
 }
 
 func laneqUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge laneq <enqueue|list|cancel|complete|pause|resume|serve> [flags]
+	fmt.Fprint(w, `用法: bridge laneq <enqueue|list|cancel|complete|pause|resume|serve|inbox-wake|sink|sink-log> [flags]
 
 enqueue  -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT|-prompt-file F|-prompt-ref REF]
          [-env-tier prod|staging|backtest] [-lane-id ID]
@@ -159,6 +191,13 @@ serve    [-once] [-interval 3s] [-dispatch-url URL] [-dispatch-token-env ENV]
          [-inbox-root DIR] [-inbox-watermark FILE] [-inbox-debounce 60s]
 inbox-wake [-poll] [-json] [-inbox-root DIR] [-inbox-watermark FILE] [-inbox-debounce 60s]
          只读查看 lane inbox 唤醒状态（水位/最近事件/待唤醒）；-poll 执行一次轮询并落盘水位
+sink     [-sink-listen 127.0.0.1:8791] [-sink-mode shadow|real] [-sink-paused]
+         [-sink-ledger FILE] [-sink-models FILE] [-sink-token-env ENV]
+         [-sink-codeg-base-url URL] [-sink-codeg-token-env ENV]
+         [-sink-settings P1,P2] [-sink-prompt-root DIR] [-sink-lock-root DIR]
+         内嵌 lane 派发接收端；默认 shadow 不碰设置/不调 codeg；real 必须显式 -sink-mode real
+sink-log [-sink-ledger FILE] [-sink-log-limit 30] [-json]
+         查询 sink 记账（不打印 token/任务全文，只显示 dispatch_id/前 80 字/字节数）
 
 默认文件: `+lanequeue.DefaultPath()+`
 派发 token 只从环境变量读取，不落盘、不打印。serve 默认 fail-closed：
@@ -604,4 +643,160 @@ func laneqDeadline(ms int64) string {
 		return "-"
 	}
 	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+}
+
+func laneqDefaultCodegBaseURL() string {
+	if v := strings.TrimSpace(os.Getenv("BRIDGE_LANE_SINK_CODEG_BASE_URL")); v != "" {
+		return v
+	}
+	port := strings.TrimSpace(os.Getenv("CODEG_PORT"))
+	if port == "" {
+		port = "3080"
+	}
+	return "http://127.0.0.1:" + port + "/api"
+}
+
+func laneqSinkDefaultLedgerPath() string {
+	if v := strings.TrimSpace(os.Getenv("BRIDGE_LANE_SINK_LEDGER")); v != "" {
+		return v
+	}
+	return laneqsink.DefaultLedgerPath("")
+}
+
+func laneqSink(listen, mode string, paused bool, ledger, models, tokenEnv, codegBase, codegTokenEnv string,
+	codegTimeout, settle time.Duration, spawnTimeout, spawnPoll time.Duration,
+	settingsCSV, promptRoot, lockRoot string, lockTTL time.Duration, modelLock, codegDB, transcriptDir string, quiet bool) {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(listen))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sink: invalid -sink-listen %q: %v\n", listen, err)
+		os.Exit(2)
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if strings.ToLower(host) != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		fmt.Fprintf(os.Stderr, "sink: -sink-listen must be loopback (127.0.0.1/[::1]/localhost), got %q\n", host)
+		os.Exit(2)
+	}
+	var settings []string
+	if strings.TrimSpace(settingsCSV) != "" {
+		for _, p := range strings.Split(settingsCSV, ",") {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				settings = append(settings, p)
+			}
+		}
+	}
+	cfg := laneqsink.Config{
+		Mode:               mode,
+		TokenEnv:           tokenEnv,
+		Paused:             paused,
+		LedgerPath:         ledger,
+		ModelsPath:         models,
+		CodegBaseURL:       codegBase,
+		CodegTokenEnv:      codegTokenEnv,
+		CodegTimeout:       codegTimeout,
+		SetModeSettle:      settle,
+		SpawnVerifyTimeout: spawnTimeout,
+		SpawnPollInterval:  spawnPoll,
+		SettingsPaths:      settings,
+		PromptRoot:         promptRoot,
+		LockRoot:           lockRoot,
+		ProjectLockTTL:     lockTTL,
+		ModelLockPath:      modelLock,
+		CodegDBPath:        codegDB,
+		TranscriptDir:      transcriptDir,
+	}
+	if cfg.CodegBaseURL == "" {
+		cfg.CodegBaseURL = laneqDefaultCodegBaseURL()
+	}
+	if cfg.LedgerPath == "" {
+		cfg.LedgerPath = laneqSinkDefaultLedgerPath()
+	}
+	if cfg.LockRoot == "" {
+		cfg.LockRoot = laneqsink.DefaultLockRoot()
+	}
+	if cfg.ModelLockPath == "" {
+		cfg.ModelLockPath = filepath.Join(cfg.LockRoot, "bridge-laneq-model-settings.lock")
+	}
+	svc, err := laneqsink.New(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sink: %v\n", err)
+		os.Exit(2)
+	}
+	srv := &http.Server{
+		Addr:              listen,
+		Handler:           svc,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      10 * time.Minute,
+		IdleTimeout:       60 * time.Second,
+	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sink: listen %s: %v\n", listen, err)
+		os.Exit(1)
+	}
+	if !quiet {
+		fmt.Fprintf(os.Stderr, "laneq sink listening=%s mode=%s paused=%t ledger=%s\n", ln.Addr().String(), strings.ToLower(strings.TrimSpace(mode)), paused, cfg.LedgerPath)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ln) }()
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+		if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "sink: serve: %v\n", err)
+			os.Exit(1)
+		}
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "sink: serve: %v\n", err)
+			os.Exit(1)
+		}
+	}
+}
+
+func laneqSinkLog(rest []string, ledgerPath string, limit int, jsonOut bool) {
+	if len(rest) > 0 {
+		fmt.Fprintln(os.Stderr, "用法: bridge laneq -sink-log-limit N [-json] sink-log")
+		os.Exit(2)
+	}
+	path := ledgerPath
+	if strings.TrimSpace(path) == "" {
+		path = laneqSinkDefaultLedgerPath()
+	}
+	recs, err := laneqsink.ReadRecords(path, limit)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sink-log: %v\n", err)
+		os.Exit(1)
+	}
+	if jsonOut {
+		writeJSON(os.Stdout, recs)
+		return
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "SEQ\tTIME\tDISPATCH\tMODE\tOUTCOME\tHTTP\tEXTERNAL\tPROJECT\tFOLDER\tMODEL\tLOCK\tSPAWN\tPROMPT_BYTES\tPROMPT_HEAD")
+	for _, r := range recs {
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s/%s\t%s\t%t\t%d\t%s\n",
+			r.Seq, r.Time, r.DispatchID, r.Mode, r.Outcome, r.HTTPStatus, dashOr(r.ExternalID),
+			dashOr(r.Project), r.FolderID, r.Model.Provider, r.Model.Model, dashOr(r.LockResult),
+			r.SpawnVerified, r.PromptBytes, sanitizeSinkCell(r.PromptHead))
+	}
+	_ = tw.Flush()
+}
+
+func sanitizeSinkCell(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\t", " ")
+	if len([]rune(s)) > 80 {
+		s = string([]rune(s)[:80])
+	}
+	if s == "" {
+		return "-"
+	}
+	return s
 }
