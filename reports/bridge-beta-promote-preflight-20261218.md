@@ -1,5 +1,7 @@
 # Bridge beta 提升部署 preflight 审计（BRIDGE-BETA-PROMOTE-PREFLIGHT-DONE）
 
+> **历史快照 / STALE（随后续任务 6209 更新）**：本报告基于 `beta=1353794`、`main=b4ce142`（分叉 218/14，8 个冲突文件）。beta 已前进到 `78d64cf` 后，`main b4ce142` 已成为 `beta` 祖先、main-only=0、merge-tree 冲突 0；最新审计与提升建议见同分支 `reports/bridge-beta-promote-preflight2-20261218.md`（`BRIDGE-BETA-PROMOTE-PREFLIGHT2-DONE`）。
+
 - 任务：`fix/bridge-beta-promote-preflight-20261218`
 - 分支：`fix/bridge-beta-promote-preflight-20261218`（仅本支；不推 `main`、不推 `beta`）
 - 性质：**纯报告支 / 只读审计**；未部署、未重启、未改生产配置、未合并/强推 `main` 或 `beta`、未删任何远端分支
