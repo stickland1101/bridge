@@ -491,6 +491,10 @@ type Engine struct {
 	// Store.RequestRefill, so both Tick and Refill treat an inbox completion
 	// like a ticket Complete. Nil disables the watcher.
 	InboxWake *laneinbox.Watcher
+	// Settler optionally closes dispatched tickets from transcript/inbox
+	// evidence before the dispatched-TTL fallback runs. It runs even while
+	// the queue is paused: pause stops new dispatch, not settlement.
+	Settler *Settler
 
 	lastWakeErr string // joined watcher errors last reported to TickResult
 }
@@ -516,6 +520,8 @@ type TickResult struct {
 
 	InboxWakeEvents int      `json:"inbox_wake_events,omitempty"`
 	InboxWakeLanes  []string `json:"inbox_wake_lanes,omitempty"`
+
+	Settle *SettleResult `json:"settle,omitempty"`
 }
 
 func (e *Engine) now() time.Time {
@@ -601,6 +607,14 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 		return res, err
 	}
 	res.Expired = len(expired)
+	if e.Settler != nil {
+		settleRes, serr := e.Settler.Run(ctx)
+		if serr != nil {
+			return res, serr
+		}
+		res.Settle = &settleRes
+		res.Errors = append(res.Errors, settleRes.Errors...)
+	}
 	reclaimed, err := e.Store.RecoverStaleDispatched(ctx, e.dispatchedTTL())
 	if err != nil {
 		return res, err
