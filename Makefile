@@ -21,6 +21,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	docker-smoke docker-smoke-lane docker-smoke-control-cred \
 	lint vuln dist specs sec-check test-lane-notify test-lane-image test-control-image test-transcript-retention \
 	test-mcp-relay-override test-provider-status-retention test-disk-memory-governance \
+	test-session-archive-retention test-disk-watermark-governor test-image-retention \
 	test-relay-streamdrop-backtest test-wip-checkpoint \
 	windows-dist
 
@@ -55,6 +56,18 @@ test-wip-checkpoint:
 # 转录保留治理：活跃不碰/双判稳定/过期 gzip/dry-run 零写/配置回退（docs/transcript-retention.md）。
 test-transcript-retention:
 	python3 deploy/test_transcript_retention.py
+
+# 会话归档保留（ACP+.pi）：14d 默认/7d 强保护/在飞跳过/gzip+索引/逃生开关。
+test-session-archive-retention:
+	python3 deploy/test_session_archive_retention.py
+
+# 磁盘水位 governor：<9.5GiB 冷却归档、<8.5GiB lane-inbox 告警/状态回退/零写逃生。
+test-disk-watermark-governor:
+	python3 deploy/test_disk_watermark_governor.py
+
+# 镜像保留：线上+2 回滚/旧镜像候选/未知组跳过/假清单 dry-run/假 docker apply。
+test-image-retention:
+	python3 deploy/test_image_retention.py
 
 # provider-status 历史保留期：events 过期/上限、重复 backends 去重、原子写、并发跳过。
 test-provider-status-retention:

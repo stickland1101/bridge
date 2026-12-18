@@ -1,0 +1,11 @@
+# /etc/cron.d/bridge-disk-watermark-governor
+#
+# 磁盘水位 governor 的 cron 替代接线（systemd timer 见
+# deploy/systemd/bridge-disk-watermark-governor.timer，二选一即可）。
+# <9.5 GiB 自动归档一轮（冷却 3600s）；<8.5 GiB 写 lane-inbox 告警+status。
+# 只交付文件，不自动安装。逃生开关：BRIDGE_DISK_GOVERNOR_DISABLED=1。
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+*/15 * * * * collin /usr/bin/python3 /home/collin/bridge/deploy/disk-watermark-governor.py >> /home/collin/.local/state/bridge/disk-watermark-governor.log 2>&1

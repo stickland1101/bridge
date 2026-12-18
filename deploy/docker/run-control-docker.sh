@@ -135,3 +135,11 @@ log "  bridge-dash started"
 sleep 8
 log "=== 5. 状态汇总 ==="
 $SUDO docker ps --filter name=bridge- --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+
+log "=== 6. 镜像保留（线上+2 回滚，删更旧；显式 --apply，失败非致命）==="
+IMAGE_RETENTION_ARGS=(--apply)
+case "$(printf '%s' "${BRIDGE_IMAGE_RETENTION_DISABLED:-}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) IMAGE_RETENTION_ARGS+=(--disabled) ;;
+esac
+$SUDO python3 deploy/image-retention.py "${IMAGE_RETENTION_ARGS[@]}" || \
+  log "WARN: image-retention 失败（非致命；镜像保留现状，下次部署重试）"

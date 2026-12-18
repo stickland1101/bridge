@@ -109,4 +109,13 @@ $SUDO python3 deploy/check_mcp_relay_override.py --live || {
   log "ERROR: mcp-relay override --live 校验失败；检查只读 bind、工具表与 BLOCKED_TOOLS，请按 README 重建后重试"
   exit 1
 }
+log "=== 6. 镜像保留（线上+2 回滚，删更旧；显式 --apply，失败非致命）==="
+# 逃生开关 BRIDGE_IMAGE_RETENTION_DISABLED=1|true|yes|on 时传 --disabled（零动作）。
+# 仅按当前 docker ps 判线上，判不了/无 docker 的仓库整组跳过。
+IMAGE_RETENTION_ARGS=(--apply)
+case "$(printf '%s' "${BRIDGE_IMAGE_RETENTION_DISABLED:-}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) IMAGE_RETENTION_ARGS+=(--disabled) ;;
+esac
+$SUDO python3 deploy/image-retention.py "${IMAGE_RETENTION_ARGS[@]}" || \
+  log "WARN: image-retention 失败（非致命；镜像保留现状，下次部署重试）"
 log "done. 日志：sudo docker compose -f deploy/docker/compose.control.yml logs -f <service>"

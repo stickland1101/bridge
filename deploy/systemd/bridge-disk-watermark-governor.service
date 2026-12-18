@@ -1,0 +1,20 @@
+[Unit]
+Description=bridge disk watermark governor (auto archive <9.5 GiB, lane alert <8.5 GiB)
+Documentation=https://github.com/stickland1101/bridge
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# 磁盘水位触发：可用 <9.5 GiB 自动跑一轮 session-archive-retention.py --apply
+# （带冷却，默认 3600s）；<8.5 GiB 向 lane-inbox 写 blocked 告警事件并更新
+# status JSON（inbox 写失败回退 status-file 通道）。阈值/冷却可经
+# EnvironmentFile 或 Environment=BRIDGE_DISK_GOVERNOR_* 覆盖。
+# 逃生开关：Environment=BRIDGE_DISK_GOVERNOR_DISABLED=1（零写入退出）。
+ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-watermark-governor.py
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

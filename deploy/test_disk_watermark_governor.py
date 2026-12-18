@@ -1,0 +1,195 @@
+#!/usr/bin/python3
+"""Unit tests for deploy/disk-watermark-governor.py (stdlib unittest)."""
+import importlib.util
+import json
+import os
+import shutil
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SPEC = importlib.util.spec_from_file_location(
+    "disk_watermark_governor",
+    os.path.join(HERE, "disk-watermark-governor.py"))
+MOD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MOD)
+
+
+def transcript(path, kind="turn_end"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"v": 1, "sessionId": "conv-gov"}) + "\n")
+        fh.write(json.dumps({"k": kind, "n": 1}) + "\n")
+
+
+def age(path, days):
+    ts = time.time() - days * 86400
+    os.utime(path, (ts, ts))
+
+
+class GovernorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="disk-governor-test-")
+        self.tr = os.path.join(self.tmp, "transcripts")
+        self.pi = os.path.join(self.tmp, "pi")
+        os.makedirs(self.tr)
+        os.makedirs(self.pi)
+        self.state = os.path.join(self.tmp, "state", "governor.json")
+        self.lane_root = os.path.join(self.tmp, "lane-inbox")
+        self.idx = os.path.join(self.tmp, "state", "archive-index.jsonl")
+        self.old_env = {k: os.environ.get(k) for k in (
+            MOD.ENV_DISABLED, MOD.ENV_RUN_BELOW, MOD.ENV_ALERT_BELOW,
+            MOD.ENV_COOLDOWN, MOD.ENV_ALERT_COOLDOWN, MOD.ENV_STATE,
+            MOD.ENV_LANE_ROOT)}
+        for k in self.old_env:
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        for k, v in self.old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_main(self, *extra):
+        lines = []
+        rc = MOD.main([
+            "--state", self.state,
+            "--lane-inbox-root", self.lane_root,
+            "--transcripts-root", self.tr,
+            "--pi-root", self.pi,
+            "--archive-index", self.idx,
+            "--archive-settle-seconds", "0",
+        ] + list(extra), out=lines.append)
+        return rc, "\n".join(lines)
+
+    def test_defaults_and_threshold_validation(self):
+        cfg = MOD.resolve_config(env={})
+        self.assertEqual(cfg["run_below_gib"], 9.5)
+        self.assertEqual(cfg["alert_below_gib"], 8.5)
+        self.assertEqual(cfg["cooldown_seconds"], 3600)
+        cfg = MOD.resolve_config("8", "9", env={})
+        self.assertEqual((cfg["run_below_gib"], cfg["alert_below_gib"]),
+                         (9.5, 8.5))
+        self.assertTrue(cfg["warnings"])
+
+    def test_below_run_triggers_archive_once_then_cooldown(self):
+        old = os.path.join(self.tr, "agent", "conv-old.jsonl")
+        transcript(old)
+        age(old, 20)
+        rc, text = self.run_main(
+            "--disk-free-gib", "9.0", "--cooldown-seconds", "3600",
+            "--alert-cooldown-seconds", "3600")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("level=run", text)
+        self.assertIn("retention triggered=true ran=true skipped=- rc=0",
+                      text)
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(old + ".gz"))
+        self.assertTrue(os.path.exists(self.idx))
+        self.assertIn("alert triggered=false", text)
+        self.assertFalse(os.path.exists(self.lane_root))
+        with open(self.state, "r", encoding="utf-8") as fh:
+            state1 = json.load(fh)
+        self.assertEqual(state1["last_status"]["level"], "run")
+        self.assertTrue(state1["last_status"]["retention_ran"])
+        # second immediate run: cooldown, no archive child, no alert
+        recent = os.path.join(self.tr, "agent", "conv-old2.jsonl")
+        transcript(recent)
+        age(recent, 20)
+        rc, text = self.run_main("--disk-free-gib", "9.0",
+                                 "--cooldown-seconds", "3600")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("skipped=cooldown", text)
+        self.assertTrue(os.path.exists(recent))
+
+    def test_below_alert_writes_lane_inbox_and_throttles(self):
+        old = os.path.join(self.tr, "agent", "conv-crit.jsonl")
+        transcript(old)
+        age(old, 20)
+        rc, text = self.run_main(
+            "--disk-free-gib", "8.0", "--cooldown-seconds", "3600",
+            "--alert-cooldown-seconds", "3600")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("level=critical", text)
+        self.assertIn("alert triggered=true written=true", text)
+        self.assertFalse(os.path.exists(old))
+        lane_dir = os.path.join(self.lane_root, MOD.LANE_ID)
+        events = [n for n in os.listdir(lane_dir) if n.endswith(".json")]
+        self.assertEqual(len(events), 1)
+        self.assertRegex(events[0], r"^1-blocked-\d{8}T\d{6}Z\.json$")
+        with open(os.path.join(lane_dir, events[0]), "r",
+                  encoding="utf-8") as fh:
+            ev = json.load(fh)
+        self.assertEqual(ev["v"], 1)
+        self.assertEqual(ev["lane_id"], MOD.LANE_ID)
+        self.assertEqual(ev["external_id"], "disk-watermark-governor")
+        self.assertEqual(ev["seq"], 1)
+        self.assertEqual(ev["kind"], "blocked")
+        self.assertEqual(ev["marker"], "DISK-WATERMARK-CRITICAL-ALERT")
+        self.assertLess(ev["free_gib"], 8.5)
+        # immediate second run: archive cooldown + alert cooldown, still one event
+        rc, text = self.run_main("--disk-free-gib", "8.0")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("skipped=cooldown", text)
+        self.assertIn("written=false skipped=cooldown", text)
+        events = [n for n in os.listdir(lane_dir) if n.endswith(".json")]
+        self.assertEqual(len(events), 1)
+
+    def test_alert_falls_back_to_status_file_when_lane_root_unwritable(self):
+        blocker = os.path.join(self.tmp, "not-a-dir")
+        with open(blocker, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        rc, text = self.run_main("--disk-free-gib", "8.0",
+                                 "--lane-inbox-root", blocker,
+                                 "--dry-run")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("alert triggered=true written=false", text)
+        # dry-run writes nothing at all
+        self.assertFalse(os.path.exists(self.state))
+        rc, text = self.run_main("--disk-free-gib", "8.0",
+                                 "--lane-inbox-root", blocker)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("alert_fallback=true", text)
+        with open(self.state, "r", encoding="utf-8") as fh:
+            st = json.load(fh)["last_status"]
+        self.assertTrue(st["alert_fallback"])
+        self.assertEqual(st["alert_channel"], "status-file")
+        self.assertTrue(st["alert_error"])
+
+    def test_above_threshold_and_unknown_do_nothing(self):
+        old = os.path.join(self.tr, "agent", "conv-ok.jsonl")
+        transcript(old)
+        age(old, 20)
+        rc, text = self.run_main("--disk-free-gib", "9.6")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("level=ok", text)
+        self.assertTrue(os.path.exists(old))
+        self.assertFalse(os.path.exists(self.lane_root))
+        rc, text = self.run_main("--disk-path",
+                                 os.path.join(self.tmp, "missing-path"))
+        self.assertEqual(rc, 0, text)
+        self.assertIn("level=unknown", text)
+        self.assertTrue(os.path.exists(old))
+        self.assertFalse(os.path.exists(self.lane_root))
+        self.assertTrue(os.path.exists(self.state))
+
+    def test_escape_switch_zero_writes(self):
+        os.environ[MOD.ENV_DISABLED] = "true"
+        old = os.path.join(self.tr, "agent", "conv-esc.jsonl")
+        transcript(old)
+        age(old, 20)
+        rc, text = self.run_main("--disk-free-gib", "7.0", "--archive-index",
+                                 self.idx)
+        self.assertEqual(rc, 0)
+        self.assertIn("disabled=true", text)
+        self.assertTrue(os.path.exists(old))
+        self.assertFalse(os.path.exists(self.state))
+        self.assertFalse(os.path.exists(self.lane_root))
+        self.assertFalse(os.path.exists(self.idx))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
