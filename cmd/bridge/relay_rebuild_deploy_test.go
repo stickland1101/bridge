@@ -20,13 +20,48 @@ import (
 const (
 	relayTestToken         = "0123456789abcdefghijklmnopqrstuv"
 	relayTestPolicyContent = `{"version":2,"name":"colab","listen":{"backend":19002,"relay":18881}}`
+	// relayTestImageUID is the uid the entrypoint tests drop to when run as root.
+	relayTestImageUID = 10001
 )
 
-// TMPDIR must be traversable by uid 10001 when root runs permission tests.
-// Unlike t.TempDir, this creates only one private directory below TMPDIR.
+// relayDirTraversableByUID conservatively checks that every ancestor of dir
+// grants search permission to an unrelated uid. It only considers the "other"
+// mode bits, so group/ACL grants cause a fallback rather than a false pass.
+func relayDirTraversableByUID(dir string, uid uint32) bool {
+	if uid == 0 {
+		return true
+	}
+	for path := filepath.Clean(dir); ; path = filepath.Dir(path) {
+		info, err := os.Stat(path)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0o001 == 0 {
+			return false
+		}
+		if path == "/" {
+			return true
+		}
+	}
+}
+
+// relayTestTempDir returns a temp root that the dropped-to image uid can
+// traverse. os.MkdirTemp honors TMPDIR, but agent sessions commonly set it to a
+// 0700 root-owned directory (e.g. /tmp/.pi/...); the entrypoint script would
+// then be unreadable before it could exercise the policy-dir permission checks.
+// Prefer TMPDIR when usable, otherwise fall back to a world-traversable base.
 func relayTestTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "relaytest-")
+	base := ""
+	if os.Geteuid() == 0 {
+		for _, candidate := range []string{os.TempDir(), "/tmp", "/var/tmp"} {
+			if relayDirTraversableByUID(candidate, relayTestImageUID) {
+				base = candidate
+				break
+			}
+		}
+		if base == "" {
+			t.Fatalf("no temp base traversable by uid %d (TMPDIR=%q)", relayTestImageUID, os.TempDir())
+		}
+	}
+	dir, err := os.MkdirTemp(base, "relaytest-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +130,7 @@ func runRelayScript(t *testing.T, script string, env []string, asImageUser bool)
 	cmd.Env = env
 	if asImageUser && os.Geteuid() == 0 {
 		cmd.SysProcAttr = &syscall.SysProcAttr{
-			Credential: &syscall.Credential{Uid: 10001, Gid: 10001},
+			Credential: &syscall.Credential{Uid: relayTestImageUID, Gid: relayTestImageUID},
 		}
 	}
 	out, err := cmd.CombinedOutput()
