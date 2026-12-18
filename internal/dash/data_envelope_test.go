@@ -148,13 +148,17 @@ func TestRefreshDataSourceEnvelopesMissingNoDataNotZero(t *testing.T) {
 	if probe.Status != DataSourceStatusOK || probe.AgeS == nil || *probe.AgeS != 0 {
 		t.Fatalf("探活信封应 ok 且 age=0: %+v", probe)
 	}
-	// provider_status 有 kaggle.json，聚合源 ok 且有明细信封。
+	// provider_status 只有 kaggle.json、缺 colab.json：聚合源不得 ok，
+	// 且缺失池必须显式出 provider_status.colab 条目（不能因为另一池在就健康）。
 	ps := envelopeBySource(t, snap.DataSources, "provider_status")
-	if ps.Status != DataSourceStatusOK || !ps.Observed {
-		t.Fatalf("provider_status 聚合源应 ok: %+v", ps)
+	if ps.Status != DataSourceStatusNoData || !ps.Observed {
+		t.Fatalf("缺 colab 池时 provider_status 聚合源应为 no_data: %+v", ps)
 	}
 	if kg := envelopeBySource(t, snap.DataSources, "provider_status.kaggle"); kg.Status != DataSourceStatusOK || kg.AgeS == nil {
 		t.Fatalf("provider 明细信封应 ok 且带年龄: %+v", kg)
+	}
+	if colabEnv := envelopeBySource(t, snap.DataSources, "provider_status.colab"); colabEnv.Status != DataSourceStatusNoData || colabEnv.Observed {
+		t.Fatalf("缺 colab 池时 provider_status.colab 应显式 no_data: %+v", colabEnv)
 	}
 
 	// 缺 colab.json 时概览池显式 No Data，而不是静默 0。
