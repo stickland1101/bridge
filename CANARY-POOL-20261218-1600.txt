@@ -1,0 +1,3 @@
+CANARY-POOL-20261218-1600-DONE
+hostname=6d0d8b981a13
+base=ade3cffa8e4e191ea25b736b383d4dd1fb8b04c9
