@@ -59,6 +59,10 @@ const (
 	KindReceipt   = "receipt"    // 完成收据写入，receipt_id 附后
 	KindUnknown   = "unknown"    // 已接受命令中断，detail 含 unknown 清单
 	KindAbandoned = "abandoned"  // 人工放弃，detail 含原因
+	// KindSettled 是队列/外部权威的终结记录（无 transcript 收据时用）：
+	// 它只终结它之前那条 started，语义与 abandoned 同为“不再进行中”，
+	// 但表示正常终结而不是放弃。
+	KindSettled = "settled"
 	// 统一 Ask（GUGU-ASK-SANDBOX）：所有“等人/等授权”的等待只写这一种
 	// 记录。KindAsk 的 detail 是 AskRecord JSON；KindAskClosed 的 detail
 	// 引用同一 ask_id，记录 resolved/withdrawn/expired 的结果。
@@ -596,6 +600,84 @@ func AppendEvent(ledgerPath string, e Event) (*Event, error) {
 	return out, err
 }
 
+// SettleRequest 是一条终结记录请求：不依赖 transcript 收据，由队列/
+// 外部权威在确认票据终结后写入。
+//
+// 路 3 接缝：自动结算检测只需调 Settle（幂等），不需要重写队列状态机。
+type SettleRequest struct {
+	DispatchID string
+	Trace      string
+	Agent      string
+	WorkingDir string
+	Backend    string
+	ExternalID string
+	Detail     string
+}
+
+// Settle 给未终结的 started 行补一条 settled 终结记录。它不按 PID 判活
+// （调用方已确认票据终结），只要求 started 之后还没有 receipt/abandoned/
+// settled。幂等：已有终结记录或没有 started 时返回 false, nil。
+func Settle(ledgerPath string, req SettleRequest) (bool, error) {
+	if ledgerPath == "" {
+		ledgerPath = DefaultLedgerPath()
+	}
+	if req.DispatchID == "" {
+		return false, nil
+	}
+	written := false
+	err := withLedgerLock(ledgerPath, func() error {
+		events, err := readLedgerLocked(ledgerPath)
+		if err != nil {
+			return err
+		}
+		if terminal(events, req.DispatchID) {
+			return nil
+		}
+		st := lastStarted(events, req.DispatchID)
+		if st == nil {
+			return nil
+		}
+		e := Event{
+			DispatchID: req.DispatchID, ExecutionRef: st.ExecutionRef,
+			Seq: nextSeq(events, req.DispatchID) + 1, TsMS: time.Now().UnixMilli(),
+			Kind: KindSettled, Trace: req.Trace, Agent: req.Agent,
+			WorkingDir: req.WorkingDir, Backend: req.Backend,
+			ExternalID: req.ExternalID, Detail: req.Detail,
+		}
+		if e.Trace == "" {
+			e.Trace = st.Trace
+		}
+		if e.Agent == "" {
+			e.Agent = st.Agent
+		}
+		if e.WorkingDir == "" {
+			e.WorkingDir = st.WorkingDir
+		}
+		if e.Backend == "" {
+			e.Backend = st.Backend
+		}
+		if e.ExternalID == "" {
+			e.ExternalID = st.ExternalID
+		}
+		if err := appendEventLocked(ledgerPath, e); err != nil {
+			return err
+		}
+		written = true
+		return nil
+	})
+	return written, err
+}
+
+// lastStarted 返回某 dispatch 最后一条 started 行。
+func lastStarted(events []Event, dispatchID string) *Event {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].DispatchID == dispatchID && events[i].Kind == KindStarted {
+			return &events[i]
+		}
+	}
+	return nil
+}
+
 // ReadEvents 读某 dispatch 的全部事件（按 seq 正序）；损坏行跳过。
 // ledgerPath 为空时用默认路径。dispatch_id 为空时返回空（不读全表）。
 func ReadEvents(ledgerPath, dispatchID string) ([]Event, error) {
@@ -800,13 +882,14 @@ func adoptable(st *Event, token string) bool {
 	return ParseClaimToken(st.Detail) == token
 }
 
-// terminal 判断某 dispatch 是否已终结：已有 receipt 行或 abandoned 行。
-// 终结后同一 dispatch_id 的新 claim 不再算 duplicate（复用走收据路径）。
+// terminal 判断某 dispatch 是否已终结：已有 receipt 行，或 started 之后
+// 有 abandoned/settled 行。终结后同一 dispatch_id 的新 claim 不再算
+// duplicate（复用走收据路径）。
 func terminal(events []Event, dispatchID string) bool {
 	if dispatchID == "" {
 		return false
 	}
-	lastStarted, lastAbandon := -1, -1
+	lastStarted, lastTerm := -1, -1
 	for i, e := range events {
 		if e.DispatchID != dispatchID {
 			continue
@@ -817,13 +900,13 @@ func terminal(events []Event, dispatchID string) bool {
 			return true
 		case KindStarted:
 			lastStarted = i
-		case KindAbandoned:
-			lastAbandon = i
+		case KindAbandoned, KindSettled:
+			lastTerm = i
 		}
 	}
-	// 自动过期写的 abandoned 只终结它之前那条 started；如果之后已经重新
+	// 自动过期/终结写的行只终结它之前那条 started；如果之后已经重新
 	// claim（HIB-WAKE-FIX 的死持有者重试），这条 dispatch 又活了。
-	return lastAbandon > lastStarted
+	return lastTerm > lastStarted
 }
 
 // findUnfinishedStarted 找某 dispatch_id 未终结的 started 行（最新的一行）。
@@ -880,6 +963,21 @@ func startedLiveAt(e Event, now time.Time) bool {
 	return procutil.Alive(e.PID)
 }
 
+// acceptedOwner 判断一条 started 行之后是否已有 accepted 行：执行端已经接
+// 手，所有权归 ledger/收据/显式终结，不再由写 started 的短命进程 PID 判死。
+func acceptedOwner(events []Event, startedIdx int) bool {
+	if startedIdx < 0 || startedIdx >= len(events) {
+		return false
+	}
+	id := events[startedIdx].DispatchID
+	for i := startedIdx + 1; i < len(events); i++ {
+		if events[i].DispatchID == id && events[i].Kind == KindAccepted {
+			return true
+		}
+	}
+	return false
+}
+
 // reapStaleLocked 为持有进程已死的 started 行补写 abandoned（调用方持锁）。
 // 返回补写的行数；写失败只返回错误，不影响调用方继续按“已过期”处理。
 func reapStaleLocked(events []Event, ledgerPath string, now time.Time) ([]Event, error) {
@@ -895,6 +993,12 @@ func reapStaleLocked(events []Event, ledgerPath string, now time.Time) ([]Event,
 	for i, e := range events {
 		if e.Kind != KindStarted || latest[e.DispatchID] != i ||
 			terminal(events, e.DispatchID) || startedLiveAt(e, now) {
+			continue
+		}
+		// accepted 之后不再按 PID 判死：serve 是短命进程（serve -once 每轮
+		// 一个新 PID），否则已完成/已接受的派发会被下一进程误标 abandoned。
+		// 真崩溃（started 后没有 accepted）仍然回收。
+		if acceptedOwner(events, i) {
 			continue
 		}
 		ev := Event{

@@ -70,6 +70,7 @@ func TestDispatchState(t *testing.T) {
 	started := dispatch.Event{DispatchID: "d1", Kind: dispatch.KindStarted, Seq: 1}
 	turnEnd := dispatch.Event{DispatchID: "d1", Kind: dispatch.KindTurnEnd, Seq: 2}
 	abandoned := dispatch.Event{DispatchID: "d1", Kind: dispatch.KindAbandoned, Seq: 2}
+	settled := dispatch.Event{DispatchID: "d1", Kind: dispatch.KindSettled, Seq: 2}
 	rcpt := &dispatch.Receipt{ReceiptID: "rcpt-x-1", DispatchID: "d1", Turn: 1}
 	cases := []struct {
 		name   string
@@ -80,6 +81,7 @@ func TestDispatchState(t *testing.T) {
 		{"completed", []dispatch.Event{started}, rcpt, "completed"},
 		{"running", []dispatch.Event{started}, nil, "running"},
 		{"abandoned", []dispatch.Event{started, abandoned}, nil, "abandoned"},
+		{"settled", []dispatch.Event{started, settled}, nil, "settled"},
 		{"ended-no-receipt", []dispatch.Event{started, turnEnd}, nil, "ended-no-receipt"},
 		{"unknown", nil, nil, "unknown"},
 	}

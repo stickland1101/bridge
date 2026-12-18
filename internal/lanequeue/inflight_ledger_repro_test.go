@@ -174,7 +174,7 @@ func mustTick(t *testing.T, eng *Engine) TickResult {
 // 都没释放，补位被卡到 TTL 过期）。
 func TestInflightReleasedOnCompleteStaticHealth(t *testing.T) {
 	health := &scriptedHealth{max: 2}
-	s, eng, disp, _, _ := newInflightEnv(t, health)
+	s, eng, disp, _, nowPtr := newInflightEnv(t, health)
 	ctx := context.Background()
 
 	enqueueTest(t, s, "d-a", 1)
@@ -182,8 +182,11 @@ func TestInflightReleasedOnCompleteStaticHealth(t *testing.T) {
 	if res := mustTick(t, eng); len(res.Dispatched) != 2 {
 		t.Fatalf("首轮应派 A/B：dispatched=%d errors=%v", len(res.Dispatched), res.Errors)
 	}
-	enqueueTest(t, s, "d-c", 1)
-	enqueueTest(t, s, "d-d", 2)
+	// 固定时钟下 enqueued_at 会打平，按 ticket_id 排序不确定；推进 1ms
+	// 让 C 先于 D 入队（与 6240 冒烟的 FIFO 顺序一致）。
+	enqueueTest(t, s, "d-c", 0)
+	*nowPtr = nowPtr.Add(time.Millisecond)
+	enqueueTest(t, s, "d-d", 0)
 	if _, err := s.Complete(ctx, "d-a", "done A"); err != nil {
 		t.Fatalf("Complete A: %v", err)
 	}
@@ -205,7 +208,7 @@ func TestInflightReleasedOnCompleteStaticHealth(t *testing.T) {
 // 改前失败原文：free_slots=0 attempted=0（A 未释放 2 笔预留 - health 1 = -1）。
 func TestInflightNoDoubleDeductionWhenHealthReflects(t *testing.T) {
 	health := &scriptedHealth{max: 2, reflect: true}
-	s, eng, disp, _, _ := newInflightEnv(t, health)
+	s, eng, disp, _, nowPtr := newInflightEnv(t, health)
 	ctx := context.Background()
 	disp.onDispatch = func(Request) { health.addSession() }
 
@@ -214,8 +217,11 @@ func TestInflightNoDoubleDeductionWhenHealthReflects(t *testing.T) {
 	if res := mustTick(t, eng); len(res.Dispatched) != 2 {
 		t.Fatalf("首轮应派 A/B：dispatched=%d errors=%v", len(res.Dispatched), res.Errors)
 	}
-	enqueueTest(t, s, "d-c", 1)
-	enqueueTest(t, s, "d-d", 2)
+	// 固定时钟下 enqueued_at 会打平，按 ticket_id 排序不确定；推进 1ms
+	// 让 C 先于 D 入队（与 6240 冒烟的 FIFO 顺序一致）。
+	enqueueTest(t, s, "d-c", 0)
+	*nowPtr = nowPtr.Add(time.Millisecond)
+	enqueueTest(t, s, "d-d", 0)
 	if _, err := s.Complete(ctx, "d-a", "done A"); err != nil {
 		t.Fatalf("Complete A: %v", err)
 	}
@@ -236,7 +242,8 @@ func TestInflightKeptForUnknownUntilTTL(t *testing.T) {
 	health := &scriptedHealth{max: 2}
 	s, eng, _, colab, nowPtr := newInflightEnv(t, health)
 	ctx := context.Background()
-	eng.Dispatcher = &lifecycleDispatcher{err: fmt.Errorf("%w: endpoint timeout", ErrDispatchUnknown)}
+	disp := &lifecycleDispatcher{err: fmt.Errorf("%w: endpoint timeout", ErrDispatchUnknown)}
+	eng.Dispatcher = disp
 
 	enqueueTest(t, s, "d-u", 1)
 	mustTick(t, eng)
@@ -253,5 +260,10 @@ func TestInflightKeptForUnknownUntilTTL(t *testing.T) {
 	*nowPtr = nowPtr.Add(DefaultInflightTTL + time.Second)
 	if got := colab.InflightCounts(*nowPtr)["colab-a"]; got != 0 {
 		t.Fatalf("TTL 后预留应过期，实际 counts=%d", got)
+	}
+	// TTL 只释放预留，不能自动重发 unknown 票。
+	mustTick(t, eng)
+	if got := disp.dispatchedIDs(); len(got) != 1 {
+		t.Fatalf("unknown 票不应自动重发，实际 dispatched=%v", got)
 	}
 }

@@ -43,6 +43,14 @@ const InflightTTL = 60 * time.Second
 type inflightReservation struct {
 	Expires int64 `json:"expires"`
 	EstMB   int64 `json:"est_mb,omitempty"`
+	// ID 把预留绑定到一张票据/一次 dispatch：终结时按 ID 精确释放，不会
+	// 误放别人的预留。旧文件没有该字段（空串），仍按 TTL 过期处理。
+	ID string `json:"id,omitempty"`
+	// BaseSessions 是预留时 health 报的活跃会话数基线。health 涨到基线
+	// 之上说明这笔预留已经被 health 反映，计数时折掉，避免与 health 的
+	// 活跃会话双重扣减；health 没反映时它照常占位。指针区分「基线就是 0」
+	// 与「旧条目没有基线」。
+	BaseSessions *int64 `json:"base_sessions,omitempty"`
 }
 
 // inflightEntry 是一台租约的在途预留：每条预留各有自己的到期时间（一次派发
@@ -153,6 +161,49 @@ func pruneExpiredRes(rs []inflightReservation, nowUnix int64) []inflightReservat
 	return out
 }
 
+// unexpiredRes 是 pruneExpiredRes 的非破坏性版本（只读路径用，不改入参）。
+func unexpiredRes(rs []inflightReservation, nowUnix int64) []inflightReservation {
+	out := make([]inflightReservation, 0, len(rs))
+	for _, r := range rs {
+		if r.Expires > nowUnix {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// effectiveInflightRes 把一笔预留清单折算成「还应占位」的条数：
+// liveSessions 是 health 当前的活跃会话数，带基线的预留里被 health 反映的
+// 部分不再重复计数；没有基线的旧条目无法判断，保守全计（宁可少派不超派）。
+func effectiveInflightRes(rs []inflightReservation, liveSessions int64) int {
+	noBase := 0
+	withBase := 0
+	var minBase int64
+	hasBase := false
+	for _, r := range rs {
+		if r.BaseSessions == nil {
+			noBase++
+			continue
+		}
+		withBase++
+		if !hasBase || *r.BaseSessions < minBase {
+			minBase = *r.BaseSessions
+			hasBase = true
+		}
+	}
+	out := noBase + withBase
+	if hasBase {
+		reflected := liveSessions - minBase
+		if reflected > 0 {
+			if reflected > int64(withBase) {
+				reflected = int64(withBase)
+			}
+			out -= int(reflected)
+		}
+	}
+	return out
+}
+
 // ReserveInflight 给某后端记一笔在途 +1（est_mb=0），TTL 内有效。
 // 写失败时返回错误，调用方应忽略（预留是尽力而为的防聚集提示，不应阻塞准入）。
 func (s *ColabRuntimeState) ReserveInflight(backend string, ttl time.Duration, now time.Time) error {
@@ -241,6 +292,140 @@ func (s *ColabRuntimeState) ReleaseInflight(backend string) error {
 		})
 }
 
+// ReserveInflightFor 追加一条按 id 绑定的在途预留（ttl 内有效），并记录
+// 预留时 health 的活跃会话数 baseSessions：health 反映这笔会话后，
+// InflightCountsAt 会把它折掉（不双重扣减）；health 没反映时它照常占位
+// （不超派）。id 为空等价于 ReserveInflightMB。
+func (s *ColabRuntimeState) ReserveInflightFor(backend, id string, ttl time.Duration, now time.Time, estMB, baseSessions int64) error {
+	p := s.inflightPath()
+	if p == "" || backend == "" {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = InflightTTL
+	}
+	base := baseSessions
+	return updateJSON(p, &inflightFile{Version: inflightFileVersion, Reservations: map[string]inflightEntry{}},
+		func(v any) error {
+			f := v.(*inflightFile)
+			f.Version = inflightFileVersion
+			if f.Reservations == nil {
+				f.Reservations = map[string]inflightEntry{}
+			}
+			pruneInflightLocked(f, now.Unix())
+			e := f.Reservations[backend]
+			r := inflightReservation{Expires: now.Add(ttl).Unix(), EstMB: estMB, ID: id}
+			if id != "" {
+				r.BaseSessions = &base
+			}
+			rs := append(e.reservationsOf(), r)
+			e.Reservations = rs
+			e.Expires = expiresOf(rs)
+			f.Reservations[backend] = e
+			return nil
+		})
+}
+
+// ReleaseInflightFor 按 id 释放一笔预留（id 为空时退回最早的 FIFO 释放）。
+// 幂等：该 id 已经不在（已释放/已过期）时返回 false, nil，不报错。
+func (s *ColabRuntimeState) ReleaseInflightFor(backend, id string, now time.Time) (bool, error) {
+	p := s.inflightPath()
+	if p == "" || backend == "" {
+		return false, nil
+	}
+	released := false
+	err := updateJSON(p, &inflightFile{Version: inflightFileVersion, Reservations: map[string]inflightEntry{}},
+		func(v any) error {
+			f := v.(*inflightFile)
+			f.Version = inflightFileVersion
+			e, ok := f.Reservations[backend]
+			if !ok {
+				return errNoWrite
+			}
+			rs := pruneExpiredRes(e.reservationsOf(), now.Unix())
+			idx := -1
+			if id == "" {
+				if len(rs) > 0 {
+					idx = 0
+				}
+			} else {
+				for i, r := range rs {
+					if r.ID == id {
+						idx = i
+						break
+					}
+				}
+			}
+			if idx < 0 {
+				return errNoWrite
+			}
+			rs = append(rs[:idx], rs[idx+1:]...)
+			released = true
+			if len(rs) == 0 {
+				delete(f.Reservations, backend)
+			} else {
+				e.Reservations = rs
+				e.Expires = expiresOf(rs)
+				f.Reservations[backend] = e
+			}
+			return nil
+		})
+	return released, err
+}
+
+// InflightIDs 返回各后端未过期预留的 id（旧的无 id 预留跳过）。终结释放用。
+func (s *ColabRuntimeState) InflightIDs(now time.Time) map[string][]string {
+	out := map[string][]string{}
+	p := s.inflightPath()
+	if p == "" {
+		return out
+	}
+	var f inflightFile
+	if readJSON(p, &f) != nil {
+		return out
+	}
+	for name, e := range f.Reservations {
+		for _, r := range e.reservationsOf() {
+			if r.Expires > now.Unix() && r.ID != "" {
+				out[name] = append(out[name], r.ID)
+			}
+		}
+	}
+	return out
+}
+
+// InflightCountsAt 返回某后端未过期预留的有效条数：health 已反映的会话不再
+// 重复扣减（见 effectiveInflightRes）。文件缺失/损坏按 0 处理。
+func (s *ColabRuntimeState) InflightCountsAt(backend string, now time.Time, liveSessions int64) int {
+	p := s.inflightPath()
+	if p == "" || backend == "" {
+		return 0
+	}
+	var f inflightFile
+	if readJSON(p, &f) != nil {
+		return 0
+	}
+	e, ok := f.Reservations[backend]
+	if !ok {
+		return 0
+	}
+	return effectiveInflightRes(unexpiredRes(e.reservationsOf(), now.Unix()), liveSessions)
+}
+
+// pruneInflightLocked 清掉已过期条目，避免文件无限增长（调用方持文件锁）。
+func pruneInflightLocked(f *inflightFile, nowUnix int64) {
+	for name, e := range f.Reservations {
+		rs := pruneExpiredRes(e.reservationsOf(), nowUnix)
+		if len(rs) == 0 {
+			delete(f.Reservations, name)
+		} else {
+			e.Reservations = rs
+			e.Expires = expiresOf(rs)
+			f.Reservations[name] = e
+		}
+	}
+}
+
 // RenewInflight 续期某后端的一笔在途预留：条数不变，只把到期时间往后推。
 //
 // 为什么需要（ROOTFIX-L3FIX5）：预留的 TTL（60s）是按「一次 Initialize」
@@ -285,9 +470,9 @@ func (s *ColabRuntimeState) RenewInflight(backend string, ttl time.Duration, now
 			if !ok || len(rs) == 0 {
 				return errNoWrite
 			}
-			// 条数不变：丢最早到期的一条（保留其 est_mb），追加本次续期的那条。
+			// 条数不变：丢最早到期的一条（保留其 est_mb/ID/基线），追加本次续期的那条。
 			kept := rs[0]
-			rs = append(rs[1:], inflightReservation{Expires: now.Add(ttl).Unix(), EstMB: kept.EstMB})
+			rs = append(rs[1:], inflightReservation{Expires: now.Add(ttl).Unix(), EstMB: kept.EstMB, ID: kept.ID, BaseSessions: kept.BaseSessions})
 			e.Reservations = rs
 			e.Expires = expiresOf(rs)
 			f.Reservations[backend] = e

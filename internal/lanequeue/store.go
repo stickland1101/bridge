@@ -1825,7 +1825,24 @@ func (s *Store) CompleteFenced(ctx context.Context, ref string, epoch int64, det
 		return Ticket{}, fmt.Errorf("lanequeue: commit complete: %w", err)
 	}
 	s.mirrorTicket(ctx, t)
+	// 终结记录：ledger 里的 accepted 行必须有一个终态，否则下一进程 /
+	// dispatch show 会把它当成进行中。写失败不能假成功：票据已在 DB 完成，
+	// 错误上浮给调用方（并在队列事件里留痕），TTL/人工可重试。
+	if _, serr := dispatch.Settle(s.opts.LedgerPath, dispatch.SettleRequest{
+		DispatchID: t.DispatchID,
+		Detail:     clip(fmt.Sprintf("lanequeue: completed epoch=%d %s", epoch, detail), maxErrorDetailBytes),
+	}); serr != nil {
+		s.recordEvent(ctx, t.TicketID, t.DispatchID, "settle_failed", serr.Error())
+		return t, fmt.Errorf("lanequeue: ticket %s completed but ledger settlement failed: %w", t.TicketID, serr)
+	}
 	return t, nil
+}
+
+// recordEvent appends one audit event outside a transaction (best effort:
+// the caller already has a primary error to report).
+func (s *Store) recordEvent(ctx context.Context, ticketID, dispatchID, kind, detail string) {
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO events(ticket_id, dispatch_id, kind, ts_ms, detail) VALUES(?,?,?,?,?)`,
+		ticketID, dispatchID, kind, s.nowMS(), clip(detail, maxErrorDetailBytes))
 }
 
 // Cancel removes a queued or granted ticket and writes abandoned to the

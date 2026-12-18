@@ -348,11 +348,36 @@ type InflightState interface {
 	ReleaseInflight(backend string) error
 }
 
+// InflightBinder is the optional id-aware extension of InflightState. It ties
+// one reservation to one ticket/dispatch so it can be released exactly when
+// that ticket reaches a terminal state, and lets capacity discount sessions
+// the health snapshot already accounts for (no double deduction).
+type InflightBinder interface {
+	ReserveInflightFor(backend, id string, ttl time.Duration, now time.Time, estMB, baseSessions int64) error
+	ReleaseInflightFor(backend, id string, now time.Time) (bool, error)
+	InflightIDs(now time.Time) map[string][]string
+	InflightCountsAt(backend string, now time.Time, liveSessions int64) int
+}
+
 // InflightReserver is implemented by capacity sources that can persist a
 // reservation and release it again when a dispatch definitely did not happen.
 type InflightReserver interface {
 	ReserveInflight(ctx context.Context, backend string, estMB int64) error
 	ReleaseInflight(ctx context.Context, backend string) error
+}
+
+// InflightBinderReserver is the optional id-aware extension of
+// InflightReserver: reserve for one dispatch id, release that same id.
+type InflightBinderReserver interface {
+	ReserveInflightFor(ctx context.Context, backend, dispatchID string, estMB int64) error
+	ReleaseInflightFor(ctx context.Context, backend, dispatchID string) error
+}
+
+// InflightReconciler lists id-bound reservations so the engine can release
+// the ones whose ticket already reached a terminal state.
+type InflightReconciler interface {
+	InflightIDs() map[string][]string
+	ReleaseInflightFor(ctx context.Context, backend, dispatchID string) error
 }
 
 // CapacityRequest describes the ticket whose capacity is being queried.
@@ -442,7 +467,13 @@ func (c *RouterCapacity) FreeSlots(ctx context.Context, req CapacityRequest) ([]
 		}
 		free := FreeSessions(h)
 		if c.Inflight != nil {
-			free -= c.Inflight.InflightCounts(c.now())[b.Name]
+			if binder := c.binder(); binder != nil {
+				// health 已反映的会话不再被预留重复扣减（不双扣）；
+				// 没反映的预留照常占位（不超派）。
+				free -= binder.InflightCountsAt(b.Name, c.now(), h.Sessions)
+			} else {
+				free -= c.Inflight.InflightCounts(c.now())[b.Name]
+			}
 		}
 		if free <= 0 {
 			continue
@@ -450,6 +481,15 @@ func (c *RouterCapacity) FreeSlots(ctx context.Context, req CapacityRequest) ([]
 		out = append(out, Slot{Backend: b.Name, Free: free})
 	}
 	return out, nil
+}
+
+// binder 返回 InflightState 的 id 感知扩展（不支持时 nil，走旧计数）。
+func (c *RouterCapacity) binder() InflightBinder {
+	if c == nil || c.Inflight == nil {
+		return nil
+	}
+	b, _ := c.Inflight.(InflightBinder)
+	return b
 }
 
 // ReserveInflight records one in-flight slot for a claimed ticket. It is
@@ -462,12 +502,47 @@ func (c *RouterCapacity) ReserveInflight(ctx context.Context, backend string, es
 	return c.Inflight.ReserveInflightMB(backend, DefaultInflightTTL, c.now(), estMB)
 }
 
+// ReserveInflightFor records one in-flight slot bound to dispatchID and to the
+// health session baseline seen right now (see InflightBinder).
+func (c *RouterCapacity) ReserveInflightFor(ctx context.Context, backend, dispatchID string, estMB int64) error {
+	binder := c.binder()
+	if binder == nil {
+		return c.ReserveInflight(ctx, backend, estMB)
+	}
+	var sessions int64
+	if c.Router != nil {
+		if h, ok := c.Router.Cached(backend); ok {
+			sessions = h.Sessions
+		}
+	}
+	return binder.ReserveInflightFor(backend, dispatchID, DefaultInflightTTL, c.now(), estMB, sessions)
+}
+
 // ReleaseInflight removes one earlier reservation after a definite failure.
 func (c *RouterCapacity) ReleaseInflight(ctx context.Context, backend string) error {
 	if c == nil || c.Inflight == nil {
 		return nil
 	}
 	return c.Inflight.ReleaseInflight(backend)
+}
+
+// ReleaseInflightFor removes the reservation bound to dispatchID (idempotent).
+func (c *RouterCapacity) ReleaseInflightFor(ctx context.Context, backend, dispatchID string) error {
+	binder := c.binder()
+	if binder == nil {
+		return c.ReleaseInflight(ctx, backend)
+	}
+	_, err := binder.ReleaseInflightFor(backend, dispatchID, c.now())
+	return err
+}
+
+// InflightIDs exposes unexpired id-bound reservations for terminal release.
+func (c *RouterCapacity) InflightIDs() map[string][]string {
+	binder := c.binder()
+	if binder == nil {
+		return nil
+	}
+	return binder.InflightIDs(c.now())
 }
 
 // Engine drives the queue: recover/expire, probe capacity, claim, dispatch.
@@ -611,6 +686,7 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 		return res, err
 	}
 	res.Recovered = rec
+	e.releaseTerminalInflight(ctx, &res)
 
 	pause, err := e.Store.Paused(ctx)
 	if err != nil {
@@ -784,8 +860,17 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 			PID: os.Getpid(),
 		})
 		if claimErr != nil {
-			// Ledger is fail-open: record the warning but still dispatch.
-			res.Errors = append(res.Errors, "ledger claim warning: "+claimErr.Error())
+			// Fail closed: without a durable ledger row the dispatch cannot be
+			// audited or deduplicated across processes, so do not send it. The
+			// ticket is requeued (not lost) and the whole tick stops: a ledger
+			// write failure is endpoint-wide (disk/permission), not per ticket.
+			reason := "ledger claim failed: " + claimErr.Error()
+			if _, err := e.Store.RequeueFenced(ctx, t.TicketID, t.Epoch, reason, e.retryBackoff(), false); err != nil {
+				return res, err
+			}
+			res.Requeued++
+			res.Errors = append(res.Errors, reason)
+			break
 		} else if claimRes.Status == dispatch.ClaimDuplicate || claimRes.Status == dispatch.ClaimAdopted {
 			reason := "dispatch ledger duplicate: " + t.DispatchID
 			if _, err := e.Store.RequeueFenced(ctx, t.TicketID, t.Epoch, reason, 0, true); err != nil {
@@ -797,8 +882,18 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 		}
 
 		reserved := false
+		reservedID := ""
 		if reserver != nil {
-			if rerr := reserver.ReserveInflight(ctx, slot.Backend, t.EstMB); rerr != nil {
+			var rerr error
+			if binder, ok := reserver.(InflightBinderReserver); ok {
+				rerr = binder.ReserveInflightFor(ctx, slot.Backend, t.DispatchID, t.EstMB)
+				if rerr == nil {
+					reservedID = t.DispatchID
+				}
+			} else {
+				rerr = reserver.ReserveInflight(ctx, slot.Backend, t.EstMB)
+			}
+			if rerr != nil {
 				res.Errors = append(res.Errors, "inflight reserve warning: "+rerr.Error())
 			} else {
 				reserved = true
@@ -830,7 +925,13 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 			if !unknown && reserved {
 				// A definite failure did not consume the slot; unknown may
 				// still be running and is left to the reservation TTL.
-				if rerr := reserver.ReleaseInflight(ctx, slot.Backend); rerr != nil {
+				var rerr error
+				if binder, ok := reserver.(InflightBinderReserver); ok && reservedID != "" {
+					rerr = binder.ReleaseInflightFor(ctx, slot.Backend, reservedID)
+				} else {
+					rerr = reserver.ReleaseInflight(ctx, slot.Backend)
+				}
+				if rerr != nil {
 					res.Errors = append(res.Errors, "inflight release warning: "+rerr.Error())
 				}
 			}
@@ -889,6 +990,51 @@ func (e *Engine) tick(ctx context.Context, requireTrigger bool) (TickResult, err
 		res.ActiveSlots = active
 	}
 	return res, nil
+}
+
+// releaseTerminalInflight frees id-bound in-flight reservations whose ticket
+// already reached a terminal state (completed/failed/cancelled/expired). It is
+// the single terminal funnel for every path that ends a ticket, including a
+// Complete performed by another process while this one was idle.
+//
+// unknown is deliberately NOT terminal: the dispatch may still be running and
+// releasing its reservation early would over-dispatch. Its reservation stays
+// until the TTL fallback (60s) and the ticket is never auto-resent.
+func (e *Engine) releaseTerminalInflight(ctx context.Context, res *TickResult) {
+	reconciler, ok := e.reserver().(InflightReconciler)
+	if !ok {
+		return
+	}
+	for backend, ids := range reconciler.InflightIDs() {
+		for _, id := range ids {
+			t, err := e.Store.Get(ctx, id)
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					// Ticket is gone: the reservation is an orphan, free it.
+					if rerr := reconciler.ReleaseInflightFor(ctx, backend, id); rerr != nil {
+						res.Errors = append(res.Errors, "inflight release warning: "+rerr.Error())
+					}
+				}
+				continue
+			}
+			if !terminalTicketState(t.State) {
+				continue
+			}
+			if rerr := reconciler.ReleaseInflightFor(ctx, backend, id); rerr != nil {
+				res.Errors = append(res.Errors, "inflight release warning: "+rerr.Error())
+			}
+		}
+	}
+}
+
+// terminalTicketState reports ticket states that can no longer consume a
+// slot. unknown is excluded on purpose (ambiguous outcome, may still run).
+func terminalTicketState(state string) bool {
+	switch state {
+	case StateCompleted, StateFailed, StateCancelled, StateExpired:
+		return true
+	}
+	return false
 }
 
 // pollInboxWake runs one watcher Poll for this tick. It never fails the

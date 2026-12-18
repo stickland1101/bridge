@@ -201,7 +201,7 @@ type dispatchStatus struct {
 }
 
 // dispatchState 由 ledger 事件 + 收据判定 dispatch 状态。
-// 终结只认 receipt/abandoned 行；started 之后出现 turn_end 且无收据
+// 终结认 receipt/abandoned/settled 行；started 之后出现 turn_end 且无收据
 // 说明会话已结束但未完成（rejected/error），不是 running。
 func dispatchState(events []dispatch.Event, rcpt *dispatch.Receipt) string {
 	if rcpt != nil {
@@ -225,7 +225,10 @@ func dispatchState(events []dispatch.Event, rcpt *dispatch.Receipt) string {
 		return "unknown"
 	}
 	for _, e := range events[lastStarted+1:] {
-		if e.Kind == dispatch.KindTurnEnd {
+		switch e.Kind {
+		case dispatch.KindSettled:
+			return "settled"
+		case dispatch.KindTurnEnd:
 			return "ended-no-receipt"
 		}
 	}

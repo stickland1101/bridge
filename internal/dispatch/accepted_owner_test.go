@@ -43,9 +43,15 @@ func TestClaimDoesNotReapAcceptedOwner(t *testing.T) {
 			t.Fatalf("accepted 行被下一进程误判 abandoned：%+v", e)
 		}
 	}
-	// 未终结的 accepted 行仍然可查（dispatch show / 幂等判据）。
-	if ev, err := UnfinishedStarted(p, "keep-accepted-1"); err != nil || ev == nil {
-		t.Fatalf("accepted 行应仍可查：ev=%+v err=%v", ev, err)
+	// accepted 行本身仍保留在 ledger（不被重写成 abandoned）。
+	accepted := false
+	for _, e := range events {
+		if e.Kind == KindAccepted {
+			accepted = true
+		}
+	}
+	if !accepted {
+		t.Fatalf("accepted 行应保留：events=%+v", events)
 	}
 }
 
