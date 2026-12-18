@@ -153,7 +153,8 @@ RUN chmod 0755 /usr/local/bin/bridge /usr/local/bin/entrypoint /usr/local/bin/he
 #   注意：只拷包体不够，依赖（@agentclientprotocol/sdk 等）是 node_modules
 #   下的平级包，必须一起拷到 pi-acp-pkg/node_modules，否则运行时报
 #   ERR_MODULE_NOT_FOUND（2026-11-23 切 compose 后 pi 会话起不来就是这个原因）。
-#   另外 dist/index.js 会被 MCP 补丁版覆盖（见下面的 COPY，sha 5dfa177d）。
+#   另外 dist/index.js 会被 MCP 补丁版覆盖（见下面的 COPY + ARG
+#   PI_ACP_PATCHED_DIST_SHA256；权威 sha 在 deploy/pi-acp-dist-sync.json）。
 # 路径 /opt/bridge/*：需同步把 BRIDGE_ROOTS 加上 /opt/bridge（executor.env），
 # 否则 bridge 后端会以 403 拒绝该 adapter 路径。
 # pi CLI（/usr/local/bin/pi）仍由宿主挂载提供（与 node/python 同属 agent 运行时）。
@@ -175,16 +176,21 @@ RUN mkdir -p /opt/bridge/acp-bun /opt/bridge/pi-acp-pkg \
     && node --check /opt/bridge/pi-acp-pkg/dist/index.js \
     && chmod -R a+rX /opt/bridge
 
-# pi-acp MCP patch (2026-11-23, other chat): pristine pi-acp@0.0.35 accepts MCP
-# servers in ACP params but never wires them to pi (it stores mcpServers and
-# never reads them). The pre-built patched dist (sha256 5dfa177d...) replaces the
-# pristine one: it writes session stdio MCP servers to <cwd>/.pi/mcp.json with
-# "exposure": "direct" and spawns pi with --approve. Build context file
-# deploy/docker/pi-acp-mcp-patched-dist.js is that built dist. The two greps
-# below fail the build if the patch marker is ever lost.
+# pi-acp MCP + silent-length patch: pristine pi-acp@0.0.35 accepts MCP servers
+# in ACP params but never wires them to pi (it stores mcpServers and never
+# reads them), and old dist lacked the stopReason=length -> max_tokens mapping
+# (JS-layer degradation). The pre-built patched dist (sha256 63afc889...,
+# canonical in deploy/pi-acp-dist-sync.json) replaces the pristine one: it
+# writes session stdio MCP servers to <cwd>/.pi/mcp.json with "exposure":
+# "direct" and spawns pi with --approve. Build context file is the source-level
+# path consumed here; sha256sum + marker greps fail the build on any drift.
+ARG PI_ACP_PATCHED_DIST_SHA256=63afc889e56889e5b3f7a2f39410e7a65e61f3578ddf90e68cde452106fc1a06
 COPY deploy/docker/pi-acp-mcp-patched-dist.js /opt/bridge/pi-acp-pkg/dist/index.js
-RUN grep -q "mcp.json" /opt/bridge/pi-acp-pkg/dist/index.js \
+RUN echo "${PI_ACP_PATCHED_DIST_SHA256}  /opt/bridge/pi-acp-pkg/dist/index.js" | sha256sum -c - \
+    && grep -q "mcp.json" /opt/bridge/pi-acp-pkg/dist/index.js \
     && grep -q -- "--approve" /opt/bridge/pi-acp-pkg/dist/index.js \
+    && grep -q "turnLength" /opt/bridge/pi-acp-pkg/dist/index.js \
+    && grep -q "max_tokens" /opt/bridge/pi-acp-pkg/dist/index.js \
     && node --check /opt/bridge/pi-acp-pkg/dist/index.js \
     && chmod 0755 /opt/bridge/pi-acp-pkg/dist/index.js \
     && chmod -R a+rX /opt/bridge/pi-acp-pkg
