@@ -33,7 +33,11 @@ d92ede169a69033501c5eed1471aa666e6904a9a	refs/heads/fix/cooldown-reprobe-deadloc
 
 - 6085 分支名 `fix/quarantine-instance-key-rebase-20261218` 在远端 heads 中**不存在**；
   其提交 `5f3a820` 仍存在，挂在 `refs/pull/35/head`。
-- 其余头部：`main=b4ce142`，`beta=5960c7b`。
+- 其余头部：`main=b4ce142`，`beta=5960c7b`（快照时）。
+- 15:40 UTC 推送前复核：并发其他 lane 将 `beta` 从 `5960c7b` 推进到
+  `78d64cf`（无关 batch 合并，非本 lane 动作）；重新 fetch 后 `main=b4ce142`
+  不变，`5f3a820`/`main` 仍是 `78d64cf` 祖先，`e76a787`/`d92ede1` 仍不是
+  beta 祖先；下文判定对最新 `beta=78d64cf` 同样成立。
 
 ## 祖先与重叠判定
 
