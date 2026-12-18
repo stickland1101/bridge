@@ -18,7 +18,7 @@ import (
 //
 // The command never force-pushes and never deletes protected refs. Exit
 // codes: 0 deleted/verified absent, 2 refused (protected/not merged),
-// 4 delete denied by capability (reportable pending cleanup), 1 hard failure.
+// 4 delete denied fail-closed by broker policy (reportable pending cleanup), 1 hard failure.
 func cmdBranch(args []string) {
 	os.Exit(branchMain(args, os.Stdout, os.Stderr))
 }

@@ -399,9 +399,11 @@ func copyResponseHeaders(dst, src http.Header) {
 // authorized lane ref may be created and then advanced by fast-forward for
 // the life of the capability.
 //
-// A zero new OID requires an explicit Delete grant for this entry and ref.
-// checkAncestry additionally proves that the live source tip is merged into
-// the live beta tip before anything is sent upstream.
+// A zero new OID passes only the static merged-source gate (fix/feat source
+// ref inside the capability's push scope, never main/master/beta or
+// backup/live patterns). It does not need Grant.Delete; checkAncestry
+// additionally proves that the live source tip is merged into the live beta
+// tip before anything is sent upstream.
 func (g *GitRelay) checkPushCommand(cap *Capability, rt *gitRoute, cmd pushCommand) *Denial {
 	if d := cap.Authorize(g.store.now(), rt.entryName, rt.repo, OpPush, cmd.Ref); d != nil {
 		return d

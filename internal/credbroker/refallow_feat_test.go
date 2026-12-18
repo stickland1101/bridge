@@ -129,7 +129,7 @@ func TestFeatPushAuthorizationMatrix(t *testing.T) {
 	}{
 		{"create feat", pushCommand{Old: oidCreateOld, New: oidTipA, Ref: "refs/heads/feat/y"}, ""},
 		{"ff update feat", pushCommand{Old: oidTipA, New: oidTipB, Ref: "refs/heads/feat/y"}, ""},
-		{"delete feat needs grant", pushCommand{Old: oidTipA, New: oidCreateOld, Ref: "refs/heads/feat/y"}, CodeDeleteDenied},
+		{"delete feat candidate passes static gate", pushCommand{Old: oidTipA, New: oidCreateOld, Ref: "refs/heads/feat/y"}, ""},
 		{"main denied", pushCommand{Old: oidCreateOld, New: oidTipA, Ref: "refs/heads/main"}, CodeProtectedRef},
 		{"release denied", pushCommand{Old: oidCreateOld, New: oidTipA, Ref: "refs/heads/release/x"}, CodeScopeExceeded},
 	} {
@@ -206,7 +206,7 @@ func TestE2EFeatCreateUpdateAndDeniedMatrix(t *testing.T) {
 	deny("outside ref_allow", CodeScopeExceeded, func() (string, error) {
 		return pushRelay(e.url, "refs/heads/release/x")
 	})
-	deny("delete feat without grant", CodeDeleteDenied, func() (string, error) {
+	deny("delete unmerged feat", CodeDeleteDenied, func() (string, error) {
 		return e.run(work, append(authArgs(e.token), "push", "-q", "origin", "--delete", featRef)...)
 	})
 	if got := e.bareRev(featRef); got != updateTip {

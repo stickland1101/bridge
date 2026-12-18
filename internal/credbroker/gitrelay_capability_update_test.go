@@ -53,9 +53,10 @@ func mustIssueCap(t *testing.T, grants []Grant) (*Store, *Capability) {
 // TestCheckPushCommandCreateUpdateMatrix pins the policy-level matrix:
 // create (old == zero) and update (old == tip) are both authorized for an
 // admitted lane ref; main/beta direct pushes are protected-ref. Deletion is
-// admitted at this static gate only with a delete grant for fix/feat source
-// refs (merge ancestry is checked next in checkAncestry), and protected/other
-// refs are delete-denied (or protected-ref when Authorize sees them first).
+// admitted at this static gate for fix/feat source refs without requiring a
+// Delete grant (merge ancestry is checked next in checkAncestry), and
+// protected/other refs are delete-denied (or protected-ref when Authorize sees
+// them first).
 // Non-fast-forward/force is an ancestry decision, not a policy one, and is
 // covered end-to-end by TestE2EDenyMatrix and TestE2EThinPackPushAncestry.
 func TestCheckPushCommandCreateUpdateMatrix(t *testing.T) {
@@ -82,8 +83,8 @@ func TestCheckPushCommandCreateUpdateMatrix(t *testing.T) {
 		{"direct beta no grant", pushCommand{Old: oidTipA, New: oidTipB, Ref: "refs/heads/beta"}, CodeProtectedRef},
 		{"create main", pushCommand{Old: oidCreateOld, New: oidTipA, Ref: "refs/heads/main"}, CodeProtectedRef},
 		{"outside allow", pushCommand{Old: oidCreateOld, New: oidTipA, Ref: "refs/heads/release/v1"}, CodeScopeExceeded},
-		{"delete fix without grant", pushCommand{Old: oidTipA, New: oidCreateOld, Ref: "refs/heads/fix/x"}, CodeDeleteDenied},
-		{"delete feat without grant", pushCommand{Old: oidTipA, New: oidCreateOld, Ref: "refs/heads/feat/y"}, CodeDeleteDenied},
+		{"delete fix candidate without grant", pushCommand{Old: oidTipA, New: oidCreateOld, Ref: "refs/heads/fix/x"}, ""},
+		{"delete feat candidate with delete false", pushCommand{Old: oidTipA, New: oidCreateOld, Ref: "refs/heads/feat/y"}, ""},
 		{"delete investigate denied", pushCommand{Old: oidTipA, New: oidCreateOld, Ref: "refs/heads/investigate/z"}, CodeScopeExceeded},
 		{"delete main no grant", pushCommand{Old: oidTipA, New: oidCreateOld, Ref: "refs/heads/main"}, CodeProtectedRef},
 		{"delete crawl non-source", pushCommand{Old: oidTipA, New: oidCreateOld, Ref: "refs/heads/crawl/w"}, CodeDeleteDenied},
@@ -171,8 +172,11 @@ func TestE2EMergeSecondParentFFUpdateToFixBranch(t *testing.T) {
 // merged into beta the source branch deletes with a normal delete-less lane
 // capability; protected refs stay refused.
 func TestE2EDeletePolicy(t *testing.T) {
-	t.Run("unmerged source is delete-denied", func(t *testing.T) {
+	t.Run("unmerged source is delete-denied; merged deletes with ordinary capability", func(t *testing.T) {
 		e := newE2E(t, defaultE2EGrants())
+		if e.cap.Grants[0].Delete {
+			t.Fatal("default lane capability must not carry Delete")
+		}
 		work := e.clone("work")
 		e.mustRun(work, "checkout", "-q", "-b", "fix/del-me")
 		e.commit(work, "DEL.md", "del\n", "del")
@@ -180,13 +184,24 @@ func TestE2EDeletePolicy(t *testing.T) {
 			t.Fatalf("create: %v\n%s", err, out)
 		}
 		if out, err := e.run(work, append(authArgs(e.token), "push", "-q", "origin", "--delete", "refs/heads/fix/del-me")...); err == nil {
-			t.Fatalf("delete without grant must fail:\n%s", out)
+			t.Fatalf("delete unmerged source must fail:\n%s", out)
 		}
 		if ev := e.lastDeny(); ev == nil || ev.Code != string(CodeDeleteDenied) || ev.Scope != "refs/heads/fix/del-me" {
 			t.Fatalf("want delete-denied on fix/del-me, got %+v", ev)
 		}
 		if e.bareRev("refs/heads/fix/del-me") == "" {
-			t.Fatal("ref deleted despite denial")
+			t.Fatal("unmerged ref deleted despite denial")
+		}
+		// Merge the source into beta on the trusted side; the same
+		// delete-less lane capability can now remove the merged source.
+		e.mustRun(work, "checkout", "-q", "-b", "beta", "origin/main")
+		e.mustRun(work, "merge", "-q", "--no-ff", "-m", "merge fix/del-me into beta", "fix/del-me")
+		e.mustRun(work, "push", "-q", e.bare, "HEAD:refs/heads/beta")
+		if out, err := e.run(work, append(authArgs(e.token), "push", "-q", "origin", "--delete", "refs/heads/fix/del-me")...); err != nil {
+			t.Fatalf("delete merged fix ref with ordinary capability: %v\n%s", err, out)
+		}
+		if got := e.bareRev("refs/heads/fix/del-me"); got != "" {
+			t.Fatalf("upstream ref still at %s after merged delete", got)
 		}
 	})
 

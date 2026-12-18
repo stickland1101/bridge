@@ -146,11 +146,12 @@ func (b *BundlePush) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A bundle cannot carry a deletion, so a credential-less lane expresses
 	// one as an empty-body request with X-Cred-Delete set. It is judged by
-	// exactly the relay's deletion policy (capability scope above, explicit
-	// delete and source-namespace gates, merged-into-beta ancestry proof in
-	// deleteRef) — never by the bundle bytes, which are not even read. Any
-	// value other than "false"/"0" counts as a delete request, matching the
-	// header's long-standing trigger semantics.
+	// exactly the relay's deletion policy (capability scope above, static
+	// source-namespace/protected gates, and merged-into-beta ancestry proof in
+	// deleteRef); no explicit Delete grant is required — never by the bundle
+	// bytes, which are not even read. Any value other than "false"/"0" counts
+	// as a delete request, matching the header's long-standing trigger
+	// semantics.
 	isDelete := false
 	if v := strings.TrimSpace(r.Header.Get(bundleHeaderDelete)); v != "" && !strings.EqualFold(v, "false") && v != "0" {
 		isDelete = true

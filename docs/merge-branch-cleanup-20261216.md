@@ -67,11 +67,13 @@ bridge branch cleanup \
 
 cred broker 的常规 lane capability（lease/dispatch 发放）不含 Delete grant，
 但删除merged源分支不以该 grant 为门：relay（及 bundle 面）允许删除
-`fix/*`、`feat/*`、`investigate/*` 源分支，前提是其live tip被证明为live
-`beta` tip的祖先（capability的ref_allow/受保护ref校验照常）。此时
-`delete-denied` 只剩 fail-closed 的情形：源namespace不符、受保护ref、未合入
-beta 或合入无法证明（protected ref在部分路径返回 `protected-ref`，HTTP层
-表现为403）。这不是 merge 失败，处置如下：
+`fix/*`、`feat/*` 源分支（当前默认 lane 写范围），前提是其live tip被证明为
+live `beta` tip的祖先（capability的ref_allow/受保护ref校验照常）。显式
+Delete grant 不会放宽此边界。此时 `delete-denied` 只剩 fail-closed 的情形：
+源namespace不符、受保护ref（`main`/`master`/`beta` 及与 branchcleanup 对齐的
+`backup*`/`*-backup*`/`live*` 模式）、未合入 beta 或合入无法证明（protected
+ref在部分路径返回 `protected-ref`，HTTP层表现为403）。这不是 merge 失败，
+处置如下：
 
 1. **保留分支**：不要改用 force push、不要改走静态 PAT、不要要求放宽
    capability；`bridge branch cleanup` 已把 `status=pending-delete-denied`、
@@ -83,10 +85,10 @@ beta 或合入无法证明（protected ref在部分路径返回 `protected-ref`�
    - `ls-remote` 复核结果（仍存在时的 tip，或删除后的空输出）；
    - `pending_cleanup: <source_ref>（控制面清理清单）`。
 3. **lane_notify**：立即发一条 `kind=milestone` 事件，`marker` 使用工具返回的
-   `BRANCH-DELETE-PENDING <ref> code=<denial>`，`summary` 写明「capability 无
-   delete 权限，分支保留，交控制面清理」。若该任务把「删源分支完成」列为
-   done 的硬门禁，则改发 `kind=blocked` 并在收到控制面清理确认前不写 done；
-   否则 merge 本身可结算，但 pending 条目必须保留在报告中。
+   `BRANCH-DELETE-PENDING <ref> code=<denial>`，`summary` 写明「删除被
+   fail-closed 策略拒绝，分支保留，按上述边界处置/交控制面复核」。若该任务把
+   「删源分支完成」列为 done 的硬门禁，则改发 `kind=blocked` 并在收到控制面
+   清理确认前不写 done；否则 merge 本身可结算，但 pending 条目必须保留在报告中。
 4. **控制面清理交接**：supervisor/控制面用具备删除权限的凭据（或 admin 流程）
    先复核源分支 tip 已是合入目标的祖先，再执行删除并用 `ls-remote --heads`
    复核不存在；受保护分支（`main`/`master`/`beta`/`backup*`/`live*`）一律排除。

@@ -396,8 +396,11 @@ func deletableSourceRef(ref string) bool {
 // protected push refs; backup/live mirror the branch-cleanup keep patterns so
 // cleanup tooling and the relay agree on what is protected.
 var protectedDeletePatterns = []string{
-	"backup", "backup/*", "backup-*",
-	"live", "live/*", "live-*",
+	"main", "master", "beta",
+	"backup", "backup/*", "backup-*", "backup_*",
+	"*-backup", "*-backup-*", "*-backup.*",
+	"*_backup", "*_backup-*",
+	"live", "live/*", "live-*", "live_*",
 }
 
 func protectedDelete(ref string) bool {
@@ -695,20 +698,31 @@ func (c *Capability) Authorize(now time.Time, entry, repo, op, ref string) *Deni
 		Hint: "ref is outside ref_allow or the lane policy"}
 }
 
-// checkDeleteGrant is used by both relays after scoped push authorization.
-// It uses the same entry grant, not an unrelated grant's delete flag. The
-// callers must additionally prove ancestry against the live beta tip.
+// checkDeleteGrant is the static deletion gate used by both relays after
+// scoped push authorization (and by tests): only fix/feat source branches
+// inside the capability's push scope survive it. It deliberately does not
+// require Grant.Delete: the merge-lane cleanup path uses the ordinary
+// delete-less lane capability, and checkAncestry still has to prove the live
+// source tip is an ancestor of the live beta tip before any deletion reaches
+// upstream. A missing/mismatched grant, ref_deny or protected/other namespace
+// fails closed here. Explicit Delete grants never widen this gate.
 func (c *Capability) checkDeleteGrant(entry, ref string) *Denial {
 	if protectedDelete(ref) || !deletableSourceRef(ref) {
 		return &Denial{Code: CodeDeleteDenied, Entry: entry, Op: OpPush, Scope: ref,
 			Hint: "ref deletion is limited to merged fix/feat source branches; protected refs are never deletable"}
 	}
 	g := c.grant(entry)
-	if g != nil && g.Delete && matchAnyRef(g.RefAllow, ref) {
-		return nil
+	if g == nil || !containsOp(g.Ops, OpPush) || !matchAnyRef(g.RefAllow, ref) {
+		return &Denial{Code: CodeDeleteDenied, Entry: entry, Op: OpPush, Scope: ref,
+			Hint: "ref deletion is outside the capability's push scope"}
 	}
-	return &Denial{Code: CodeDeleteDenied, Entry: entry, Op: OpPush, Scope: ref,
-		Hint: "ref deletion requires an explicit delete grant for this push"}
+	for _, pat := range g.RefDeny {
+		if matchRef(pat, ref) {
+			return &Denial{Code: CodeDeleteDenied, Entry: entry, Op: OpPush, Scope: ref,
+				Hint: "ref deletion matches ref_deny"}
+		}
+	}
+	return nil
 }
 
 func matchAnyRef(patterns []string, ref string) bool {

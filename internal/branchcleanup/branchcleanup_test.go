@@ -204,7 +204,7 @@ func TestCleanupDeleteDeniedIsReportablePending(t *testing.T) {
 		ok(""),
 		step(CmdResult{
 			ExitCode: 128,
-			Stderr:   "remote: {\"code\":\"delete-denied\",\"hint\":\"ref deletion requires a delete grant\"}\nfatal: unable to access 'https://example/repo.git': The requested URL returned error: 403\n",
+			Stderr:   "remote: {\"code\":\"delete-denied\",\"hint\":\"source branch is not merged into live beta\"}\nfatal: unable to access 'https://example/repo.git': The requested URL returned error: 403\n",
 		}),
 		ok(lsLine(oidA, "refs/heads/fix/topic")),
 	}}

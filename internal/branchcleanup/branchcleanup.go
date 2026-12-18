@@ -5,12 +5,12 @@
 // verify with ls-remote that the ref is gone. The merge proof is checked
 // against the live integration tip advertised by ls-remote (fetching missing
 // objects when needed), never a stale local branch ref. Protected branches
-// (main, master, beta, backup*, *-backup*, live*) are never deleted. Most lane capabilities
-// can create/update refs but cannot delete them (the broker answers
-// delete-denied / protected-ref); that is a reportable pending cleanup, not
-// a reason to force-push or weaken policy. Hard failures (delete failed,
-// verification still sees the ref) are blocking and must be reported through
-// lane_notify.
+// (main, master, beta, backup*, *-backup*, live*) are never deleted. A broker
+// refusal (delete-denied / protected-ref) is fail-closed — source namespace,
+// protection, unmerged source or missing live integration tip — and is a
+// reportable pending cleanup, not a reason to force-push or weaken policy.
+// Hard failures (delete failed, verification still sees the ref) are blocking
+// and must be reported through lane_notify.
 package branchcleanup
 
 import (
@@ -310,7 +310,7 @@ func Cleanup(ctx context.Context, opts Options) (Result, error) {
 		}
 		if status == StatusPendingDeleteDenied {
 			res.ReportMarker = "BRANCH-DELETE-PENDING " + sourceRef + " code=" + denial
-			res.ReportAction = "capability cannot delete refs: keep the branch, add 合入后删源分支 PENDING entry to the settlement report, notify lane_notify milestone (or blocked if deletion gates done), and hand off to control-plane cleanup; never force"
+			res.ReportAction = "deletion refused by fail-closed policy (source namespace/protection/unmerged or unavailable live beta, or credential denial): keep the branch, add 合入后删源分支 PENDING entry to the settlement report, notify lane_notify milestone (or blocked if deletion gates done), and hand off to control-plane cleanup; never force"
 			return res, nil
 		}
 		res.ReportMarker = "BRANCH-DELETE-FAILED " + sourceRef + " code=" + denial

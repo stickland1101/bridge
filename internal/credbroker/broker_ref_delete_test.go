@@ -69,8 +69,6 @@ func TestE2EMergedSourceBranchDeleteAuthorization(t *testing.T) {
 	}
 	deleteGrant := Grant{Entry: "git/test", Ops: []string{OpPush}, RefAllow: DefaultLaneRefAllow(), Delete: true}
 	deleteToken := issueFor([]Grant{deleteGrant})
-	otherEntry := deleteGrant
-	otherEntry.Entry = "git/other"
 	outside := deleteGrant
 	outside.RefAllow = []string{"refs/heads/fix/other"}
 	mergeToken := issueFor([]Grant{{Entry: "git/test", Ops: []string{OpPush}, MergeRef: MergeRefBeta}})
@@ -78,8 +76,6 @@ func TestE2EMergedSourceBranchDeleteAuthorization(t *testing.T) {
 		name, token, ref string
 		want             DenialCode
 	}{
-		{"merged without delete", e.token, merged, CodeDeleteDenied},
-		{"delete on another entry", issueFor(append(DefaultGrants("git/test"), otherEntry)), merged, CodeDeleteDenied},
 		{"delete outside scope", issueFor([]Grant{outside}), merged, CodeScopeExceeded},
 		{"unmerged even with delete", deleteToken, unmerged, CodeDeleteDenied},
 		{"main with delete", deleteToken, "refs/heads/main", CodeProtectedRef},
@@ -101,10 +97,11 @@ func TestE2EMergedSourceBranchDeleteAuthorization(t *testing.T) {
 			}
 		})
 	}
-	// Without a live beta, even a source previously merged cannot be deleted.
+	// Without a live beta, even a source previously merged cannot be deleted,
+	// including with an ordinary delete-less lane capability.
 	tip := e.bareRev(MergeRefBeta)
 	e.mustRun(e.bare, "update-ref", "-d", MergeRefBeta)
-	if out, err := e.run(work, append(authArgs(deleteToken), "push", "-q", "origin", "--delete", merged)...); err == nil {
+	if out, err := e.run(work, append(authArgs(e.token), "push", "-q", "origin", "--delete", merged)...); err == nil {
 		t.Fatalf("delete without a live beta unexpectedly allowed: %s", out)
 	}
 	if ev := e.lastDeny(); ev == nil || ev.Code != string(CodeDeleteDenied) || ev.Scope != merged {
@@ -115,9 +112,60 @@ func TestE2EMergedSourceBranchDeleteAuthorization(t *testing.T) {
 	}
 	e.mustRun(e.bare, "update-ref", MergeRefBeta, tip)
 	for _, ref := range []string{merged, feat} {
-		if out, err := e.run(work, append(authArgs(deleteToken), "push", "-q", "origin", "--delete", ref)...); err != nil || e.bareRev(ref) != "" {
-			t.Fatalf("explicit merged delete for %s: %v\n%s", ref, err, out)
+		if e.cap.Grants[0].Delete {
+			t.Fatal("default lane capability must not carry Delete")
+		}
+		if out, err := e.run(work, append(authArgs(e.token), "push", "-q", "origin", "--delete", ref)...); err != nil || e.bareRev(ref) != "" {
+			t.Fatalf("ordinary merged delete for %s: %v\n%s", ref, err, out)
 		}
 	}
 	assertNoSecrets(t, e.auditFn, deleteToken, os.Getenv("CREDBROKER_TEST_UPSTREAM_TOKEN"))
+	assertNoSecrets(t, e.auditFn, e.token, os.Getenv("CREDBROKER_TEST_UPSTREAM_TOKEN"))
+}
+
+func TestProtectedDeletePatternsMirrorBranchCleanup(t *testing.T) {
+	cap := refPolicyCapability([]string{"refs/heads/*"}, false, nil)
+	cap.Grants[0].Delete = true
+	for _, ref := range []string{
+		"refs/heads/main", "refs/heads/master", "refs/heads/beta",
+		"refs/heads/backup", "refs/heads/backup/20261215", "refs/heads/backup-before-hygiene",
+		"refs/heads/backup_20261215",
+		"refs/heads/colab-lab-backup", "refs/heads/colab-lab-backup-20261207",
+		"refs/heads/colab-lab-backup-20261207-local", "refs/heads/colab-lab-backup.epoch",
+		"refs/heads/local_backup", "refs/heads/local_backup-20261207",
+		"refs/heads/live", "refs/heads/live/prod-20261215", "refs/heads/live-old",
+		"refs/heads/live_20261215",
+	} {
+		if !protectedDelete(ref) {
+			t.Fatalf("%q must be protected from deletion", ref)
+		}
+		if d := cap.checkDeleteGrant("git/test", ref); d == nil || d.Code != CodeDeleteDenied {
+			t.Fatalf("delete %q = %+v, want %s", ref, d, CodeDeleteDenied)
+		}
+	}
+	for _, ref := range []string{"refs/heads/fix/x", "refs/heads/feat/y"} {
+		if protectedDelete(ref) {
+			t.Fatalf("%q must be a deletable source candidate", ref)
+		}
+		if d := cap.checkDeleteGrant("git/test", ref); d != nil {
+			t.Fatalf("delete candidate %q denied at static gate: %+v", ref, d)
+		}
+	}
+}
+
+func TestDeleteCandidateDoesNotNeedDeleteFlag(t *testing.T) {
+	cap := refPolicyCapability(DefaultLaneRefAllow(), false, nil)
+	for _, ref := range []string{"refs/heads/fix/x", "refs/heads/feat/y"} {
+		if d := cap.checkDeleteGrant("git/test", ref); d != nil {
+			t.Fatalf("ordinary lane delete candidate %q denied at static gate: %+v", ref, d)
+		}
+	}
+	for _, ref := range []string{
+		"refs/heads/main", "refs/heads/beta", "refs/heads/backup-20261207",
+		"refs/heads/crawl/w",
+	} {
+		if d := cap.checkDeleteGrant("git/test", ref); d == nil || d.Code != CodeDeleteDenied {
+			t.Fatalf("delete %q = %+v, want %s", ref, d, CodeDeleteDenied)
+		}
+	}
 }

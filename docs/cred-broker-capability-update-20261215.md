@@ -105,7 +105,7 @@ go vet ./internal/credbroker/   # 无输出
 2. 越权仍拒：force/non-FF、`main` 直推、`beta` 无 merge grant 直推、
    无 Delete grant 删除，期望保持上述拒绝码。
 
-## 操作侧清理（2026-12-16）
+## 操作侧清理（2026-12-16 历史观察，已被下文 2026-12-18 根修复更新覆盖）
 
 常规 lane capability（lease/dispatch 发放路径）仍不含 Delete grant，因此
 merge lane 合入后删除源分支时会得到 `delete-denied`（或 protected ref 的
@@ -114,3 +114,31 @@ merge lane 合入后删除源分支时会得到 `delete-denied`（或 protected 
 `report_marker`，在结算报告「合入后删源分支」节和 `lane_notify` 中上报，由
 控制面用具备删除权限的凭据清理；不得 force push 或放宽 capability。协议见
 `docs/merge-branch-cleanup-20261216.md`。
+
+
+## 当前删除策略（2026-12-18 根修复，覆盖上文 2026-12-16 观察）
+
+上文把常规 lane capability 删除 merged 源分支得到 `delete-denied` 记为
+预期行为，这是 `fcf4b56` 把删除额外绑定到显式 `Grant.Delete` 后与
+`docs/merge-branch-cleanup-20261216.md` 产生的回归：merge lane 的
+lease/dispatch 发放路径本就不发放 Delete grant，导致所有合入后的源分支清理
+都 403。
+
+当前实现恢复并收紧了安全删除路径：
+
+- 常规无 Delete grant 的 lane capability 可删除**已由 live ancestry 证明合入
+  live beta** 的 `fix/*`、`feat/*` 源分支（capability 的 entry/ops/ref_allow/
+  ref_deny 校验照常执行）；不需要 force，不改变 ref 更新/合并授权。
+- `Grant.Delete` 不再是删除必要条件，且不会放宽任何边界；显式 Delete grant
+  的 keystore/lease/dispatch 发放限制保留。
+- 静态保护：`main`/`master`/`beta` 以及 backup/live 模式
+  （`backup`、`backup/*`、`backup-*`、`backup_*`、`*-backup*`、`*_backup*`、
+  `live`、`live/*`、`live-*`、`live_*`，与 branchcleanup keep patterns 对齐）
+  永不删除；非 `fix/*`/`feat/*` namespace（含 `crawl/*`、`investigate/*`）
+  永不删除。
+- fail-closed：live source/beta 缺失、未合入、ancestry walk 无法证明、pack/
+  fetch/index 错误、capability entry/scope/ref_deny 不符，全部拒绝且不修改
+  上游；bundle 面使用相同静态门 + `deleteRef` 的 live ancestry/expect 证明。
+- 剩余 `pending-delete-denied` 只用于上述真正的 fail-closed 边界；保持
+  `bridge branch cleanup` 的保留分支/报告/lane_notify/控制面交接路径，不
+  force push、不改走静态 PAT、不放宽 capability。
