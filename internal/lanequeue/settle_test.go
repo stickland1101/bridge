@@ -475,6 +475,29 @@ func TestSettleForeignInboxExternalIsIgnored(t *testing.T) {
 	}
 }
 
+func TestSettleBlockedBeyondGraceBecomesUnknown(t *testing.T) {
+	s, now, st, inbox, tr := newSettleFixture(t)
+	tk := dispatchSettleTicket(t, s, "d-blocked-long", "lane-4b", "ext-blocked-long")
+	*now = now.Add(20 * time.Minute)
+	writeSettleTranscript(t, tr, "pi-remote", "ext-blocked-long", now.Add(-5*time.Minute),
+		`{"k":"update","p":{"sessionUpdate":"tool_call"}}`)
+	writeSettleInbox(t, inbox, "lane-4b", "blocked", 1, now.Add(-time.Minute), "ext-blocked-long")
+	*now = now.Add(61 * time.Minute) // blocked event is now 61m old
+
+	runSettle(t, st)
+	res := runSettle(t, st)
+	if res.Unknown != 1 {
+		t.Fatalf("unknown = %d, want 1 (%+v)", res.Unknown, res)
+	}
+	got := settleTicket(t, s, tk.TicketID)
+	if got.State != StateUnknown {
+		t.Fatalf("state = %s, want unknown", got.State)
+	}
+	if n, err := s.Stats(context.Background()); err != nil || n.Queued != 0 {
+		t.Fatalf("blocked grace was re-queued: stats=%+v err=%v", n, err)
+	}
+}
+
 func TestSettleIsIdempotent(t *testing.T) {
 	s, now, st, inbox, tr := newSettleFixture(t)
 	tk := dispatchSettleTicket(t, s, "d-idem", "lane-12", "ext-idem")
