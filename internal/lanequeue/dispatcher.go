@@ -976,6 +976,16 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration, logf func(stri
 			logf("laneq tick: dispatched=%d expired=%d recovered=%d requeued=%d failed=%d free_slots=%d",
 				len(res.Dispatched), res.Expired, res.Recovered, res.Requeued, res.Failed, res.FreeSlots)
 		}
+		if st := res.Settle; st != nil && (st.Completed+st.Failed+st.Unknown+st.Baseline+st.Live+st.Annotated) > 0 {
+			logf("laneq settle: scanned=%d completed=%d failed=%d unknown=%d baseline=%d live=%d annotated=%d",
+				st.Scanned, st.Completed, st.Failed, st.Unknown, st.Baseline, st.Live, st.Annotated)
+			for _, d := range st.Details {
+				if d.Outcome == "completed" || d.Outcome == "failed" || d.Outcome == "unknown" {
+					logf("laneq settle: %s %s %s tail=%s bytes=%d %s",
+						d.TicketID, d.Outcome, d.Kind, d.Tail, d.Bytes, d.Detail)
+				}
+			}
+		}
 	}
 	tick()
 	t := time.NewTicker(interval)

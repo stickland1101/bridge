@@ -217,6 +217,11 @@ func (st *Settler) settleTicket(ctx context.Context, tk Ticket) (*SettleDecision
 		externalID = strings.TrimSpace(inb.ExternalID)
 		externalSource = "inbox"
 	}
+	if inb.Found && ticketExternal != "" && inb.ExternalID != "" && !strings.EqualFold(inb.ExternalID, ticketExternal) {
+		// The lane's newest event names another dispatch: do not use it as
+		// done/blocked evidence for this ticket.
+		inb = inboxEvidence{}
+	}
 	if laneID == "" || ticketExternal == "" {
 		annotated, err := st.noteBindingMissing(ctx, tk, laneID != "", ticketExternal != "", externalSource)
 		if err != nil {

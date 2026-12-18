@@ -182,8 +182,8 @@ serve    [-once] [-interval 3s] [-dispatch-url URL] [-dispatch-token-env ENV]
          [-settle-spawn-after 15m] [-settle-blocked-grace 60m]
          [-settle-tail-bytes 262144] [-settle-max-tickets 64]
 inbox-wake [-poll] [-json] [-inbox-root DIR] [-inbox-watermark FILE] [-inbox-debounce 60s]
-serve 的 -settle 在每次 tick 用 inbox+转录证据自动终结 dispatched 票据；pause 只停派发不停结算。
          只读查看 lane inbox 唤醒状态（水位/最近事件/待唤醒）；-poll 执行一次轮询并落盘水位
+serve 的 -settle 在每次 tick 用 inbox+转录证据自动终结 dispatched 票据；pause 只停派发不停结算。
 
 默认文件: `+lanequeue.DefaultPath()+`
 派发 token 只从环境变量读取，不落盘、不打印。serve 默认 fail-closed：

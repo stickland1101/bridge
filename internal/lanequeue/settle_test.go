@@ -445,6 +445,36 @@ func TestSettleStaleInboxBeforeDispatchIsIgnored(t *testing.T) {
 	}
 }
 
+func TestSettleForeignInboxExternalIsIgnored(t *testing.T) {
+	s, now, st, inbox, tr := newSettleFixture(t)
+	tk := dispatchSettleTicket(t, s, "d-foreign-inbox", "lane-13", "ext-mine")
+	*now = now.Add(20 * time.Minute)
+	writeSettleTranscript(t, tr, "pi-remote", "ext-mine", now.Add(-2*time.Minute),
+		`{"k":"turn_end","p":{"stopReason":"end_turn"}}`)
+	// Newest lane event names another dispatch: not evidence for this ticket.
+	writeSettleInbox(t, inbox, "lane-13", "done", 2, now.Add(-time.Minute), "ext-other")
+
+	runSettle(t, st)
+	res := runSettle(t, st)
+	if res.Completed != 0 {
+		t.Fatalf("foreign inbox completed ticket: %+v", res)
+	}
+	if got := settleTicket(t, s, tk.TicketID); got.State != StateDispatched {
+		t.Fatalf("foreign inbox terminalized ticket: %+v", got)
+	}
+
+	*now = now.Add(10 * time.Minute)
+	runSettle(t, st)
+	got := settleTicket(t, s, tk.TicketID)
+	if got.State != StateCompleted {
+		t.Fatalf("turn_end without matching inbox = %+v, want completed after quiet", got)
+	}
+	details := strings.Join(settleEventDetails(t, s, tk.TicketID), "\n")
+	if strings.Contains(details, "source=inbox+transcript") {
+		t.Fatalf("foreign inbox was claimed as evidence:\n%s", details)
+	}
+}
+
 func TestSettleIsIdempotent(t *testing.T) {
 	s, now, st, inbox, tr := newSettleFixture(t)
 	tk := dispatchSettleTicket(t, s, "d-idem", "lane-12", "ext-idem")
