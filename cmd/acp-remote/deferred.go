@@ -458,8 +458,13 @@ func (r *acpRunner) queueExhausted(rejected string) (int, string) {
 	msg := fmt.Sprintf("连接期排队预算耗尽（%s）仍未拿到可用租约：%s（trace=%s）",
 		r.waitBudget(r.f), rejected, r.cfg.trace)
 	r.logf("DISPATCH-QUEUE-EXHAUSTED trace=%s %s", r.cfg.trace, msg)
+	blockedData := map[string]any{
+		"error_code":  "dispatch_queue_exhausted",
+		"recoverable": false,
+		"stop_reason": "dispatch_queue_exhausted_blocked",
+	}
 	for _, id := range r.dh.pendingPrompts() {
-		r.writeUpstream(jsonRPCError(id, -32000, msg))
+		r.writeUpstream(jsonRPCErrorData(id, -32000, msg, blockedData))
 	}
 	// 只有 session/new 已经应答、prompt 还没到：给 codeg 一条会话级错误，
 	// 避免它把连接挂在 in_progress 上等 60s。
@@ -473,6 +478,7 @@ func (r *acpRunner) queueExhausted(rejected string) (int, string) {
 	r.stopSessionSync()
 	r.decisionf("spawn", "fail", "dispatch_queue_exhausted", "reason=%s", msg)
 	r.endAttempt(1, msg, "dispatch_queue_exhausted")
+	r.noteMigrationBlocked("dispatch_queue_exhausted", rejected, msg)
 	return 1, msg
 }
 
@@ -682,12 +688,20 @@ func compactJSON(b []byte) []byte {
 
 // jsonRPCError 拼一条错误应答（排队预算耗尽时用）。
 func jsonRPCError(id json.RawMessage, code int, msg string) []byte {
+	return jsonRPCErrorData(id, code, msg, nil)
+}
+
+func jsonRPCErrorData(id json.RawMessage, code int, msg string, data map[string]any) []byte {
 	if len(id) == 0 {
 		id = json.RawMessage("null")
 	}
+	errObj := map[string]any{"code": code, "message": msg}
+	if data != nil {
+		errObj["data"] = data
+	}
 	b, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": id,
-		"error": map[string]any{"code": code, "message": msg},
+		"error": errObj,
 	})
 	return b
 }

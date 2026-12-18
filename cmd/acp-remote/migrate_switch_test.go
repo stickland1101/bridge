@@ -114,7 +114,7 @@ func migrateResult() sessionclient.Result {
 // F2 行为：首目标已被 kill -> 实际发生一次 phase=start 迁到第二目标
 // （而不是一次 start 都没有就 exhausted）。
 func TestMigrateSessionStartsOnSecondTargetWhenFirstDead(t *testing.T) {
-	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "5s")
+	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "500ms")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "10ms")
 	r, tasksFile := testRunner(t, nil)
 	r.cfg.localCwd = t.TempDir()
@@ -160,7 +160,7 @@ func TestMigrateSessionStartsOnSecondTargetWhenFirstDead(t *testing.T) {
 
 // F2：一条健康候选都没有 -> 不写 to=<死租约>，exhausted 带明确原因。
 func TestMigrateSessionAllDeadExhaustedWithReason(t *testing.T) {
-	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "5s")
+	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "250ms")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "10ms")
 	r, tasksFile := testRunner(t, nil)
 	r.cfg.localCwd = t.TempDir()
@@ -174,8 +174,8 @@ func TestMigrateSessionAllDeadExhaustedWithReason(t *testing.T) {
 	if fatal == nil {
 		t.Fatal("无可换租约应 fatal")
 	}
-	if elapsed := time.Since(start); elapsed > 3*time.Second {
-		t.Fatalf("全死候选应立即给出原因，耗时 %s", elapsed)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("全死候选应在有界预算内给出原因，耗时 %s", elapsed)
 	}
 	recs := readTaskPhases(t, tasksFile)
 	var exhausted map[string]any
@@ -203,6 +203,8 @@ func TestMigrateSessionAllDeadExhaustedWithReason(t *testing.T) {
 }
 
 func TestMigrateExhaustionSurfacesACPFrames(t *testing.T) {
+	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "150ms")
+	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "10ms")
 	r, _ := testRunner(t, nil)
 	r.ctx = context.Background()
 	var out bytes.Buffer
