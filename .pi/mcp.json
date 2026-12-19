@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "codeg-mcp": {
+      "command": "/usr/local/bin/codeg-mcp",
+      "exposure": "direct",
+      "args": [
+        "--parent-connection-id",
+        "59525754-a580-418c-83ec-1db8e6c539a4",
+        "--socket-path",
+        "/tmp/codeg-delegation-8.sock",
+        "--token",
+        "eab97ffa-941c-4da6-9d74-6398a6648f70",
+        "--parent-pid",
+        "8",
+        "--features",
+        "feedback,sessions,automations,taskboard,lane",
+        "--custom-agents",
+        "custom:claude-remote,custom:codex-remote,custom:command-code-remote,custom:opencode-remote,custom:pi-kaggle-probe,custom:pi-remote"
+      ]
+    }
+  }
+}
