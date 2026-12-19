@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Pair 是一个前缀映射。
@@ -30,14 +31,43 @@ type Pair struct {
 	To   string
 }
 
-// Mapper 是一组按最长前缀优先的映射。
+// Mapper 是一组按最长前缀优先的映射。pairs 只整体替换、不原地修改，
+// 因此 Reader/Writer 可以在落点从 Linux 迁移到 Windows 时看到新规则，
+// 不必重建输入/输出泵。
 type Mapper struct {
-	pairs []Pair
+	pairs atomic.Pointer[[]Pair]
+}
+
+func (m *Mapper) store(pairs []Pair) {
+	sort.Slice(pairs, func(i, j int) bool {
+		if len(pairs[i].From) != len(pairs[j].From) {
+			return len(pairs[i].From) > len(pairs[j].From)
+		}
+		return pairs[i].From < pairs[j].From
+	})
+	m.pairs.Store(&pairs)
+}
+
+func (m *Mapper) snapshot() []Pair {
+	if m == nil {
+		return nil
+	}
+	if p := m.pairs.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // New 从 path_map 构造映射；reverse=true 时把本地→远端翻成远端→本地。
 func New(pathMap map[string]string, reverse bool) *Mapper {
 	m := &Mapper{}
+	m.Replace(pathMap, reverse)
+	return m
+}
+
+// Replace atomically swaps the mapping. It is safe while readers/writers run.
+func (m *Mapper) Replace(pathMap map[string]string, reverse bool) {
+	pairs := make([]Pair, 0, len(pathMap))
 	for from, to := range pathMap {
 		from, to = cleanPrefix(from), cleanPrefix(to)
 		if from == "" || to == "" || from == to {
@@ -46,24 +76,33 @@ func New(pathMap map[string]string, reverse bool) *Mapper {
 		if reverse {
 			from, to = to, from
 		}
-		m.pairs = append(m.pairs, Pair{From: from, To: to})
+		pairs = append(pairs, Pair{From: from, To: to})
 	}
-	sort.Slice(m.pairs, func(i, j int) bool {
-		if len(m.pairs[i].From) != len(m.pairs[j].From) {
-			return len(m.pairs[i].From) > len(m.pairs[j].From)
-		}
-		return m.pairs[i].From < m.pairs[j].From
-	})
-	return m
+	m.store(pairs)
 }
 
 // Empty 报告是否有可用映射。
-func (m *Mapper) Empty() bool { return m == nil || len(m.pairs) == 0 }
+func (m *Mapper) Empty() bool { return len(m.snapshot()) == 0 }
+
+func isWindowsPrefix(s string) bool {
+	if strings.HasPrefix(s, `\\`) {
+		return true
+	}
+	return len(s) >= 2 && s[1] == ':' &&
+		((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))
+}
 
 func cleanPrefix(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""
+	}
+	if isWindowsPrefix(s) {
+		s = strings.TrimRight(s, `\/`)
+		if len(s) == 2 && s[1] == ':' {
+			return s + `\`
+		}
+		return s
 	}
 	if !strings.HasPrefix(s, "/") {
 		return ""
@@ -75,9 +114,41 @@ func cleanPrefix(s string) string {
 	return s
 }
 
-// Path 改写一个普通绝对路径或 file:// URI；没有匹配时原样返回。
-func (m *Mapper) Path(s string) (string, bool) {
-	if m.Empty() || s == "" {
+func matchPrefix(s, from string) (rest string, ok bool) {
+	if isWindowsPrefix(s) || isWindowsPrefix(from) {
+		sf := strings.ReplaceAll(s, "/", `\`)
+		ff := strings.ReplaceAll(from, "/", `\`)
+		if strings.EqualFold(sf, ff) {
+			return "", true
+		}
+		if len(sf) > len(ff) && strings.EqualFold(sf[:len(ff)], ff) && sf[len(ff)] == '\\' {
+			return sf[len(ff):], true
+		}
+		return "", false
+	}
+	if s == from {
+		return "", true
+	}
+	if strings.HasPrefix(s, from+"/") {
+		return s[len(from):], true
+	}
+	return "", false
+}
+
+func joinPrefix(to, rest string) string {
+	if rest == "" {
+		return to
+	}
+	if isWindowsPrefix(to) {
+		return strings.TrimRight(to, `\/`) + `\` +
+			strings.TrimLeft(strings.ReplaceAll(rest, "/", `\`), `\`)
+	}
+	rest = strings.TrimLeft(strings.ReplaceAll(rest, `\`, "/"), "/")
+	return strings.TrimRight(to, "/") + "/" + rest
+}
+
+func pathWith(pairs []Pair, s string) (string, bool) {
+	if len(pairs) == 0 || s == "" {
 		return s, false
 	}
 	prefix := ""
@@ -85,22 +156,28 @@ func (m *Mapper) Path(s string) (string, bool) {
 	if strings.HasPrefix(s, "file://") {
 		prefix = "file://"
 		rest = strings.TrimPrefix(s, "file://")
+		if len(rest) > 2 && rest[0] == '/' && rest[2] == ':' {
+			rest = rest[1:]
+		}
 	}
-	for _, p := range m.pairs {
-		if rest == p.From || strings.HasPrefix(rest, p.From+"/") {
-			return prefix + p.To + strings.TrimPrefix(rest, p.From), true
+	for _, p := range pairs {
+		if r, ok := matchPrefix(rest, p.From); ok {
+			return prefix + joinPrefix(p.To, r), true
 		}
 	}
 	return s, false
 }
 
+// Path 改写一个普通绝对路径或 file:// URI；没有匹配时原样返回。
+func (m *Mapper) Path(s string) (string, bool) { return pathWith(m.snapshot(), s) }
+
 // startsMapped 判断字符串本身是否以某个映射前缀开头（用于 command/args）。
 func (m *Mapper) startsMapped(s string) bool {
-	if m.Empty() || s == "" || strings.HasPrefix(s, "file://") {
+	if s == "" || strings.HasPrefix(s, "file://") {
 		return false
 	}
-	for _, p := range m.pairs {
-		if s == p.From || strings.HasPrefix(s, p.From+"/") {
+	for _, p := range m.snapshot() {
+		if _, ok := matchPrefix(s, p.From); ok {
 			return true
 		}
 	}
@@ -119,7 +196,8 @@ func pathKey(k string) bool {
 
 // RewriteLine 改写一行 JSON-RPC；非 JSON / 未变化时返回原字节。
 func (m *Mapper) RewriteLine(line []byte) []byte {
-	if m.Empty() {
+	pairs := m.snapshot()
+	if len(pairs) == 0 {
 		return line
 	}
 	body := line
@@ -142,7 +220,7 @@ func (m *Mapper) RewriteLine(line []byte) []byte {
 	if !looksLikeRPC(v) {
 		return line
 	}
-	nv, changed := m.walk(v, "")
+	nv, changed := walkValue(v, "", pairs)
 	if !changed {
 		return line
 	}
@@ -165,17 +243,17 @@ func looksLikeRPC(v any) bool {
 	return hasRPC || hasMethod || (hasParams && (hasResult || obj["id"] != nil))
 }
 
-func (m *Mapper) walk(v any, key string) (any, bool) {
+func walkValue(v any, key string, pairs []Pair) (any, bool) {
 	switch x := v.(type) {
 	case string:
-		if s, ok := m.rewriteValue(x, key); ok {
+		if s, ok := rewriteValueWith(pairs, x, key); ok {
 			return s, true
 		}
 		return x, false
 	case []any:
 		changed := false
 		for i := range x {
-			nv, c := m.walk(x[i], key)
+			nv, c := walkValue(x[i], key, pairs)
 			x[i] = nv
 			changed = changed || c
 		}
@@ -189,7 +267,7 @@ func (m *Mapper) walk(v any, key string) (any, bool) {
 				"rawInput", "rawOutput", "env", "headers":
 				continue
 			}
-			nv, c := m.walk(val, k)
+			nv, c := walkValue(val, k, pairs)
 			x[k] = nv
 			changed = changed || c
 		}
@@ -199,17 +277,29 @@ func (m *Mapper) walk(v any, key string) (any, bool) {
 	}
 }
 
-func (m *Mapper) rewriteValue(s, key string) (string, bool) {
+func startsMappedWith(pairs []Pair, s string) bool {
+	if s == "" || strings.HasPrefix(s, "file://") {
+		return false
+	}
+	for _, p := range pairs {
+		if _, ok := matchPrefix(s, p.From); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func rewriteValueWith(pairs []Pair, s, key string) (string, bool) {
 	if pathKey(key) {
-		return m.Path(s)
+		return pathWith(pairs, s)
 	}
 	switch key {
 	case "command", "args":
-		if m.startsMapped(s) {
-			return m.Path(s)
+		if startsMappedWith(pairs, s) {
+			return pathWith(pairs, s)
 		}
 	case "uri":
-		return m.Path(s)
+		return pathWith(pairs, s)
 	}
 	return s, false
 }

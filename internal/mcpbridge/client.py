@@ -9,8 +9,8 @@
 # cannot depend on third-party modules.
 #
 # Environment:
-#   CODEG_MCP_WS_URL          wss://host/v1/mcp (or /tmp/.bridge-mcp.url)
-#   CODEG_MCP_WS_SECRET_FILE  /tmp/.bridge-mcp.secret (0600)
+#   CODEG_MCP_WS_URL          wss://host/v1/mcp (or .bridge-mcp.url)
+#   CODEG_MCP_WS_SECRET_FILE  .bridge-mcp.secret (0600)
 import base64
 import hashlib
 import json
@@ -24,8 +24,16 @@ import time
 import urllib.parse
 
 DEFAULT_URL = "wss://colab.uglycat.cc/v1/mcp"
-URL_FILE = "/tmp/.bridge-mcp.url"
-SECRET_FILE = os.environ.get("CODEG_MCP_WS_SECRET_FILE", "/tmp/.bridge-mcp.secret")
+def _state_file(name):
+    # Windows resident lanes have no /tmp. The wrapper is installed next to
+    # its state files, so use the script directory there; Linux keeps /tmp.
+    if os.name == "nt":
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    return "/tmp/" + name
+
+
+URL_FILE = os.environ.get("CODEG_MCP_WS_URL_FILE", _state_file(".bridge-mcp.url"))
+SECRET_FILE = os.environ.get("CODEG_MCP_WS_SECRET_FILE", _state_file(".bridge-mcp.secret"))
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 OP_CONT = 0x0

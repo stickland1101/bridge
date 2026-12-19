@@ -52,7 +52,10 @@ const (
 
 	// DefaultEnvFileDir is where acp-remote uploads its 0600 per-dispatch env
 	// file. The server spawn gate only reads files inside this directory.
+	// Windows uses C:\work\.acp-env (see defaultEnvFileDir).
 	DefaultEnvFileDir = "/tmp/.acp-env"
+	// EnvSpawnEnvFileDir overrides the directory on either platform.
+	EnvSpawnEnvFileDir = "BRIDGE_CRED_ENV_FILE_DIR"
 )
 
 // Config controls the spawn gate. Empty fields receive conservative defaults.
@@ -250,7 +253,7 @@ func New(cfg Config, deps Deps) *Gate {
 		cfg.InstallDir = firstNonEmpty(d.Getenv(EnvInstallDir), filepath.Dir(cfg.BridgePath))
 	}
 	if cfg.EnvFileDir == "" {
-		cfg.EnvFileDir = DefaultEnvFileDir
+		cfg.EnvFileDir = firstNonEmpty(d.Getenv(EnvSpawnEnvFileDir), defaultEnvFileDir(runtime.GOOS, d.Getenv))
 	}
 	if cfg.LeaseID == "" {
 		cfg.LeaseID = firstNonEmpty(d.Getenv("BRIDGE_RUNTIME_ID"), d.Getenv("BRIDGE_LEASE_ID"), "local")
@@ -924,6 +927,14 @@ func credEnvFromMap(m map[string]string) map[string]string {
 	return out
 }
 
+func commandBase(p string) string {
+	p = strings.ReplaceAll(p, `\`, "/")
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
 func envFileFromArgv(argv []string) string {
 	// Recognize invocations that source the dispatch file; chmod/rm (and
 	// other commands mentioning the path) must not trigger auto-injection.
@@ -933,11 +944,41 @@ func envFileFromArgv(argv []string) string {
 		path = argv[4]
 	case len(argv) >= 3 && filepath.Base(argv[0]) == "bridge" && argv[1] == "-env-file":
 		path = argv[2]
+	case len(argv) >= 4 && strings.EqualFold(commandBase(argv[0]), "powershell.exe"):
+		// Windows ACP: powershell -File <acp-*.ps1> <acp-*.env> <adapter> ...
+		for i := 1; i+2 < len(argv); i++ {
+			if strings.EqualFold(argv[i], "-File") &&
+				strings.HasSuffix(strings.ToLower(argv[i+1]), ".ps1") &&
+				strings.HasSuffix(strings.ToLower(argv[i+2]), ".env") {
+				path = argv[i+2]
+				break
+			}
+		}
 	}
 	if !filepath.IsAbs(path) || !strings.HasSuffix(path, ".env") {
 		return ""
 	}
 	return filepath.Clean(path)
+}
+
+func defaultEnvFileDir(goos string, getenv func(string) string) string {
+	if goos != "windows" {
+		return DefaultEnvFileDir
+	}
+	drive := strings.TrimRight(strings.TrimSpace(getenv("SystemDrive")), `\/`)
+	if drive == "" {
+		drive = "C:"
+	}
+	return drive + `\work\.acp-env`
+}
+
+func envFilePermOK(goos string, mode os.FileMode) bool {
+	if goos == "windows" {
+		// Go reports synthesized 0666/0444 modes on Windows. The directory
+		// boundary and the ACL applied by acp-remote are the control there.
+		return true
+	}
+	return mode.Perm()&0o077 == 0
 }
 
 func (g *Gate) safeEnvFile(path string) (string, bool) {
@@ -960,7 +1001,7 @@ func (g *Gate) safeEnvFile(path string) (string, bool) {
 	}
 	// The per-dispatch capability file must stay private; reject group/other
 	// readable files rather than injecting credentials from them.
-	if fi.Mode().Perm()&0o077 != 0 {
+	if !envFilePermOK(runtime.GOOS, fi.Mode()) {
 		return "", false
 	}
 	return c, true

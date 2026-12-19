@@ -51,6 +51,7 @@ import (
 	"github.com/stickland1101/bridge/internal/procsample"
 	"github.com/stickland1101/bridge/internal/procutil"
 	"github.com/stickland1101/bridge/internal/proto"
+	"github.com/stickland1101/bridge/internal/remotepath"
 	"github.com/stickland1101/bridge/internal/router"
 	"github.com/stickland1101/bridge/internal/sched"
 	"github.com/stickland1101/bridge/internal/sessionclient"
@@ -656,16 +657,27 @@ func clientTunnelOps(c *client.Client) mcpTunnelOps {
 // 继续会话」的 fail-open 整链。
 // 未配置本地密钥文件时返回 ("", nil)，保持旧行为（隧道未配置）；真
 // 配置了却上传/安装/校验失败则返回错误。
-func ensureMCPTunnel(ctx context.Context, c *client.Client, url, secretPath, wrapperPath string, verbose bool) (string, error) {
+func ensureMCPTunnel(ctx context.Context, c *client.Client, url, secretPath, wrapperPath string, verbose bool, target ...client.Health) (string, error) {
 	if c == nil {
 		return "", fmt.Errorf("MCP tunnel: no executor client")
 	}
-	return ensureMCPTunnelWithOps(ctx, clientTunnelOps(c), url, secretPath, wrapperPath, verbose)
+	return ensureMCPTunnelWithOps(ctx, clientTunnelOps(c), url, secretPath, wrapperPath, verbose, target...)
 }
 
-func ensureMCPTunnelWithOps(ctx context.Context, ops mcpTunnelOps, url, secretPath, wrapperPath string, verbose bool) (string, error) {
+func ensureMCPTunnelWithOps(ctx context.Context, ops mcpTunnelOps, url, secretPath, wrapperPath string, verbose bool, target ...client.Health) (string, error) {
 	if ops.putFile == nil || ops.exec == nil {
 		return "", fmt.Errorf("MCP tunnel: no executor client")
+	}
+	var h client.Health
+	if len(target) > 0 {
+		h = target[0]
+	}
+	fallbackPath := mcpWrapperFallbackPath
+	stateDir := "/tmp"
+	if targetIsWindows(h) {
+		wrapperPath = windowsMCPWrapperPath(h, wrapperPath)
+		fallbackPath = remotepath.Join(windowsCwdForFile(wrapperPath), "codeg-mcp-fallback.cmd")
+		stateDir = windowsCwdForFile(wrapperPath)
 	}
 	secret, err := os.ReadFile(secretPath)
 	if err != nil {
@@ -684,13 +696,15 @@ func ensureMCPTunnelWithOps(ctx context.Context, ops mcpTunnelOps, url, secretPa
 	if len(secret) < 16 {
 		return "", fmt.Errorf("密钥 %s 太短", secretPath)
 	}
-	if err := ops.putFile(ctx, "/tmp", ".bridge-mcp.secret", append(secret, '\n'), 0o600); err != nil {
-		return "", fmt.Errorf("上传 secret (/tmp/.bridge-mcp.secret): %w", err)
+	secretFile := remotepath.Join(stateDir, ".bridge-mcp.secret")
+	urlFile := remotepath.Join(stateDir, ".bridge-mcp.url")
+	if err := ops.putFile(ctx, stateDir, ".bridge-mcp.secret", append(secret, '\n'), 0o600); err != nil {
+		return "", fmt.Errorf("上传 secret (%s): %w", secretFile, err)
 	}
-	if err := ops.putFile(ctx, "/tmp", ".bridge-mcp.url", []byte(url+"\n"), 0o600); err != nil {
-		return "", fmt.Errorf("上传 url (/tmp/.bridge-mcp.url): %w", err)
+	if err := ops.putFile(ctx, stateDir, ".bridge-mcp.url", []byte(url+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("上传 url (%s): %w", urlFile, err)
 	}
-	for _, p := range []string{"/tmp/.bridge-mcp.secret", "/tmp/.bridge-mcp.url"} {
+	for _, p := range []string{secretFile, urlFile} {
 		if err := chmodRemoteWithExec(ctx, ops.exec, p, 0o600); err != nil {
 			return "", fmt.Errorf("收紧 %s 权限: %w", p, err)
 		}
@@ -702,20 +716,20 @@ func ensureMCPTunnelWithOps(ctx context.Context, ops mcpTunnelOps, url, secretPa
 		}
 		return wrapperPath, nil
 	}
-	if wrapperPath == mcpWrapperFallbackPath {
+	if wrapperPath == fallbackPath {
 		return "", fmt.Errorf("MCP tunnel wrapper unavailable: primary %s failed: %v (fallback path is the same path); lane_notify (codeg-mcp) tools would be missing, refusing silent degrade", wrapperPath, primaryErr)
 	}
 	// 回退到工作区下的可写路径（/work 归会话用户所有；回退目录是 bridge
 	// 专用的，不做“非 bridge 客户端”检查）。首选路径已有非 bridge 客
 	// 户端时也走这里：保留不覆盖原文件，改用回退路径并由调用方改写。
-	fallbackErr := installVerifiedMCPWrapper(ctx, ops.exec, mcpWrapperFallbackPath, false)
+	fallbackErr := installVerifiedMCPWrapper(ctx, ops.exec, fallbackPath, false)
 	if fallbackErr != nil {
-		return "", fmt.Errorf("MCP tunnel wrapper unavailable: primary %s: %v; fallback %s: %v; lane_notify (codeg-mcp) tools would be missing, refusing silent degrade", wrapperPath, primaryErr, mcpWrapperFallbackPath, fallbackErr)
+		return "", fmt.Errorf("MCP tunnel wrapper unavailable: primary %s: %v; fallback %s: %v; lane_notify (codeg-mcp) tools would be missing, refusing silent degrade", wrapperPath, primaryErr, fallbackPath, fallbackErr)
 	}
 	if verbose {
-		fmt.Fprintf(os.Stderr, "[acp-remote] mcp 客户端回退安装到 %s（url=%s）\n", mcpWrapperFallbackPath, url)
+		fmt.Fprintf(os.Stderr, "[acp-remote] mcp 客户端回退安装到 %s（url=%s）\n", fallbackPath, url)
 	}
-	return mcpWrapperFallbackPath, nil
+	return fallbackPath, nil
 }
 
 // installVerifiedMCPWrapper 安装 wrapper 并在远端验它真的存在且可执行。
@@ -723,6 +737,9 @@ func ensureMCPTunnelWithOps(ctx context.Context, ops mcpTunnelOps, url, secretPa
 // （5268 实测），生效路径存给调用方后 adapter 起来才发现起不了
 // codeg-mcp、会话无声降级。验不到即按失败处理，由上层回退或显式报错。
 func installVerifiedMCPWrapper(ctx context.Context, exec mcpExecFunc, wrapperPath string, checkNonBridge bool) error {
+	if remotepath.IsWindowsAbs(wrapperPath) {
+		return installVerifiedWindowsMCPWrapper(ctx, exec, wrapperPath, checkNonBridge)
+	}
 	if checkNonBridge {
 		// 不覆盖已有的非 bridge 客户端（例如用户自建的 codeg-mcp）。
 		// 注入面：脚本里只有固定代码；wrapperPath（-mcp-wrapper flag，运维可控）
@@ -760,6 +777,9 @@ func installMCPWrapper(ctx context.Context, c *client.Client, wrapperPath string
 }
 
 func installMCPWrapperWithExec(ctx context.Context, exec mcpExecFunc, wrapperPath string) error {
+	if remotepath.IsWindowsAbs(wrapperPath) {
+		return installWindowsMCPWrapper(ctx, exec, wrapperPath)
+	}
 	script := mcpbridge.ClientScript()
 	b64 := base64.StdEncoding.EncodeToString(script)
 	cmd := `mkdir -p ` + shQuote(filepath.Dir(wrapperPath)) + `; printf %s ` + shQuote(b64) +
@@ -776,12 +796,64 @@ func installMCPWrapperWithExec(ctx context.Context, exec mcpExecFunc, wrapperPat
 	return nil
 }
 
+// installVerifiedWindowsMCPWrapper installs a .cmd launcher plus its .py body
+// and verifies both exist. Windows has no Unix executable bit, so existence is
+// the strongest check available.
+func installVerifiedWindowsMCPWrapper(ctx context.Context, exec mcpExecFunc, wrapperPath string, checkNonBridge bool) error {
+	pyPath := windowsMCPPyPath(wrapperPath)
+	if checkNonBridge {
+		const check = `$cmd=$args[0]; $py=$args[1]; if (Test-Path -LiteralPath $cmd) { if (-not (Test-Path -LiteralPath $py) -or -not (Select-String -LiteralPath $py -Pattern 'bridge-ws-mcp-client' -Quiet)) { exit 3 } }`
+		if code, err := exec(ctx, client.ExecReq{
+			Argv: []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", check, wrapperPath, pyPath},
+			Cwd:  windowsExistingRoot(wrapperPath), TimeoutS: 10,
+		}, nil); err == nil && code == 3 {
+			return fmt.Errorf("%s 已存在且不是 bridge 客户端，保留不覆盖", wrapperPath)
+		}
+	}
+	if err := installWindowsMCPWrapper(ctx, exec, wrapperPath); err != nil {
+		return err
+	}
+	code, err := exec(ctx, client.ExecReq{
+		Argv: []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			"if ((Test-Path -LiteralPath $args[0]) -and (Test-Path -LiteralPath $args[1])) { exit 0 } else { exit 1 }", wrapperPath, pyPath},
+		Cwd: windowsExistingRoot(wrapperPath), TimeoutS: 10,
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("验证 %s: %w", wrapperPath, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("验证 %s: exit=%d (wrapper missing after install)", wrapperPath, code)
+	}
+	return nil
+}
+
+// installWindowsMCPWrapper writes the embedded Python client and a .cmd
+// launcher. Dynamic paths are positional arguments, never script text.
+func installWindowsMCPWrapper(ctx context.Context, exec mcpExecFunc, wrapperPath string) error {
+	b64 := base64.StdEncoding.EncodeToString([]byte(mcpbridge.ClientScript()))
+	const ps = `$ErrorActionPreference='Stop'; $cmd=$args[0]; $b64=$args[1]; $dir=Split-Path -Parent $cmd; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $py=Join-Path $dir ((Split-Path -Leaf $cmd) -replace '\.cmd$','.py'); [IO.File]::WriteAllBytes($py,[Convert]::FromBase64String($b64)); $line='@echo off' + [Environment]::NewLine + 'python "%~dp0' + (Split-Path -Leaf $py) + '" %*' + [Environment]::NewLine; [IO.File]::WriteAllText($cmd,$line,[Text.Encoding]::ASCII)`
+	code, err := exec(ctx, client.ExecReq{
+		Argv: []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps, wrapperPath, b64},
+		Cwd:  windowsExistingRoot(wrapperPath), TimeoutS: 30,
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("安装 %s: %w", wrapperPath, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("安装 %s: exit=%d", wrapperPath, code)
+	}
+	return nil
+}
+
 // chmodRemote 显式收紧远端文件权限（旧执行端的 fs/put 会按 0644 落盘）。
 func chmodRemote(ctx context.Context, c *client.Client, path string, mode os.FileMode) error {
 	return chmodRemoteWithExec(ctx, c.Exec, path, mode)
 }
 
 func chmodRemoteWithExec(ctx context.Context, exec mcpExecFunc, path string, mode os.FileMode) error {
+	if remotepath.IsWindowsAbs(path) {
+		return chmodWindowsFile(ctx, exec, path, mode)
+	}
 	code, err := exec(ctx, client.ExecReq{
 		Argv: []string{"/bin/chmod", fmt.Sprintf("%04o", mode), path},
 		Cwd:  "/tmp", TimeoutS: 10,
@@ -1341,13 +1413,35 @@ func ensureRemoteDir(ctx context.Context, c *client.Client, remoteCwd string) er
 	if c == nil {
 		return fmt.Errorf("no active client")
 	}
+	return ensureRemoteDirWithExec(ctx, c.Exec, remoteCwd)
+}
+
+func ensureRemoteDirWithExec(ctx context.Context, exec mcpExecFunc, remoteCwd string) error {
 	if remoteCwd == "" {
 		return fmt.Errorf("empty cwd")
 	}
 	mctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	if remotepath.IsWindowsAbs(remoteCwd) {
+		// Windows serve has no /bin/sh. New-Item -Force is idempotent and
+		// creates intermediate directories; the path stays a positional
+		// argument, never part of the script text.
+		remoteCwd = remotepath.Clean(remoteCwd)
+		code, err := exec(mctx, client.ExecReq{
+			Argv: []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+				"New-Item -ItemType Directory -Force -LiteralPath $args[0] | Out-Null", remoteCwd},
+			Cwd: windowsExistingRoot(remoteCwd), TimeoutS: 15,
+		}, nil)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("mkdir exit=%d", code)
+		}
+		return nil
+	}
 	const script = `d="$1"; mkdir -p "$d" || exit 1; chown --reference="$(dirname "$d")" "$d" 2>/dev/null || true`
-	code, err := c.Exec(mctx, client.ExecReq{
+	code, err := exec(mctx, client.ExecReq{
 		Argv: []string{"/bin/sh", "-c", script, "sh", remoteCwd}, Cwd: "/tmp", TimeoutS: 15,
 	}, nil)
 	if err != nil {
@@ -1944,6 +2038,9 @@ type acpRunner struct {
 	// activeClient.Exec 做探活（wrapper 存在性 + 原生 initialize）。
 	mcpExecOverride mcpExecFunc
 	mcpPathMap      map[string]string
+	pathMapMu       sync.RWMutex
+	targetHealth    atomic.Pointer[client.Health]
+	baseRemoteCwd   string
 	backend         string // 当前落点后端名（runSession 设置）
 	// nowFn/sleepFn 仅供测试注入虚拟时钟（nil = time.Now / 真实等待）。
 	// 迁移选路的分钟级冷却预算场景需要它才能确定性复现（见 migrate.go）。
@@ -2244,8 +2341,11 @@ func newAcpRunner(f *acpFlags, cfg *acpConfig, mgr *sched.Manager, envPairs []st
 		}
 	})
 	r.mcpCanonical = f.mcpWrapper
+	if cfg != nil {
+		r.baseRemoteCwd = cfg.remoteCwd
+	}
 	if cfg != nil && cfg.rt != nil {
-		r.mcpPathMap = cfg.rt.Config().PathMap
+		r.setMCPPathMap(cfg.rt.Config().PathMap)
 	}
 	return r
 }
@@ -2320,7 +2420,7 @@ func (r *acpRunner) setupIO(stdin io.Reader, stdout io.Writer) {
 		// 这样 pathrewrite 先改掉 command/args/cwd 时，日志仍能看到原始值。
 		if bytes.Contains(line, []byte("session/new")) || bytes.Contains(line, []byte(`"session/load"`)) {
 			eff, _ := r.mcpWrapperEffective.Load().(string)
-			_, _ = rewriteMCPServers(line, r.mcpPathMap, r.mcpCanonical, eff, r.logf)
+			_, _ = rewriteMCPServers(line, r.mcpPathMapSnapshot(), r.mcpCanonical, eff, r.logf)
 		}
 		// turn 级重试：记 prompt 请求 id/sessionId；cancel 或新 prompt 到达
 		// 时若有待重试，先把扣住的 rejected 响应放行。放行必须绕开重试
@@ -2379,7 +2479,7 @@ func (r *acpRunner) setupIO(stdin io.Reader, stdout io.Writer) {
 			r.waitMCPGatePrepared()
 		}
 		eff, _ := r.mcpWrapperEffective.Load().(string)
-		out, changed := rewriteMCPServers(line, r.mcpPathMap, r.mcpCanonical, eff, nil)
+		out, changed := rewriteMCPServers(line, r.mcpPathMapSnapshot(), r.mcpCanonical, eff, nil)
 		if changed > 0 {
 			line = out
 		}
@@ -2766,6 +2866,9 @@ func runAcp(f *acpFlags) (code int, fatalMsg string) {
 		r.enableColdStart()
 	}
 	r.setupIO(os.Stdin, os.Stdout)
+	if len(targets) > 0 {
+		r.applyTarget(targets[0])
+	}
 	if r.deferHandshakeOn() {
 		// 排队 + 延迟绑定：预算、再准入周期与 -wait 完全同一套语义
 		// （waitForTargets / BRIDGE_DISPATCH_RECHECK），只是握手已提前完成。
@@ -3090,7 +3193,19 @@ func (r *acpRunner) syncPiCredRefs(ctx context.Context, c *client.Client, h clie
 	if r.cfg.rt == nil || !r.cfg.rt.Config().SyncPiAuth || sched.Class(r.cfg.agent) != "pi" {
 		return nil, nil
 	}
-	env, err := piauth.SyncAllWithLookup(ctx, c, piauth.RemoteAgentDir(h), "", r.f.lookupEnv, r.logf)
+	remoteDir := piauth.RemoteAgentDir(h)
+	var env []string
+	var err error
+	if remotepath.IsWindowsAbs(remoteDir) {
+		if merr := ensureRemoteDir(ctx, c, remoteDir); merr != nil {
+			return nil, fmt.Errorf("创建 Windows pi 配置目录 %s: %w", remoteDir, merr)
+		}
+		// SyncAll would push the Windows target directory to every leased
+		// Linux runtime too; a resident target is a single destination.
+		env, err = piauth.SyncWithLookup(ctx, c, remoteDir, r.f.lookupEnv, r.logf)
+	} else {
+		env, err = piauth.SyncAllWithLookup(ctx, c, remoteDir, "", r.f.lookupEnv, r.logf)
+	}
 	if err != nil {
 		r.logf("CRED-PI-REF-REFUSE trace=%s err=%v", r.cfg.trace, err)
 		return nil, err
@@ -3117,6 +3232,7 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 	f := r.f
 	ctx := r.ctx
 	for i, target := range targets {
+		r.applyTarget(target)
 		// 接手本轮落点自带的预留（一次 Choose 最多一笔），并交还上一轮的：
 		// 换端/重选不得在交还前重复记账。绑定成功后会在首个 Welcome 处
 		// 提前交还（会话已由执行端的 sessions 计数）。
@@ -3156,7 +3272,8 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 
 		if f.ensure {
 			if err := ensureArtifacts(ctx, c, f.artifactsPath, f.adapter,
-				envValue(r.envPairs, "CLAUDE_CODE_EXECUTABLE"), f.verbose); err != nil {
+				envValue(r.envPairs, "CLAUDE_CODE_EXECUTABLE"), f.verbose,
+				target.Health, r.pathRules(), r.cfg.trace); err != nil {
 				if s := r.handleStepError(target, err, "artifact_failed", i, len(targets), artifactStep); s.action != stepNext {
 					return s.code, s.fatal
 				}
@@ -3165,7 +3282,8 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 		}
 
 		if f.configDir != "" {
-			if err := ensureAgentConfig(ctx, c, f.configDir, f.configManifest); err != nil {
+			if err := ensureAgentConfig(ctx, c, f.configDir, f.configManifest,
+				target.Health, r.pathRules(), r.cfg.trace); err != nil {
 				if s := r.handleStepError(target, err, "agent_config_invalid", i, len(targets), configStep); s.action != stepNext {
 					return s.code, s.fatal
 				}
@@ -3174,7 +3292,8 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 		}
 
 		if drv, ok := driverForAdapter(f.adapter); ok && len(drv.Probe.Argv) > 0 {
-			if err := runAgentProbe(ctx, c, f.adapter, drv.Probe); err != nil {
+			if err := runAgentProbe(ctx, c, f.adapter, drv.Probe,
+				target.Health, r.pathRules(), r.cfg.trace); err != nil {
 				if s := r.handleStepError(target, err, "agent_probe_failed", i, len(targets), probeStep); s.action != stepNext {
 					return s.code, s.fatal
 				}
@@ -3183,7 +3302,7 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 		}
 
 		if f.mcpTunnel {
-			eff, err := ensureMCPTunnel(ctx, c, f.mcpURL, f.mcpSecret, f.mcpWrapper, f.verbose)
+			eff, err := ensureMCPTunnel(ctx, c, f.mcpURL, f.mcpSecret, f.mcpWrapper, f.verbose, target.Health)
 			if err != nil {
 				r.mcpWrapperEffective.Store("")
 				fmt.Fprintf(os.Stderr, "[acp-remote] MCP-TUNNEL-FAIL trace=%s %v\n", r.cfg.trace, err)
@@ -3272,7 +3391,7 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			continue
 		}
 		r.decisionf("capability", "ok", "-", "backend=%s lease=%s", b.Name, target.Lease.ID)
-		argv, envPath, err := buildArgv(ctx, c, f.adapter, f.adapterArgs, envPairs, f.envFile, r.cfg.trace)
+		argv, envPath, err := r.buildArgvForTarget(ctx, c, envPairs)
 		if err != nil {
 			r.revokeDispatchCred("env-upload-failed", false)
 			if s := r.handleStepError(target, err, "env_upload_failed", i, len(targets), argvStep); s.action != stepNext {
@@ -4511,7 +4630,8 @@ type agentConfigEntry struct {
 
 // ensureAgentConfig 把控制面 agent-configs 目录里的配置推送到远端：
 // 校验本地 sha256 → 比较远端内容 → 临时名 + chmod + mv 原子替换 → 回读校验。
-func ensureAgentConfig(ctx context.Context, c *client.Client, localDir, manifestName string) error {
+func ensureAgentConfig(ctx context.Context, c *client.Client, localDir, manifestName string,
+	h client.Health, rules map[string]string, trace string) error {
 	if strings.TrimSpace(localDir) == "" {
 		return nil
 	}
@@ -4529,19 +4649,37 @@ func ensureAgentConfig(ctx context.Context, c *client.Client, localDir, manifest
 	if len(entries) == 0 {
 		return nil
 	}
-	home, err := remoteHome(ctx, c)
-	if err != nil {
-		return fmt.Errorf("展开远端 ~: %w", err)
+	var home string
+	if targetIsWindows(h) {
+		home = childHomeForTarget(h, rules)
+	} else {
+		home, err = remoteHome(ctx, c)
+		if err != nil {
+			return fmt.Errorf("展开远端 ~: %w", err)
+		}
 	}
+	windows := targetIsWindows(h)
 	for _, e := range entries {
 		remote := e.Remote
-		if strings.HasPrefix(remote, "~/") {
-			remote = path.Join(home, remote[2:])
-		} else if remote == "~" {
-			remote = home
-		}
-		if !path.IsAbs(remote) || strings.ContainsAny(remote, "\x00\n\r") {
-			return fmt.Errorf("非法的远端配置路径 %q", e.Remote)
+		if windows {
+			if strings.HasPrefix(remote, "~/") {
+				remote = remotepath.Join(home, strings.ReplaceAll(remote[2:], "/", `\`))
+			} else if remote == "~" {
+				remote = home
+			}
+			remote = mapRemotePath(h, rules, trace, remote)
+			if !remotepath.IsWindowsAbs(remote) || strings.ContainsAny(remote, "\x00\n\r") {
+				return fmt.Errorf("非法的远端配置路径 %q", e.Remote)
+			}
+		} else {
+			if strings.HasPrefix(remote, "~/") {
+				remote = path.Join(home, remote[2:])
+			} else if remote == "~" {
+				remote = home
+			}
+			if !path.IsAbs(remote) || strings.ContainsAny(remote, "\x00\n\r") {
+				return fmt.Errorf("非法的远端配置路径 %q", e.Remote)
+			}
 		}
 		local := filepath.Join(localDir, filepath.Base(e.File))
 		data, err := os.ReadFile(local)
@@ -4558,30 +4696,57 @@ func ensureAgentConfig(ctx context.Context, c *client.Client, localDir, manifest
 				continue
 			}
 		}
-		dir := path.Dir(remote)
 		mode := int64(0o600)
 		if e.Mode != "" {
 			if m, perr := strconv.ParseInt(strings.TrimPrefix(e.Mode, "0o"), 8, 32); perr == nil {
 				mode = m
 			}
 		}
-		if code, xerr := c.Exec(ctx, client.ExecReq{
-			Argv: []string{"/bin/sh", "-c", `mkdir -p "$1"`, "cfg-mkdir", dir}, Cwd: "/tmp", TimeoutS: 30,
-		}, nil); xerr != nil || code != 0 {
-			return fmt.Errorf("创建远端配置目录 %s 失败: %v (exit=%d)", dir, xerr, code)
-		}
-		tmpName := "." + path.Base(remote) + ".tmp"
-		if err := c.PutFile(ctx, dir, tmpName, data, mode); err != nil {
-			return fmt.Errorf("写入远端配置 %s: %w", remote, err)
-		}
-		if err := chmodRemote(ctx, c, path.Join(dir, tmpName), os.FileMode(mode)); err != nil {
-			return fmt.Errorf("收紧远端配置权限 %s: %w", remote, err)
-		}
-		if code, xerr := c.Exec(ctx, client.ExecReq{
-			Argv: []string{"/bin/sh", "-c", `mv -f "$1" "$2"`, "cfg-mv", path.Join(dir, tmpName), remote},
-			Cwd:  "/tmp", TimeoutS: 30,
-		}, nil); xerr != nil || code != 0 {
-			return fmt.Errorf("原子替换远端配置 %s 失败: %v (exit=%d)", remote, xerr, code)
+		if windows {
+			i := strings.LastIndexAny(remote, `\/`)
+			if i <= 0 {
+				return fmt.Errorf("远端配置没有父目录: %s", remote)
+			}
+			dir := remote[:i]
+			if err := ensureRemoteDirWithExec(ctx, c.Exec, dir); err != nil {
+				return fmt.Errorf("创建远端配置目录 %s 失败: %w", dir, err)
+			}
+			tmpName := "." + remotepath.Base(remote) + ".tmp"
+			tmp := remotepath.Join(dir, tmpName)
+			if err := c.PutFile(ctx, dir, tmpName, data, mode); err != nil {
+				return fmt.Errorf("写入远端配置 %s: %w", remote, err)
+			}
+			if err := chmodRemote(ctx, c, tmp, os.FileMode(mode)); err != nil {
+				return fmt.Errorf("收紧远端配置权限 %s: %w", remote, err)
+			}
+			code, xerr := c.Exec(ctx, client.ExecReq{
+				Argv: []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+					"Move-Item -Force -LiteralPath $args[0] -Destination $args[1]", tmp, remote},
+				Cwd: windowsExistingRoot(remote), TimeoutS: 30,
+			}, nil)
+			if xerr != nil || code != 0 {
+				return fmt.Errorf("原子替换远端配置 %s 失败: %v (exit=%d)", remote, xerr, code)
+			}
+		} else {
+			dir := path.Dir(remote)
+			if code, xerr := c.Exec(ctx, client.ExecReq{
+				Argv: []string{"/bin/sh", "-c", `mkdir -p "$1"`, "cfg-mkdir", dir}, Cwd: "/tmp", TimeoutS: 30,
+			}, nil); xerr != nil || code != 0 {
+				return fmt.Errorf("创建远端配置目录 %s 失败: %v (exit=%d)", dir, xerr, code)
+			}
+			tmpName := "." + path.Base(remote) + ".tmp"
+			if err := c.PutFile(ctx, dir, tmpName, data, mode); err != nil {
+				return fmt.Errorf("写入远端配置 %s: %w", remote, err)
+			}
+			if err := chmodRemote(ctx, c, path.Join(dir, tmpName), os.FileMode(mode)); err != nil {
+				return fmt.Errorf("收紧远端配置权限 %s: %w", remote, err)
+			}
+			if code, xerr := c.Exec(ctx, client.ExecReq{
+				Argv: []string{"/bin/sh", "-c", `mv -f "$1" "$2"`, "cfg-mv", path.Join(dir, tmpName), remote},
+				Cwd:  "/tmp", TimeoutS: 30,
+			}, nil); xerr != nil || code != 0 {
+				return fmt.Errorf("原子替换远端配置 %s 失败: %v (exit=%d)", remote, xerr, code)
+			}
 		}
 		got, gerr := c.GetFile(ctx, remote)
 		if gerr != nil {
@@ -4596,7 +4761,8 @@ func ensureAgentConfig(ctx context.Context, c *client.Client, localDir, manifest
 }
 
 // runAgentProbe 在远端执行只读功能探针；退出码 0 且 ExpectAll 全命中才通过。
-func runAgentProbe(ctx context.Context, c *client.Client, adapter string, p agents.Probe) error {
+func runAgentProbe(ctx context.Context, c *client.Client, adapter string, p agents.Probe,
+	h client.Health, rules map[string]string, trace string) error {
 	if len(p.Argv) == 0 {
 		return nil
 	}
@@ -4604,10 +4770,17 @@ func runAgentProbe(ctx context.Context, c *client.Client, adapter string, p agen
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	argv := append([]string{adapter}, p.Argv...)
+	base := []string{adapter}
+	cwd := "/tmp"
+	if targetIsWindows(h) {
+		cmd, leading := adapterExecForTarget(adapter, h, rules, trace)
+		base = append([]string{cmd}, leading...)
+		cwd = pathmap.WindowsRoot(h.ChildHome, rules)
+	}
+	argv := append(base, p.Argv...)
 	var out strings.Builder
 	code, err := c.Exec(ctx, client.ExecReq{
-		Argv: argv, Cwd: "/tmp", TimeoutS: int(timeout / time.Second),
+		Argv: argv, Cwd: cwd, TimeoutS: int(timeout / time.Second),
 	}, func(ev client.Event) {
 		if ev.T == "out" || ev.T == "err" {
 			out.Write(ev.Bytes())
@@ -4630,13 +4803,17 @@ func runAgentProbe(ctx context.Context, c *client.Client, adapter string, p agen
 
 // ensureArtifacts 在会话启动前确保 adapter/CLI 存在。清单没声明的 adapter
 // 不擅自下载，只做存在性检查，避免把用户自建路径覆盖掉。
-func ensureArtifacts(ctx context.Context, c *client.Client, manifestPath, adapter, claudeExe string, verbose bool) error {
+func ensureArtifacts(ctx context.Context, c *client.Client, manifestPath, adapter, claudeExe string, verbose bool,
+	h client.Health, rules map[string]string, trace string) error {
 	m, src, err := artifact.LoadOrDefault(manifestPath)
 	if err != nil {
 		return err
 	}
 	if adapter == "" {
 		return nil
+	}
+	if targetIsWindows(h) {
+		return ensureWindowsArtifacts(ctx, c, m, src, adapter, claudeExe, h, rules, trace, verbose)
 	}
 	only := []string{adapter}
 	if claudeExe != "" {
@@ -4787,7 +4964,14 @@ func readExecutorPolicy(path string) (executorPolicy, error) {
 // env 文件名里的 trace 先经 envFileTrace 收敛，禁止含 "/" 的 trace
 // 让 tar 名穿越出 /tmp/.acp-env。
 func buildArgv(ctx context.Context, c *client.Client, adapter string, adapterArgs, envPairs []string,
-	envFile bool, trace string) (argv []string, envPath string, err error) {
+	envFile bool, trace string, target ...client.Health) (argv []string, envPath string, err error) {
+	var h client.Health
+	if len(target) > 0 {
+		h = target[0]
+	}
+	if targetIsWindows(h) {
+		return buildWindowsArgv(ctx, c, adapter, adapterArgs, envPairs, trace, h)
+	}
 	// cred:// provider keys must never fall back to export-in-argv even when
 	// the operator disabled -env-file for other variables.
 	if (envFile || hasPiCredEnv(envPairs)) && hasSecretEnv(envPairs) {
@@ -4919,7 +5103,11 @@ func shSingleQuote(s string) string {
 // 注入面：脚本是常量 `rm -f -- "$1"`，path 只以 $1 位置参数传入；
 // "--" 防止以 "-" 开头的路径被当成选项。
 func cleanupEnvFile(c *client.Client, path string) {
-	if path == "" {
+	if path == "" || c == nil {
+		return
+	}
+	if remotepath.IsWindowsAbs(path) {
+		removeWindowsFile(c.Exec, path)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

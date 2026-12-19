@@ -793,6 +793,7 @@ func (r *acpRunner) migrationPreflight(ctx context.Context, opts preflight.Optio
 // prepareMigrationLease 把新租约准备到「可以建会话」：目录、工作区、认证、
 // 环境下发。与 runTargets 的候选准备保持同一套动作，只是不重跑探针。
 func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.Target) (*client.Client, []string, string, error) {
+	r.applyTarget(target)
 	b := target.Backend
 	if direct, ok := leaseDirectURL(r.f.cfgPath, target.Lease.Backend); ok && direct != b.URL {
 		b.URL = direct
@@ -812,7 +813,7 @@ func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.
 	// error，迁移循环换租约、耗尽后终局收场），绝不再「记日志继续接管」
 	// 成无 lane_notify 的降级会话（5268 fail-open 根因之一）。
 	if r.f != nil && r.f.mcpTunnel {
-		eff, err := ensureMCPTunnel(ctx, c, r.f.mcpURL, r.f.mcpSecret, r.f.mcpWrapper, r.f.verbose)
+		eff, err := ensureMCPTunnel(ctx, c, r.f.mcpURL, r.f.mcpSecret, r.f.mcpWrapper, r.f.verbose, target.Health)
 		if err != nil {
 			r.mcpWrapperEffective.Store("")
 			r.logf("MIGRATE-MCP-TUNNEL-ERR trace=%s to=%s err=%v", r.cfg.trace, target.Lease.Backend, err)
@@ -842,7 +843,7 @@ func (r *acpRunner) prepareMigrationLease(ctx context.Context, target preflight.
 		r.discardDispatchHandle(newHandle, "migration-capability-unavailable")
 		return c, nil, "", fmt.Errorf("capability_unavailable: %w", cerr)
 	}
-	argv, envPath, err := buildArgv(ctx, c, r.f.adapter, r.f.adapterArgs, envPairs, r.f.envFile, r.cfg.trace)
+	argv, envPath, err := r.buildArgvForTarget(ctx, c, envPairs)
 	if err != nil {
 		r.discardDispatchHandle(newHandle, "migration-env-upload-failed")
 		return c, nil, "", fmt.Errorf("env upload: %w", err)
@@ -2275,7 +2276,7 @@ func (r *acpRunner) takeoverMCP(raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	eff, _ := r.mcpWrapperEffective.Load().(string)
-	out := rewriteMCPServerList(raw, r.mcpPathMap, r.mcpCanonical, eff, r.logf)
+	out := rewriteMCPServerList(raw, r.mcpPathMapSnapshot(), r.mcpCanonical, eff, r.logf)
 	if r.logf != nil {
 		r.logf("MIGRATE-TAKEOVER-MCP trace=%s servers=%v eff=%q", r.cfg.trace, mcpServerListNames(out), eff)
 	}

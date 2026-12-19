@@ -557,8 +557,8 @@ func (r *acpRunner) runDeferredSession(ctx context.Context, c *client.Client, ar
 	}
 	// 延迟绑定绕过 setupIO 里 session/new 的 Transform：这里补做同一套
 	// MCP 路径/wrapper 改写，否则隧道 wrapper 不会生效。
-	if eff, _ := r.mcpWrapperEffective.Load().(string); eff != "" || len(r.mcpPathMap) > 0 {
-		in.mcpServers, _ = rewriteMCPServersValue(in.mcpServers, r.mcpPathMap, r.mcpCanonical, eff, r.logf)
+	if eff, _ := r.mcpWrapperEffective.Load().(string); eff != "" || len(r.mcpPathMapSnapshot()) > 0 {
+		in.mcpServers, _ = rewriteMCPServersValue(in.mcpServers, r.mcpPathMapSnapshot(), r.mcpCanonical, eff, r.logf)
 	}
 	// 延迟绑定前同样过迁移 MCP 门：wrapper/原生 server 不可用、或清单里
 	// 丢了 codeg-mcp（lane_notify 提供方）时显式拒绝绑定，不能把会话降级
