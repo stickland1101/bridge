@@ -2,6 +2,7 @@ package dash
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -159,6 +160,46 @@ func TestUnifiedSessionEventKindKeepsCanonicalCase(t *testing.T) {
 	reg := buildSessionRegistry(events, time.Unix(30, 0), nil)
 	if reg.Live != 0 {
 		t.Fatalf("ended session counted live: %+v", reg)
+	}
+}
+
+func TestSessionEventFromRowKeepsPayloadSIDForTraceMerge(t *testing.T) {
+	trace := "tr-shim-1"
+	logicalSID := "sid-colab-1"
+	payload := func(e sessionlog.Event) string {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	rows := []bridgedb.Event{
+		// shim START：payload 无 sid，行 SessionID 只是事件 ID。
+		{Kind: "session.start", SessionID: "colab-s1", Trace: trace,
+			PayloadJSON: payload(sessionlog.Event{TS: 10, ID: "colab-s1", Kind: sessionlog.KindStart, Trace: trace})},
+		// ACP CONNECT：同一 trace，带逻辑会话 SID。
+		{Kind: "session.connect", SessionID: "acp-colab-s1", Trace: trace, Backend: "colab-a",
+			PayloadJSON: payload(sessionlog.Event{TS: 11, ID: "acp-colab-s1", Kind: sessionlog.KindConnect, Backend: "colab-a", SID: logicalSID, Trace: trace})},
+		// 异构事件没有 sessionlog payload：行级 SID 仍要兜底。
+		{Kind: "session.heartbeat", SessionID: "row-only-sid", PayloadJSON: `{"foo":"bar"}`},
+	}
+	events := make([]sessionlog.Event, 0, len(rows))
+	for i, row := range rows {
+		ev, ok := sessionEventFromRow(row)
+		if !ok {
+			t.Fatalf("row %d (%s) not accepted", i, row.Kind)
+		}
+		events = append(events, ev)
+	}
+	if events[0].SID != "" {
+		t.Fatalf("shim START SID 不得用行 SessionID 回填: %+v", events[0])
+	}
+	if events[2].SID != "row-only-sid" {
+		t.Fatalf("异构事件应保留行级 SID 兜底: %+v", events[2])
+	}
+	reg := buildSessionRegistry(events[:2], time.Unix(30, 0), nil)
+	if reg.Live != 1 || reg.LiveByPool[OverviewPoolColab] != 1 || reg.LiveByPool[OverviewPoolLocal] != 0 {
+		t.Fatalf("同 trace 的 shim START 与 ACP CONNECT 应归并为 1 条 colab 会话: %+v", reg)
 	}
 }
 

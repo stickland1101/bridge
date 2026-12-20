@@ -518,8 +518,11 @@ func knownSessionKind(k string) bool {
 
 func sessionEventFromRow(ev bridgedb.Event) (sessionlog.Event, bool) {
 	var se sessionlog.Event
+	payloadSessionlog := false
 	if strings.TrimSpace(ev.PayloadJSON) != "" {
-		_ = json.Unmarshal([]byte(ev.PayloadJSON), &se)
+		if err := json.Unmarshal([]byte(ev.PayloadJSON), &se); err == nil {
+			payloadSessionlog = strings.TrimSpace(se.Kind) != ""
+		}
 	}
 	kind := strings.ToLower(strings.TrimSpace(se.Kind))
 	if kind == "" {
@@ -555,7 +558,11 @@ func sessionEventFromRow(ev bridgedb.Event) (sessionlog.Event, bool) {
 	if se.Backend == "" {
 		se.Backend = ev.Backend
 	}
-	if se.SID == "" {
+	// sessionlog payload 的 SID 是逻辑会话 id（shim START 等事件可能为空，
+	// 读侧要按 trace 与 ACP CONNECT 归并）；行 SessionID 存的是事件 ID，
+	// 回填成 SID 会把同一条逻辑会话拆成两条。只有异构事件（无 sessionlog
+	// payload）才用行级 SID 兜底。
+	if se.SID == "" && !payloadSessionlog {
 		se.SID = ev.SessionID
 	}
 	if se.Trace == "" {
