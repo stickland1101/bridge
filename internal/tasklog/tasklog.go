@@ -77,6 +77,9 @@ type Record struct {
 	// 复用收据退出的那次运行不启动 agent，只有这两个字段能说明它复用了哪份完成。
 	DispatchID string `json:"dispatch_id,omitempty"`
 	ReceiptID  string `json:"receipt_id,omitempty"`
+	// ConversationID is the codeg external_id / ACP session id observed for
+	// this trace. It stays empty for spawns that never produced a session.
+	ConversationID string `json:"conversation_id,omitempty"`
 }
 
 // Append 追加一条记录。并发写用 flock 串行化；写失败不应影响任务本身，

@@ -14,6 +14,7 @@ import (
 	"github.com/stickland1101/bridge/internal/bridgedb"
 	"github.com/stickland1101/bridge/internal/credevents"
 	"github.com/stickland1101/bridge/internal/fslock"
+	"github.com/stickland1101/bridge/internal/spawnverdict"
 )
 
 func startOwner(t *testing.T, socket, db string) (*Client, func()) {
@@ -330,5 +331,54 @@ func TestOwnerDashCollectAbsentDomainsStayUnobserved(t *testing.T) {
 		if _, err := store.ReadSourceObservation(ctx, source); !errors.Is(err, bridgedb.ErrNotFound) {
 			t.Fatalf("absent source %s published observation: %v", source, err)
 		}
+	}
+}
+
+func TestOwnerSpawnVerdictRoute(t *testing.T) {
+	dir := testOwnerSocketDir(t)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path, socket := filepath.Join(dir, "state.db"), filepath.Join(dir, "owner.sock")
+	_, _ = startOwner(t, socket, path)
+	ctx := context.Background()
+	c := spawnverdict.NewClient(socket)
+
+	in := spawnverdict.Verdict{
+		VerdictID:         "trace-x:1:1",
+		TraceID:           "trace-x",
+		Wave:              1,
+		Attempt:           1,
+		Outcome:           spawnverdict.OutcomeFailed,
+		FailureType:       "backend_dead",
+		DurMS:             7,
+		CandidateBackends: []string{"agent", "colab"},
+		ObservedAtMS:      1_700_000_000_000,
+	}
+	got, err := c.Record(ctx, in)
+	if err != nil || got.VerdictID != in.VerdictID {
+		t.Fatalf("record: %+v err=%v", got, err)
+	}
+	if _, err := c.Record(ctx, in); err != nil {
+		t.Fatalf("idempotent record: %v", err)
+	}
+	changed := in
+	changed.DurMS++
+	if _, err := c.Record(ctx, changed); !errors.Is(err, spawnverdict.ErrConflict) {
+		t.Fatalf("changed record = %v", err)
+	}
+	bad := in
+	bad.VerdictID = "trace-x:1:2"
+	bad.ExternalPresent = true
+	if _, err := c.Record(ctx, bad); !errors.Is(err, spawnverdict.ErrInvalid) {
+		t.Fatalf("invalid record = %v", err)
+	}
+	list, err := c.List(ctx, "trace-x", 10)
+	if err != nil || len(list) != 1 || list[0].FailureType != "backend_dead" {
+		t.Fatalf("list: %+v err=%v", list, err)
+	}
+	empty, err := c.List(ctx, "trace-other", 10)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty list: %+v err=%v", empty, err)
 	}
 }

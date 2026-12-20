@@ -882,6 +882,49 @@ ALTER TABLE lane_queue ADD COLUMN authority TEXT NOT NULL DEFAULT 'unclassified'
 	CHECK (authority IN ('unclassified','native','legacy_mirror'));
 `
 
+const spawnVerdictSchemaVersion = 9
+
+// schemaV9 persists one row per spawn attempt so a dead spawn can be audited
+// without scraping stderr: which candidates existed, whether an external
+// session was actually observed, how long it took, and why it failed. It is
+// metadata-only and never stores prompt text or credentials.
+const schemaV9 = `
+CREATE TABLE IF NOT EXISTS spawn_verdicts (
+	verdict_id TEXT PRIMARY KEY,
+	trace_id TEXT NOT NULL,
+	conversation_id TEXT NOT NULL DEFAULT '',
+	dispatch_id TEXT NOT NULL DEFAULT '',
+	wave INTEGER NOT NULL CHECK (wave >= 1),
+	attempt INTEGER NOT NULL CHECK (attempt >= 1),
+	outcome TEXT NOT NULL CHECK (outcome IN ('spawned','failed','unknown')),
+	external_present INTEGER NOT NULL CHECK (external_present IN (0,1)),
+	external_id TEXT NOT NULL DEFAULT '',
+	dur_ms INTEGER NOT NULL CHECK (dur_ms >= 0),
+	candidate_backends_json TEXT NOT NULL DEFAULT '[]',
+	selected_backend TEXT NOT NULL DEFAULT '',
+	failure_type TEXT NOT NULL DEFAULT '',
+	detail TEXT NOT NULL DEFAULT '',
+	observed_at INTEGER NOT NULL,
+	created_at INTEGER NOT NULL,
+	CHECK (length(verdict_id) <= 200),
+	CHECK (length(trace_id) <= 200),
+	CHECK (length(conversation_id) <= 200),
+	CHECK (length(dispatch_id) <= 200),
+	CHECK (length(external_id) <= 200),
+	CHECK (length(candidate_backends_json) <= 32768),
+	CHECK (length(selected_backend) <= 200),
+	CHECK (length(failure_type) <= 200),
+	CHECK (length(detail) <= 2048),
+	CHECK ((external_present = 1 AND external_id <> '') OR (external_present = 0 AND external_id = '')),
+	CHECK (outcome = 'spawned' OR failure_type <> ''),
+	CHECK (outcome <> 'spawned' OR external_present = 1)
+);
+CREATE INDEX IF NOT EXISTS idx_spawn_verdicts_trace ON spawn_verdicts(trace_id, observed_at);
+CREATE INDEX IF NOT EXISTS idx_spawn_verdicts_conversation ON spawn_verdicts(conversation_id, observed_at);
+CREATE INDEX IF NOT EXISTS idx_spawn_verdicts_outcome ON spawn_verdicts(outcome, observed_at);
+CREATE INDEX IF NOT EXISTS idx_spawn_verdicts_observed ON spawn_verdicts(observed_at);
+`
+
 var migrations = []migration{
 	{Version: 1, Name: "initial_unified_schema", SQL: schemaV1},
 	{Version: 2, Name: "cross_executor_mailbox_v1", SQL: schemaV2},
@@ -891,6 +934,7 @@ var migrations = []migration{
 	{Version: 6, Name: "executor_memory_telemetry", SQL: schemaV6},
 	{Version: 7, Name: "lane_ledger_evaluations", SQL: schemaV7},
 	{Version: laneAuthoritySchemaVersion, Name: "lane_queue_authority", SQL: schemaV8},
+	{Version: spawnVerdictSchemaVersion, Name: "spawn_verdicts", SQL: schemaV9},
 }
 
 const schemaMigrationsSQL = `

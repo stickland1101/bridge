@@ -122,5 +122,13 @@ func (r *acpRunner) decisionf(stage, outcome, errCode, format string, args ...an
 	if r == nil || r.decision == nil {
 		return
 	}
+	// Thread the codeg external_id through every decision line once it is
+	// known, so a spawn failure and its verdict row correlate by trace and
+	// conversation id. Never take dispatchMu here: refuseDispatch calls
+	// decisionf while already holding it.
+	if cid := r.conversationID(); cid != "" {
+		format += " conversation_id=%s"
+		args = append(args, cid)
+	}
 	r.decision.recordf(stage, outcome, errCode, format, args...)
 }

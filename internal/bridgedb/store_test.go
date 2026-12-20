@@ -102,7 +102,7 @@ func TestSchemaHasRequiredTablesAndNoCredentialColumns(t *testing.T) {
 		"advisory_locks", "affinity", "placement_pins", "tasks", "dispatches",
 		"receipts", "lane_inbox", "agent_ops", "runtime_state",
 		"lane_bindings", "messages", "message_deliveries", "message_acks",
-		"topic_subscriptions", "mailbox_cursors",
+		"topic_subscriptions", "mailbox_cursors", "spawn_verdicts",
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
 	if err != nil {

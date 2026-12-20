@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/bridgedb"
+	"github.com/stickland1101/bridge/internal/spawnverdict"
 	"golang.org/x/net/netutil"
 )
 
@@ -126,6 +127,8 @@ func (h *ownerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveDeployCanary(w, r)
 	case dashCollectPath:
 		h.serveDashCollect(w, r)
+	case spawnverdict.Path:
+		h.serveSpawnVerdict(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -187,6 +190,87 @@ func (h *ownerHandler) recordCanary(ctx context.Context, in bridgedb.DeployCanar
 		return bridgedb.DeployCanaryResult{}, ctx.Err()
 	}
 	return h.store.RecordDeployCanaryResult(ctx, in)
+}
+
+// serveSpawnVerdict exposes the typed spawn-verdict record over the same
+// single-writer socket. The spawn path is best-effort: a failed write must
+// never fail a spawn, but a successful write is durable and idempotent.
+func (h *ownerHandler) serveSpawnVerdict(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		values, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			http.Error(w, "invalid query", http.StatusBadRequest)
+			return
+		}
+		limit := 20
+		for key := range values {
+			if key != "limit" && key != "trace" {
+				http.Error(w, "unknown query parameter", http.StatusBadRequest)
+				return
+			}
+		}
+		if raw := values.Get("limit"); raw != "" {
+			limit, err = strconv.Atoi(raw)
+			if err != nil || limit < 1 || limit > 200 {
+				http.Error(w, "limit must be 1..200", http.StatusBadRequest)
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		items, err := h.store.ListSpawnVerdicts(ctx, values.Get("trace"), limit)
+		if err != nil {
+			http.Error(w, "spawn verdict read unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if items == nil {
+			items = []spawnverdict.Verdict{}
+		}
+		writeJSON(w, spawnVerdictListResult{Verdicts: items})
+	case http.MethodPost:
+		if r.URL.RawQuery != "" {
+			http.Error(w, "unexpected query", http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Content-Type") != "application/json" {
+			http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
+			return
+		}
+		var in spawnverdict.Verdict
+		if err := decodeJSON(http.MaxBytesReader(w, r.Body, spawnverdict.MaxBody), &in); err != nil {
+			code := http.StatusBadRequest
+			var size *http.MaxBytesError
+			if errors.As(err, &size) {
+				code = http.StatusRequestEntityTooLarge
+			}
+			http.Error(w, "invalid spawn verdict", code)
+			return
+		}
+		select {
+		case h.writer <- struct{}{}:
+			defer func() { <-h.writer }()
+		case <-r.Context().Done():
+			http.Error(w, "spawn verdict write cancelled", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		out, err := h.store.RecordSpawnVerdict(ctx, in)
+		switch {
+		case errors.Is(err, bridgedb.ErrInvalid), errors.Is(err, spawnverdict.ErrInvalid):
+			http.Error(w, "invalid spawn verdict", http.StatusBadRequest)
+		case errors.Is(err, bridgedb.ErrConflict), errors.Is(err, spawnverdict.ErrConflict):
+			http.Error(w, "spawn verdict id reused with different content", http.StatusConflict)
+		case err != nil:
+			http.Error(w, "spawn verdict write unavailable", http.StatusServiceUnavailable)
+		default:
+			writeJSON(w, out)
+		}
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (h *ownerHandler) serveDeployCanary(w http.ResponseWriter, r *http.Request) {
@@ -262,6 +346,10 @@ func (h *ownerHandler) serveDeployCanary(w http.ResponseWriter, r *http.Request)
 
 type canaryListResult struct {
 	Results []bridgedb.DeployCanaryResult `json:"results"`
+}
+
+type spawnVerdictListResult struct {
+	Verdicts []spawnverdict.Verdict `json:"verdicts"`
 }
 
 func (h *ownerHandler) collectDash(ctx context.Context, in bridgedb.DashSnapshot) (bridgedb.DashSyncResult, error) {

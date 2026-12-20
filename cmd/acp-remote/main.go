@@ -980,6 +980,8 @@ func (r *acpRunner) noteSessionID(sid string) {
 		agent = r.cfg.agent
 	}
 	r.dispatchMu.Unlock()
+	r.conversationIDValue.Store(sid)
+	r.noteSpawnExternal()
 	if r.sesslog != nil {
 		r.sesslog.SetSID(sid)
 	}
@@ -2136,6 +2138,17 @@ type acpRunner struct {
 	// transientDeadline 是瞬时后端失败（503 busy 等）退避重试的预算终点；
 	// 首次命中瞬时失败时按 waitBudget 初始化（0 预算表示不限）。
 	transientDeadline time.Time
+	// spawn verdict 落表状态（见 spawn_verdict.go）。spawnMu 串行化
+	// pump goroutine（noteSpawnExternal）与派发 goroutine 的读写。
+	spawnMu         sync.Mutex
+	spawnWave       int
+	spawnAttempt    int
+	spawnCandidates []string
+	spawnAttemptAt  time.Time
+	spawnExternalAt time.Time
+	// conversationIDValue 是 codeg external_id 的无锁只读副本：decisionf 可能
+	// 在持有 dispatchMu 的路径上被调用，不能再回读 dispatchExternalID。
+	conversationIDValue atomic.Value
 	// writeMu 串行化我们自己写给 codeg 的应答（排队期本地握手），
 	// 避免与 pump 的输出交错成半行。
 	writeMu          sync.Mutex
@@ -2617,6 +2630,8 @@ func (r *acpRunner) endAttempt(code int, errText, errCode string) {
 	r.rec.DurMS = time.Since(r.startedAt).Milliseconds()
 	r.rec.ExitCode = code
 	errCode = normalizeFailureCode(code, errCode, r.rec.Backend)
+	r.rec.ConversationID = r.conversationID()
+	r.recordSpawnVerdict(code, errCode)
 	r.rec.Error = cleanErr
 	r.rec.ErrorCode = errCode
 	r.rec.PeakRSSMB = r.peakRSS.Load()
@@ -3225,6 +3240,8 @@ func (r *acpRunner) syncPiCredRefs(ctx context.Context, c *client.Client, h clie
 
 // runTargets 按预检顺序尝试各远端；返回 (退出码, fatal 文案)。
 func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int, string) {
+	r.beginSpawnWave()
+	r.setSpawnCandidates(targets)
 	now := time.Now()
 	kept, skipped := filterArtifactBreakerTargets(targets, now)
 	for _, sk := range skipped {
@@ -3282,6 +3299,7 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 					return s.code, s.fatal
 				}
 				// 退避后忽略熔断重试原列表（没有其它候选可换，不能把候选烧掉）。
+				r.beginSpawnWave()
 			}
 		}
 	}
@@ -3298,6 +3316,7 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 	// 用索引循环：artifact_failed 换端时会把重新选出的后端追加到 targets。
 	for i := 0; i < len(targets); i++ {
 		target := targets[i]
+		r.setSpawnCandidates(targets)
 		r.applyTarget(target)
 		// 接手本轮落点自带的预留（一次 Choose 最多一笔），并交还上一轮的：
 		// 换端/重选不得在交还前重复记账。绑定成功后会在首个 Welcome 处

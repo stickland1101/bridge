@@ -57,6 +57,9 @@ func cmdDB(args []string) {
 	pruneSevereAgeDays := fs.Int64("max-severe-age-days", 0, "prune-events: warn/error/critical 最大保留天数（0=默认 90 天）")
 	pruneMaxRows := fs.Int64("max-rows", 0, "prune-cred-events/prune-events: 最大保留行数（0=默认 1000000）")
 	canaryFile := fs.String("file", "", "deploy-canary-record: 结果 JSON 文件（<=64KiB）")
+	spawnFile := fs.String("spawn-file", "", "spawn-verdict-record: verdict JSON 文件（<=64KiB）")
+	spawnTrace := fs.String("spawn-trace", "", "spawn-verdict-list: 按 trace 过滤")
+	spawnLimit := fs.Int("spawn-limit", 0, "spawn-verdict-list: 行数上限（默认 20，最多 200）")
 
 	flagArgs, rest := splitFlags(args, "json", "dry-run")
 	fs.Parse(flagArgs)
@@ -156,6 +159,10 @@ func cmdDB(args []string) {
 		dbDeployCanaryRecord(*socket, *dbPath, *canaryFile, *jsonOut)
 	case "deploy-canary-list":
 		dbDeployCanaryList(*socket, *dbPath, *credLimit, *jsonOut)
+	case "spawn-verdict-record":
+		dbSpawnVerdictRecord(*socket, *dbPath, *spawnFile, *jsonOut)
+	case "spawn-verdict-list":
+		dbSpawnVerdictList(*socket, *dbPath, *spawnTrace, *spawnLimit, *jsonOut)
 	case "help", "-h", "--help":
 		dbUsage(os.Stdout)
 	default:
@@ -163,14 +170,14 @@ func cmdDB(args []string) {
 		dbUsage(os.Stderr)
 		os.Exit(2)
 	}
-	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "import-dash" && sub != "collect-dash" && sub != "cred-events" && sub != "cred-denials" && sub != "prune-cred-events" && sub != "prune-events" && sub != "deploy-canary-record" && sub != "deploy-canary-list" {
+	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "import-dash" && sub != "collect-dash" && sub != "cred-events" && sub != "cred-denials" && sub != "prune-cred-events" && sub != "prune-events" && sub != "deploy-canary-record" && sub != "deploy-canary-list" && sub != "spawn-verdict-record" && sub != "spawn-verdict-list" {
 		fmt.Fprintf(os.Stderr, "db %s 不接受位置参数: %s\n", sub, strings.Join(rest, " "))
 		os.Exit(2)
 	}
 }
 
 func dbUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge db <serve|health|migrate|import-laneq|import-relay|import-provider-status|import-dash|collect-dash|cred-events|cred-denials|prune-cred-events|prune-events|deploy-canary-record|deploy-canary-list> [flags]
+	fmt.Fprint(w, `用法: bridge db <serve|health|migrate|import-laneq|import-relay|import-provider-status|import-dash|collect-dash|cred-events|cred-denials|prune-cred-events|prune-events|deploy-canary-record|deploy-canary-list|spawn-verdict-record|spawn-verdict-list> [flags]
 
 serve                  [-db PATH] -socket PATH      前台运行单写者；v1 只接收 relay 状态镜像
 health                 [-db PATH] [-json]           SQLite 只读检查；不创建主 DB、不迁移
@@ -202,6 +209,10 @@ deploy-canary-record   [-socket PATH] [-db PATH] -file PATH [-json]
                        经 state-owner socket（未配置时 fslock 直接写）记录部署 canary：四项判定/回滚/告警
 deploy-canary-list     [-socket PATH] [-db PATH] [-limit N] [-json]
                        查询部署 canary 结果（默认最新 20，最多 200）
+spawn-verdict-record   [-socket PATH] [-db PATH] -spawn-file PATH [-json]
+                       记录一次 spawn 判定（候选后端/外部会话有无/dur_ms/失败型）
+spawn-verdict-list     [-socket PATH] [-db PATH] [-spawn-trace X] [-spawn-limit N] [-json]
+                       查询 spawn 判定（默认最新 20，最多 200）
 
 默认 DB: `+bridgedb.DefaultPath()+`
 phase 1 默认全部关闭：组件只在 BRIDGE_DB_ENABLE/BRIDGE_DB_DUAL_WRITE/BRIDGE_DB

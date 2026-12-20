@@ -86,7 +86,7 @@ func TestLaneAuthorityMigrationAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if h := s.Health(ctx); h.Status != "ok" || h.SchemaVersion != laneAuthoritySchemaVersion || h.BinarySchemaVersion != laneAuthoritySchemaVersion {
+	if h := s.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("after migration: health=%+v", h)
 	}
 	if got, err := s.GetLaneTicket(ctx, "old-g"); err != nil || got != oldGrant {
@@ -185,7 +185,7 @@ func TestLaneAuthorityPreservesBetaV4(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ro.Close()
-	if h := ro.Health(ctx); h.Status != "ok" || h.SchemaVersion != 4 || h.BinarySchemaVersion != laneAuthoritySchemaVersion {
+	if h := ro.Health(ctx); h.Status != "ok" || h.SchemaVersion != 4 || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("v4 read-only open: %+v", h)
 	}
 	rows, err := ro.QueryLaneQueue(ctx, LaneQueueQuery{})
@@ -204,7 +204,7 @@ func TestLaneAuthorityPreservesBetaV4(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	if h := owner.Health(ctx); h.Status != "ok" || h.SchemaVersion != laneAuthoritySchemaVersion || h.BinarySchemaVersion != laneAuthoritySchemaVersion {
+	if h := owner.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("v4 → v5 upgrade: %+v", h)
 	}
 	if other, err := Open(ctx, Options{Path: path, NoRegister: true}); !errors.Is(err, fslock.ErrSQLiteWriterBusy) {
