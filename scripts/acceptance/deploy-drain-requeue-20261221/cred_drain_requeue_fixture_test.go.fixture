@@ -1,0 +1,664 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/credbroker"
+	"github.com/stickland1101/bridge/internal/credgate"
+	"github.com/stickland1101/bridge/internal/credtools"
+	"github.com/stickland1101/bridge/internal/pathrewrite"
+	"github.com/stickland1101/bridge/internal/preflight"
+)
+
+// Injected by scripts/acceptance-deploy-drain-requeue-20261221.sh via
+// `go test -overlay`. Production shape: lease-mode credential dispatch,
+// exact per-repo token map, 0600 unix admin socket, capability-only lane,
+// credential refresh proof, remote adapter + post-spawn repo probe.
+type accDrainBroker struct {
+	mu      sync.Mutex
+	sock    string
+	ln      net.Listener
+	hs      *http.Server
+	stop    chan struct{}
+	done    chan struct{}
+	handler http.Handler
+	hits    atomic.Int32
+}
+
+func newAccDrainBroker(t *testing.T, repo string, downtime time.Duration, alwaysDown bool) (*accDrainBroker, string) {
+	t.Helper()
+	store, err := credbroker.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := credbroker.OpenAuditLog(filepath.Join(t.TempDir(), "state", "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]credbroker.Entry{
+		"git/test": {Name: "git/test", Upstream: "http://127.0.0.1:1", Username: "x-access-token", TokenEnv: "STAGE7_TOKEN"},
+	}
+	srv := credbroker.NewServer(store, audit, entries)
+	srv.EnableLeaseBootstrap()
+	baseHandler := srv.AdminHandler()
+
+	b := &accDrainBroker{stop: make(chan struct{}), done: make(chan struct{})}
+	b.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b.hits.Add(1)
+		baseHandler.ServeHTTP(w, r)
+	})
+
+	// Bootstrap the parent lease on an ephemeral admin socket, then close it.
+	// The spawn itself starts during a real broker deployment window: the
+	// configured admin socket does not exist until `downtime` has elapsed.
+	bootSock := filepath.Join(shortSocketDir(t), "boot.sock")
+	bootLn, err := net.Listen("unix", bootSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bootSock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bootHS := &http.Server{Handler: b.handler}
+	go func() { _ = bootHS.Serve(bootLn) }()
+	lc, err := credbroker.NewLeaseClient(bootSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentSpec := stage7LeaseSpec()
+	parentSpec.Trace = "tr-drain"
+	parentSpec.Session = "sess-drain"
+	parentSpec.Lane = "lane-drain-parent"
+	parentSpec.Backend = "backend-drain"
+	parentSpec.Lease = "lease-drain"
+	parentSpec.Repo = repo
+	parent, err := lc.Bootstrap(context.Background(), parentSpec)
+	if err != nil {
+		_ = bootHS.Close()
+		t.Fatal(err)
+	}
+	_ = bootHS.Close()
+	_ = bootLn.Close()
+	_ = os.Remove(bootSock)
+
+	b.sock = filepath.Join(shortSocketDir(t), "admin.sock")
+	go func() {
+		defer close(b.done)
+		if downtime > 0 {
+			select {
+			case <-time.After(downtime):
+			case <-b.stop:
+				return
+			}
+		}
+		if alwaysDown {
+			return
+		}
+		ln, err := net.Listen("unix", b.sock)
+		if err != nil {
+			return
+		}
+		if err := os.Chmod(b.sock, 0o600); err != nil {
+			_ = ln.Close()
+			return
+		}
+		hs := &http.Server{Handler: b.handler}
+		b.mu.Lock()
+		b.ln, b.hs = ln, hs
+		b.mu.Unlock()
+		go func() { _ = hs.Serve(ln) }()
+		<-b.stop
+		_ = hs.Close()
+		_ = ln.Close()
+	}()
+	t.Cleanup(func() {
+		close(b.stop)
+		<-b.done
+		b.mu.Lock()
+		if b.hs != nil {
+			_ = b.hs.Close()
+		}
+		if b.ln != nil {
+			_ = b.ln.Close()
+		}
+		b.mu.Unlock()
+	})
+	return b, parent.Token
+}
+
+type accDrainFixture struct {
+	root    string
+	home    string
+	workdir string
+	remote  string
+	adapter string
+	envFile map[string]string
+	cfg     *acpConfig
+	r       *acpRunner
+	out     *streamSink
+	inW     *io.PipeWriter
+	logs    *logRecorder
+	lease   *fakeLease
+	broker  *accDrainBroker
+	target  preflight.Target
+}
+
+func accDrainAdapterScript(t *testing.T, path, sid string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$HOME/received.log"
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' ;;
+    *'"session/new"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"turn_end"}}}'
+      printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"` + sid + `"}}\n' ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newAccDrainFixture(t *testing.T, sid string, downtime time.Duration, alwaysDown bool, wait string) *accDrainFixture {
+	t.Helper()
+	isolateColabState(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BRIDGE_ARTIFACT_BREAKER", filepath.Join(home, "artifact-breaker.json"))
+	t.Setenv("BRIDGE_SPAWN_BREAKER", filepath.Join(home, "spawn-breaker.json"))
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(home, "sessions"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
+	t.Setenv("BRIDGE_ABNORMAL_CLOSE_RETRIES", "0")
+	// Force the legacy non-deferred shape so this fixture exercises the
+	// production gap that the deferred-only hold cannot mask.
+	t.Setenv("BRIDGE_DISPATCH_DEFER", "off")
+	t.Setenv("BRIDGE_DISPATCH_RECHECK", "40ms")
+	t.Setenv("BRIDGE_DISPATCH_WAIT", wait)
+	t.Setenv("BRIDGE_COLDSTART", "on")
+	t.Setenv("BRIDGE_LANE_ID", "lane-deploy-drain-acceptance")
+	t.Setenv("BRIDGE_SESSION_MIGRATE_TAKEOVER_DELAY", "5ms")
+
+	const repo = "stickland1101/colab-lab.git"
+	root := t.TempDir()
+	workdir := filepath.Join(root, "colab-lab")
+	initGitRepoWithOrigin(t, workdir, "https://github.com/"+repo)
+	remote := filepath.Join(root, "remote-work")
+	readyCheckout(t, remote)
+	adapter := filepath.Join(root, "bin", "acc-drain-adapter.sh")
+	accDrainAdapterScript(t, adapter, sid)
+
+	broker, parentToken := newAccDrainBroker(t, repo, downtime, alwaysDown)
+	tokenFile := writeLeaseTokenFile(t, parentToken)
+	mapBody, err := json.Marshal(map[string]any{
+		"version": 1,
+		"tokens":  map[string]string{repo: tokenFile},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenMap := writeLeaseTokenMap(t, string(mapBody), 0o600)
+
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/v1/git/git/github/"+repo+"/info/refs" ||
+			req.URL.Query().Get("service") != "git-upload-pack" ||
+			!strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") {
+			http.Error(w, "bad probe request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("001e# service=git-upload-pack\n0000"))
+	}))
+	t.Cleanup(probeSrv.Close)
+
+	report, err := json.Marshal(credRefreshReport{
+		OK: boolPtr(true), Result: "ok", DiskVersion: testLaneVersion,
+		ShimsOK: true, StagedClean: true, GitConfigOK: true,
+		GitRemoteRewriteOK: true, GitRemoteRewrite: 1,
+		GitRewriteProof: credgate.BrokerRewriteProof(probeSrv.URL),
+		UpdateMode:      "none", ServeRestart: "skipped",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeBridge := filepath.Join(root, "fake-bridge")
+	fakeScript := "#!/bin/sh\ncase \"$*\" in\n  --version) echo \"bridge " + testLaneVersion + "\" ;;\n  \"cred refresh-lane -h\") exit 0 ;;\n  *) printf '%s\\n' '" + string(report) + "' ;;\nesac\n"
+	if err := os.WriteFile(fakeBridge, []byte(fakeScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envFile := map[string]string{
+		envCredDispatch:        "on",
+		envCredAdminSocket:     broker.sock,
+		envCredBrokerURL:       probeSrv.URL,
+		envCredDispatchMode:    credDispatchModeLease,
+		envCredCapabilityOnly:  "on",
+		envCredDeclaration:     `{"repo":"stickland1101/bridge.git"}`,
+		envCredLeaseTokenMap:   tokenMap,
+		envCredLaneVersion:     testLaneVersion,
+		envCredRefresh:         "on",
+		credgate.EnvBridgePath: fakeBridge,
+		credgate.EnvInstallDir: filepath.Join(root, "bin"),
+	}
+	pathMap := map[string]string{workdir: remote}
+	cfg := &acpConfig{
+		trace: "trace-acc-deploy-drain", tasksPath: filepath.Join(root, "tasks.jsonl"),
+		agent: "pi", remoteCwd: remote, localCwd: "/tmp", estMB: 200,
+		fwd: pathrewrite.New(pathMap, false), rev: pathrewrite.New(pathMap, true),
+	}
+	f := &acpFlags{
+		adapter: adapter, syncMode: "none", envFile: true, fileEnv: envFile,
+		verbose: false, ensure: false, mcpTunnel: false, pathRewrite: true,
+	}
+	r := newAcpRunner(f, cfg, nil, nil, time.Time{}, nil)
+	logs := &logRecorder{}
+	r.logf = logs.logf
+	if r.credDispatch == nil {
+		t.Fatalf("cred dispatch issuer not built")
+	}
+	r.credDispatch.logf = logs.logf
+	r.enableColdStart()
+
+	lease := newFakeLease(t, "lease-acc-drain", root)
+	target := lease.target
+	target.Lease.ID = "sched-lease-drain"
+	target.Lease.Backend = lease.name
+	target.Health = client.Health{
+		Name: lease.name, BridgeVersion: testLaneVersion,
+		CredPlane: credtools.Features(), CredHelper: true, CredLease: true,
+	}
+	fx := &accDrainFixture{
+		root: root, home: home, workdir: workdir, remote: remote, adapter: adapter,
+		envFile: envFile, cfg: cfg, r: r,
+		out: &streamSink{}, logs: logs, lease: lease, broker: broker,
+		target: target,
+	}
+	inR, inW := io.Pipe()
+	fx.inW = inW
+	r.setupIO(inR, fx.out)
+	return fx
+}
+
+func (fx *accDrainFixture) start(t *testing.T) (done <-chan struct{}, code *int, fatal *string) {
+	t.Helper()
+	d := make(chan struct{})
+	c, f := new(int), new(string)
+	go func() {
+		defer close(d)
+		*c, *f = fx.r.runTargets([]preflight.Target{fx.target}, "")
+	}()
+	return d, c, f
+}
+
+func (fx *accDrainFixture) sendSetup(t *testing.T) {
+	t.Helper()
+	write := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(fx.inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	if !fx.out.waitFor(t, `"id":1`, 5*time.Second) {
+		t.Fatalf("initialize not answered: %s", fx.out.String())
+	}
+	write(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, filepath.Join(fx.root, "colab-lab")))
+}
+
+func (fx *accDrainFixture) finish(t *testing.T, done <-chan struct{}, timeout time.Duration) {
+	t.Helper()
+	_ = fx.inW.Close()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		fx.lease.kill()
+		t.Fatalf("runTargets did not finish: out=%s logs=%s",
+			fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+}
+
+func (fx *accDrainFixture) waitForSessionOrDone(t *testing.T, done <-chan struct{}, timeout time.Duration) {
+	t.Helper()
+	deadline := time.After(timeout)
+	for {
+		if strings.Contains(fx.out.String(), `"sessionId":"sid-drain-ok"`) {
+			return
+		}
+		select {
+		case <-done:
+			if !strings.Contains(fx.out.String(), `"sessionId":"sid-drain-ok"`) {
+				t.Fatalf("spawn terminated before broker returned: out=%s logs=%s",
+					fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+			}
+			return
+		case <-deadline:
+			fx.lease.kill()
+			t.Fatalf("spawn did not establish session within %s: out=%s logs=%s",
+				timeout, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func (fx *accDrainFixture) sessionNewCount(t *testing.T) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(fx.lease.home, "received.log"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), `"session/new"`)
+}
+
+func (fx *accDrainFixture) decisionLog(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(fx.cfg.tasksPath), "dispatch-decision.log"))
+	if err != nil {
+		t.Fatalf("read dispatch decision log: %v", err)
+	}
+	return string(raw)
+}
+
+// F2P: broker admin socket is absent during the deploy window, then appears
+// after 350ms. The non-deferred spawn must back off and retry instead of
+// immediately failing every target with capability_unavailable and cancelling.
+func TestAcceptanceDeployDrainBrokerWindowBackoffRetry(t *testing.T) {
+	fx := newAccDrainFixture(t, "sid-drain-ok", 350*time.Millisecond, false, "4s")
+	done, code, fatal := fx.start(t)
+	fx.sendSetup(t)
+	fx.waitForSessionOrDone(t, done, 12*time.Second)
+	fx.finish(t, done, 15*time.Second)
+	if *code != 0 || *fatal != "" {
+		t.Fatalf("deploy-window spawn must recover after broker returns, not terminate: code=%d fatal=%q out=%s logs=%s",
+			*code, *fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if !strings.Contains(fx.out.String(), `"sessionId":"sid-drain-ok"`) {
+		t.Fatalf("session/new was never answered after broker recovery: %s", fx.out.String())
+	}
+	if got := fx.sessionNewCount(t); got != 1 {
+		t.Fatalf("accepted lease received session/new %d times, want 1; logs=%s", got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if fx.broker.hits.Load() == 0 {
+		t.Fatalf("real broker admin socket never served the recovered capability request")
+	}
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if !strings.Contains(logs, "SPAWN-BREAKER-OPEN") && !strings.Contains(logs, "SPAWN-BREAKER") {
+		t.Fatalf("missing backoff/retry evidence for deploy window: %s", logs)
+	}
+	dec := fx.decisionLog(t)
+	if !strings.Contains(dec, "outcome=queue") || !strings.Contains(dec, "error_code=capability_unavailable") ||
+		!strings.Contains(dec, "reason=transient_backoff") {
+		t.Fatalf("dispatch decision must record backoff queue for broker deploy window: %s", dec)
+	}
+	if strings.Contains(dec, "outcome=fatal") {
+		t.Fatalf("broker deploy window must not hit capability fatal path: %s", dec)
+	}
+}
+
+// F2P: a real outage beyond the wait budget must end in an explicit bounded
+// retry-budget/queue failure, never an immediate capability_unavailable fatal.
+func TestAcceptanceDeployDrainBrokerOutageBounded(t *testing.T) {
+	fx := newAccDrainFixture(t, "sid-drain-outage", 0, true, "260ms")
+	done, code, fatal := fx.start(t)
+	fx.sendSetup(t)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		fx.lease.kill()
+		t.Fatalf("bounded outage retry did not terminate: out=%s logs=%s",
+			fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	_ = fx.inW.Close()
+	if *code == 0 || *fatal == "" {
+		t.Fatalf("true outage must end in explicit nonzero failure: code=%d fatal=%q", *code, *fatal)
+	}
+	if strings.Contains(*fatal, "no capability could be issued") {
+		t.Fatalf("outage terminated via old fail-closed capability fatal instead of bounded retry: %q", *fatal)
+	}
+	dec := fx.decisionLog(t)
+	if !strings.Contains(dec, "outcome=fail") || !strings.Contains(dec, "error_code=dispatch_queue_exhausted") {
+		t.Fatalf("outage must end with explicit dispatch_queue_exhausted decision: %s", dec)
+	}
+	if got := fx.sessionNewCount(t); got != 0 {
+		t.Fatalf("outage lease received session/new %d times, want 0", got)
+	}
+}
+
+// P2P: a healthy broker at spawn time starts the session normally without any
+// retry/backoff or capability_failure noise.
+func TestAcceptanceDeployDrainHealthyNormalSpawn(t *testing.T) {
+	fx := newAccDrainFixture(t, "sid-drain-ok", 0, false, "2s")
+	done, code, fatal := fx.start(t)
+	fx.sendSetup(t)
+	fx.waitForSessionOrDone(t, done, 10*time.Second)
+	fx.finish(t, done, 15*time.Second)
+	if *code != 0 || *fatal != "" {
+		t.Fatalf("healthy normal spawn failed: code=%d fatal=%q out=%s logs=%s",
+			*code, *fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if got := fx.sessionNewCount(t); got != 1 {
+		t.Fatalf("normal spawn session/new=%d, want 1; logs=%s", got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if strings.Contains(logs, "SPAWN-BREAKER-OPEN") || strings.Contains(logs, "CRED-DISPATCH-REFUSE") {
+		t.Fatalf("healthy spawn unexpectedly retried credential issuance: %s", logs)
+	}
+	dec := fx.decisionLog(t)
+	if strings.Contains(dec, "error_code=capability_unavailable") || strings.Contains(dec, "outcome=fatal") {
+		t.Fatalf("healthy spawn decision log has failure noise: %s", dec)
+	}
+}
+
+// Real-binary smoke (gated on SMOKE_ACP_BIN): builds/runs the actual
+// cmd/acp-remote process against a real 0600 unix cred-broker admin socket
+// that appears after a deploy-window delay, a real HTTP lease health/executor
+// and the production lease-mode env-file shape. The non-deferred spawn must
+// back off through the existing spawn breaker, recover, and finish the session.
+func TestSmokeRealBinaryDeployDrainRequeue(t *testing.T) {
+	bin := strings.TrimSpace(os.Getenv("SMOKE_ACP_BIN"))
+	if bin == "" {
+		t.Skip("set SMOKE_ACP_BIN to built cmd/acp-remote binary")
+	}
+	fx := newAccDrainFixture(t, "sid-drain-ok", 1500*time.Millisecond, false, "8s")
+	targetURL, err := url.Parse(fx.lease.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp := httputil.NewSingleHostReverseProxy(targetURL)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			resp, gerr := http.Get(fx.lease.ts.URL + "/v1/health")
+			if gerr != nil {
+				http.Error(w, gerr.Error(), http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			var h client.Health
+			if derr := json.NewDecoder(resp.Body).Decode(&h); derr != nil {
+				http.Error(w, derr.Error(), http.StatusBadGateway)
+				return
+			}
+			h.BridgeVersion = testLaneVersion
+			h.CredPlane = credtools.Features()
+			h.CredHelper = true
+			h.CredLease = true
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(h)
+			return
+		}
+		rp.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+
+	cfgPath := filepath.Join(fx.root, "backends.json")
+	cfgRaw, err := json.Marshal(map[string]any{
+		"health_ttl_s": 1,
+		"path_map":     map[string]string{fx.workdir: fx.remote},
+		"backends": []map[string]any{{
+			"name": fx.lease.name, "url": proxy.URL, "kind": "resident", "token": "tok",
+			"priority": 100, "session": true, "exec": true, "max_concurrent": 4,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, cfgRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pairs := make([]string, 0, len(fx.envFile))
+	for k, v := range fx.envFile {
+		pairs = append(pairs, k+"="+v)
+	}
+	envRaw, err := renderEnvFile(pairs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(fx.root, "acp-remote.env")
+	if err := os.WriteFile(envPath, envRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tasksPath := filepath.Join(fx.root, "tasks.jsonl")
+	cmd := exec.Command(bin,
+		"-config", cfgPath, "-backend", fx.lease.name, "-adapter", fx.adapter,
+		"-cwd", fx.workdir, "-sync", "none", "-sync-if-missing=false",
+		"-env-file=true", "-env-from", envPath, "-settings", "",
+		"-ensure=false", "-mcp-tunnel=false", "-path-rewrite=true",
+		"-set", "ANTHROPIC_AUTH_TOKEN=smoke",
+		"-trace", "smoke-binary-deploy-drain", "-tasks", tasksPath, "-log",
+	)
+	cmd.Env = os.Environ()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var outBuf bytes.Buffer
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := stdout.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				outBuf.Write(buf[:n])
+				mu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	writeLine := func(line string) {
+		t.Helper()
+		if _, werr := io.WriteString(stdin, line+"\n"); werr != nil {
+			t.Fatalf("write stdin: %v; stderr=%s", werr, stderr.String())
+		}
+	}
+	writeLine(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	deadline := time.Now().Add(12 * time.Second)
+	initAnswered := false
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		outNow := outBuf.String()
+		mu.Unlock()
+		if strings.Contains(outNow, `"id":1`) {
+			initAnswered = true
+			break
+		}
+		if strings.Contains(stderr.String(), "fatal") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !initAnswered {
+		_ = cmd.Process.Kill()
+		t.Fatalf("binary did not answer initialize: stdout=%s stderr=%s", outBuf.String(), stderr.String())
+	}
+	writeLine(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, fx.workdir))
+	for {
+		mu.Lock()
+		outNow := outBuf.String()
+		mu.Unlock()
+		if strings.Contains(outNow, `"sessionId":"sid-drain-ok"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			t.Fatalf("binary did not recover after broker deploy window: stdout=%s stderr=%s", outNow, stderr.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = stdin.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var waitErr error
+	select {
+	case waitErr = <-done:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatalf("binary did not exit after stdin close: stderr=%s", stderr.String())
+	}
+	mu.Lock()
+	out := outBuf.String()
+	mu.Unlock()
+	logs := stderr.String()
+	if waitErr != nil {
+		t.Fatalf("binary exit err=%v stdout=%s stderr=%s", waitErr, out, logs)
+	}
+	if !strings.Contains(logs, "SPAWN-BREAKER-OPEN") {
+		t.Fatalf("real binary did not exercise spawn-breaker retry path: %s", logs)
+	}
+	if fx.broker.hits.Load() == 0 {
+		t.Fatalf("real broker admin socket never served recovered capability request")
+	}
+	if got := fx.sessionNewCount(t); got != 1 {
+		t.Fatalf("accepted lease received session/new %d times, want 1; stderr=%s", got, logs)
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(tasksPath), "dispatch-decision.log"))
+	if err != nil {
+		t.Fatalf("read dispatch-decision.log: %v stderr=%s", err, logs)
+	}
+	dec := string(raw)
+	if !strings.Contains(dec, "outcome=queue") || !strings.Contains(dec, "error_code=capability_unavailable") ||
+		!strings.Contains(dec, "reason=transient_backoff") {
+		t.Fatalf("real binary decision missing deploy-window backoff: %s\nstderr=%s", dec, logs)
+	}
+	if strings.Contains(dec, "outcome=fatal") {
+		t.Fatalf("real binary hit capability fatal instead of bounded retry: %s\nstderr=%s", dec, logs)
+	}
+	t.Logf("SMOKE-BINARY-DEPLOY-DRAIN-OK broker_hits=%d session_new=1 decision=%s",
+		fx.broker.hits.Load(), strings.TrimSpace(dec))
+}

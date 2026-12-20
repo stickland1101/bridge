@@ -61,8 +61,80 @@ func (r *acpRunner) credPlaneUnavailableReason() string {
 				reasons = append(reasons, fmt.Sprintf("lease token %s: %v", f, err))
 			}
 		}
+		for repo, raw := range cfg.LeaseTokenFiles {
+			f := strings.TrimSpace(raw)
+			if f == "" {
+				continue
+			}
+			if _, err := os.Stat(f); os.IsNotExist(err) {
+				reasons = append(reasons, fmt.Sprintf("lease token %s (%s): %v", repo, f, err))
+			}
+		}
 	}
 	return strings.Join(reasons, "; ")
+}
+
+// isCredPlaneDeployWindowError recognizes the concrete transport failures
+// produced while the credential broker is rebuilding: the 0600 admin unix
+// socket is absent/refusing/timing out, or the per-repo parent lease token
+// file has not been recreated yet. It deliberately excludes deterministic
+// configuration/permission/path-length/denial errors so fail-closed stays
+// immediate for real misconfiguration. Categorizing these as transient routes
+// them through the existing spawn breaker backoff+retry/requeue path instead
+// of burning the target with capability_unavailable on the first attempt.
+func isCredPlaneDeployWindowError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	adminDeploy := strings.Contains(msg, "cred-dispatch") && strings.Contains(msg, "admin socket")
+	tokenDeploy := strings.Contains(msg, "lease capability unavailable") &&
+		strings.Contains(msg, "lease token file") &&
+		(errors.Is(err, fs.ErrNotExist) || strings.Contains(msg, "no such file or directory"))
+	if !adminDeploy && !tokenDeploy {
+		return false
+	}
+	for _, deterministic := range []string{
+		"not configured",
+		"must be",
+		"not a symlink",
+		"not a regular file",
+		"is not 0600",
+		"mode ",
+		"empty",
+		"exactly one token",
+		"no lease token",
+		"differs from declared",
+		"is not clean",
+		"is larger than",
+		"unsupported",
+		"permission denied",
+		"invalid argument",
+		"file name too long",
+		"status 4",
+		"status 5",
+	} {
+		if strings.Contains(msg, deterministic) {
+			return false
+		}
+	}
+	if credPlaneDialTransient(err) {
+		return true
+	}
+	for _, needle := range []string{
+		"connect: no such file or directory",
+		"connect: connection refused",
+		"connection refused",
+		"resource temporarily unavailable",
+		"i/o timeout",
+		"client.timeout exceeded",
+		"context deadline exceeded",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *acpRunner) credHoldLogf(format string, args ...any) {

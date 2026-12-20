@@ -401,6 +401,9 @@ func isTransientSpawnError(err error) bool {
 			return true
 		}
 	}
+	if isCredPlaneDeployWindowError(err) {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
 	for _, needle := range []string{
 		"service unavailable",
