@@ -134,9 +134,32 @@ log "=== 4b. collect-dash cron（幂等安装）==="
 $SUDO bash deploy/collect-dash-cron/install.sh --enable --log /home/collin/.local/state/bridge/collect-dash.cron.log
 
 # 统一磁盘保留默认 dry-run（只报告不删）；策略单一真相源为
-# deploy/disk-retention-policy.json。
-log "=== 4c. disk-retention cron（幂等安装，默认 dry-run）==="
-$SUDO bash deploy/disk-retention-cron/install.sh --enable --log /home/collin/.local/state/bridge/disk-retention.log
+# deploy/disk-retention-policy.json。显式给出 BRIDGE_DISK_RETENTION_APPLY_ACK
+# 才安装 --apply 行（ack 必须与 policy apply_gate.ack 一致）。
+RETENTION_MODE_ARGS=()
+RETENTION_MODE=dry-run
+if [ -n "${BRIDGE_DISK_RETENTION_APPLY_ACK:-}" ]; then
+  RETENTION_MODE_ARGS=(--apply --apply-ack "$BRIDGE_DISK_RETENTION_APPLY_ACK")
+  RETENTION_MODE=apply
+fi
+log "=== 4c. disk-retention cron（幂等安装，模式 $RETENTION_MODE）==="
+$SUDO bash deploy/disk-retention-cron/install.sh --enable \
+  ${RETENTION_MODE_ARGS[@]+"${RETENTION_MODE_ARGS[@]}"} \
+  --log /home/collin/.local/state/bridge/disk-retention.log
+
+RETENTION_CHECK_ARGS=()
+if [ -f /home/collin/.local/state/bridge/disk-retention-heartbeat.json ]; then
+  RETENTION_CHECK_ARGS=(--require-fresh)
+fi
+log "=== 4d. disk-retention cron + smoke 检查（失败即部署失败）==="
+if $SUDO bash deploy/disk-retention-cron/install.sh --check \
+    ${RETENTION_MODE_ARGS[@]+"${RETENTION_MODE_ARGS[@]}"} \
+    ${RETENTION_CHECK_ARGS[@]+"${RETENTION_CHECK_ARGS[@]}"}; then
+  log "  disk-retention cron + smoke OK（模式 $RETENTION_MODE）"
+else
+  log "  ERROR: disk-retention check 失败；部署不算完成（未删除任何文件）" >&2
+  exit 1
+fi
 
 # 旧的 bridge-colab-relay 容器已在上面 rm -f；回滚时按 docs/relay-groups.md
 # 重新用 `executor relay -name colab` 拉起即可。这里不再保留第二个 relay。

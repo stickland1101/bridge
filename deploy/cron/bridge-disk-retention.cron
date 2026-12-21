@@ -16,8 +16,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""
 
 # 生产启用前：dry-run 清单（默认）。
-*/15 * * * * collin /usr/bin/python3 /home/collin/bridge/deploy/disk-retention.py >> /home/collin/.local/state/bridge/disk-retention.log 2>&1
+*/15 * * * * collin /usr/bin/python3 /home/collin/bridge/deploy/disk-retention.py --heartbeat /home/collin/.local/state/bridge/disk-retention-heartbeat.json >> /home/collin/.local/state/bridge/disk-retention.log 2>&1
 # 审核后启用：注释上一行并取消下一行注释（不要两行同时启用，避免双跑）。
 # --apply 还须带 apply 门确认（policy apply_gate.ack，或 env
 # BRIDGE_DISK_RETENTION_APPLY_ACK）；缺确认时工具 rc=2 零写入。
-# */15 * * * * collin /usr/bin/python3 /home/collin/bridge/deploy/disk-retention.py --apply --apply-ack keeper-reviewed-dryrun >> /home/collin/.local/state/bridge/disk-retention.log 2>&1
+# */15 * * * * collin /usr/bin/python3 /home/collin/bridge/deploy/disk-retention.py --heartbeat /home/collin/.local/state/bridge/disk-retention-heartbeat.json --apply --apply-ack keeper-reviewed-dryrun >> /home/collin/.local/state/bridge/disk-retention.log 2>&1

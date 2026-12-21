@@ -111,12 +111,22 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
   `--disable` / `--uninstall`，`--cron-file` 可测临时目标）。同一安装器加
   `--systemd-dir DIR` 时改为管理 owner 单元 `bridge-disk-retention.service` +
   `.timer`（同样的 enable/check/status/disable 语义，原子覆盖、零重复）。
-  `--check` 要求受管文件与仓库源逐字节一致、活跃行/ExecStart 不含 `--apply`，并在临时
-  缺失根上用 `--disk-free-bytes 0` 实跑一轮 dry-run smoke 校验
-  `mode=dry-run/tier=critical/rc=0`、metadata 字段，以及水位告警确实写成
-  `alert_triggered=true/alert_written=true`（告警写隔离的临时 lane-inbox，不碰生产）。
-  `deploy/docker/run-control-compose.sh` 与 `deploy/docker/run-control-docker.sh` 均调用
-  `install.sh --enable`；compose 自检再跑 `--check`（失败告警不阻断；不删除任何文件）。
+  `--enable --apply --apply-ack <policy ack>` 安装**唯一一条** apply 调度行（默认仍是
+  dry-run；缺 ack 或 ack 与 `apply_gate.ack` 不一致时 rc=2 零写入）。`--check` 必须带上
+  与目标一致的 `--apply`/`--apply-ack`（默认按 dry-run 校验，看到 apply 行即 `unsafe`），
+  要求受管文件与期望内容逐字节一致，并在临时缺失根上用 `--disk-free-bytes 0` 实跑一轮
+  dry-run smoke 校验 `mode=dry-run/tier=critical/rc=0`、metadata 字段，以及水位告警确实
+  写成 `alert_triggered=true/alert_written=true`（告警写隔离的临时 lane-inbox，不碰生产）。
+- **运行证据/新鲜度**：每次运行（含 dry-run）都把
+  `mode/tier/watermark/reclaimed_bytes/alert_written` 原子写入
+  `~/.local/state/bridge/disk-retention-heartbeat.json`。`--check --require-fresh`
+  （`--max-heartbeat-age-minutes`，默认 45）在 heartbeat 缺失（从未真跑）或过旧
+  （已停跑）时 rc=1；`--status` 打印 heartbeat 年龄与日志尾部。这样“已安装但从未运行”
+  不再显示为 OK。
+- `deploy/docker/run-control-compose.sh` 与 `deploy/docker/run-control-docker.sh` 均调用
+  `install.sh --enable`；只有显式设置 `BRIDGE_DISK_RETENTION_APPLY_ACK` 才同时安装
+  `--apply`，且 ack 必须与 policy 一致。安装后的 `--check` 失败现在会**中止部署**（不再
+  只告警）；heartbeat 已存在时追加 `--require-fresh`。
   collect-dash cron 同理已由 `deploy/collect-dash-cron/install.sh` 与两个部署脚本固化，
   两个安装器都只原子覆盖各自受管目标，不叠加调度行。
 
@@ -137,11 +147,13 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
    bridge-disk-retention.timer`）或安装 cron 文件；手动跑一轮确认输出 JSON lines，检查
    `summary.tier`、候选/跳过原因与 `reclaimed_bytes`（此时树零变更）。
 4. **首次生产启用（由主会话/keeper 执行）**：先审核 dry-run 清单与 critical 告警事件；
-   确认后在 systemd drop-in 或 cron 中仅对一条调度启用
-   `--apply --apply-ack keeper-reviewed-dryrun`（或设
-   `BRIDGE_DISK_RETENTION_APPLY_ACK`；另一条保持未启用，确认不会双跑）；观察首轮
-   `summary.reclaimed_bytes` / `actions` 与日志无 `apply-failed`；再跑一轮验证接近幂等
-   （无新候选时 `reclaimed_bytes=0`）。
+   确认后用安装器**替换为单条 apply 调度**（不是手工启第二行）：
+   `sudo bash deploy/disk-retention-cron/install.sh --enable --apply --apply-ack keeper-reviewed-dryrun`
+   （或部署时设 `BRIDGE_DISK_RETENTION_APPLY_ACK=keeper-reviewed-dryrun`；systemd 用户
+   单元用 drop-in，见 service 注释）。随后
+   `sudo bash deploy/disk-retention-cron/install.sh --check --apply --apply-ack keeper-reviewed-dryrun --require-fresh`
+   应 rc=0；观察首轮 `summary.reclaimed_bytes` / `actions` 与日志无 `apply-failed`；
+   再跑一轮验证接近幂等（无新候选时 `reclaimed_bytes=0`）。
 5. **回滚**：设置 `BRIDGE_DISK_RETENTION_DISABLED=1` 或撤掉 `--apply` 即全停（`escape=on`、
    `halted=true`、零写入）；如需回到旧调度，先停新 timer/cron 再恢复旧任务，避免双跑。
 

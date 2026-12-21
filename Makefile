@@ -23,6 +23,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	test-session-backups-retention test-session-archive-retention test-disk-watermark-governor test-image-retention \
 	test-disk-retention test-disk-retention-cron \
 	disk-retention-cron-install disk-retention-cron-check \
+	disk-retention-cron-apply-install disk-retention-cron-apply-check \
 	test-mcp-relay-override test-provider-status-retention test-disk-memory-governance \
 	test-disk-memory-audit \
 	test-relay-streamdrop-backtest test-wip-checkpoint test-live-shape-gate \
@@ -116,6 +117,13 @@ disk-retention-cron-install:
 
 disk-retention-cron-check:
 	bash deploy/disk-retention-cron/install.sh --check
+
+# 生产 apply 启用：ack 必须与 policy 一致；check 同时要求 heartbeat 新鲜。
+disk-retention-cron-apply-install:
+	bash deploy/disk-retention-cron/install.sh --enable --apply --apply-ack "$${BRIDGE_DISK_RETENTION_APPLY_ACK:?set BRIDGE_DISK_RETENTION_APPLY_ACK}"
+
+disk-retention-cron-apply-check:
+	bash deploy/disk-retention-cron/install.sh --check --apply --apply-ack "$${BRIDGE_DISK_RETENTION_APPLY_ACK:?set BRIDGE_DISK_RETENTION_APPLY_ACK}" --require-fresh
 
 # systemd owner path（user unit；与 cron 二选一，不要双跑）。
 disk-retention-systemd-install:

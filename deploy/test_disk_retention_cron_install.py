@@ -217,13 +217,12 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
             self.assertIn("alert=written", proc.stdout)
 
             svc = unit_dir / SYSTEMD_SERVICE.name
-            svc.write_text(
-                svc.read_text(encoding="utf-8").replace(
-                    "ExecStart=/usr/bin/python3 %h/bridge/deploy/"
-                    "disk-retention.py\n",
-                    "ExecStart=/usr/bin/python3 %h/bridge/deploy/"
-                    "disk-retention.py --apply\n", 1),
-                encoding="utf-8")
+            lines = svc.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if line.startswith("ExecStart=") and "--apply" not in line:
+                    lines[i] = line + " --apply"
+                    break
+            svc.write_text("\n".join(lines) + "\n", encoding="utf-8")
             proc = self.run_installer(
                 "--check", "--no-smoke", "--systemd-dir", unit_dir)
             self.assertEqual(proc.returncode, 1)
@@ -249,6 +248,68 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
                       SYSTEMD_TIMER.read_text(encoding="utf-8"))
         self.assertIn("disk-retention-dryrun-owner",
                       (ROOT / "docs/lifecycle-registry.md").read_text(encoding="utf-8"))
+
+    def test_apply_activation_requires_ack_and_check_tracks_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cron_file = root / "crontab.tmp"
+            log = root / "state/disk-retention.log"
+            # No ack: refused before any write.
+            proc = self.run_installer(
+                "--enable", "--apply", "--cron-file", cron_file, "--log", log)
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertFalse(cron_file.exists())
+            # Wrong ack: refused before any write.
+            proc = self.run_installer(
+                "--enable", "--apply", "--apply-ack", "wrong",
+                "--cron-file", cron_file, "--log", log)
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertFalse(cron_file.exists())
+            # Correct ack installs exactly one apply schedule.
+            proc = self.run_installer(
+                "--enable", "--apply", "--apply-ack", "keeper-reviewed-dryrun",
+                "--cron-file", cron_file, "--log", log)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            lines = schedule_lines(cron_file)
+            self.assertEqual(len(lines), 1, lines)
+            self.assertIn("--apply", lines[0])
+            self.assertIn("--apply-ack keeper-reviewed-dryrun", lines[0])
+            self.assertIn("--heartbeat", lines[0])
+            # Checker must be told the intended mode; dry-run expectation on an
+            # apply target is unsafe, not silently accepted.
+            proc = self.run_installer(
+                "--check", "--no-smoke", "--cron-file", cron_file, "--log", log)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("unsafe:", proc.stderr)
+            proc = self.run_installer(
+                "--check", "--no-smoke", "--apply", "--apply-ack",
+                "keeper-reviewed-dryrun", "--cron-file", cron_file, "--log", log)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_check_detects_missing_then_fresh_then_stale_heartbeat(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cron_file = root / "crontab.tmp"
+            log = root / "state/disk-retention.log"
+            heartbeat = root / "state/disk-retention-heartbeat.json"
+            self.assertEqual(self.run_installer(
+                "--enable", "--cron-file", cron_file, "--log", log).returncode, 0)
+            base = ["--check", "--no-smoke", "--cron-file", cron_file,
+                    "--log", log, "--heartbeat", heartbeat, "--require-fresh"]
+            proc = self.run_installer(*base)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("heartbeat missing", proc.stderr)
+            heartbeat.parent.mkdir(parents=True, exist_ok=True)
+            heartbeat.write_text('{"schema": "bridge-disk-retention-heartbeat/v1", "ts": %d}\n'
+                                 % int(__import__("time").time()), encoding="utf-8")
+            proc = self.run_installer(*base)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("heartbeat fresh", proc.stdout)
+            old = __import__("time").time() - 2 * 3600
+            __import__("os").utime(heartbeat, (old, old))
+            proc = self.run_installer(*base)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("heartbeat stale", proc.stderr)
 
     def test_temp_crontab_file_two_installs_disable_and_uninstall(self):
         with tempfile.TemporaryDirectory() as td:

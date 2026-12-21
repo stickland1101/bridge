@@ -27,6 +27,8 @@ SERVICE = ROOT / "deploy/systemd/bridge-disk-retention.service"
 TIMER = ROOT / "deploy/systemd/bridge-disk-retention.timer"
 CRON = ROOT / "deploy/cron/bridge-disk-retention.cron"
 TOOL = ROOT / "deploy/disk-retention.py"
+INSTALLER = ROOT / "deploy/disk-retention-cron/install.sh"
+APPLY_ACK = "keeper-reviewed-dryrun"
 
 
 def service_argv():
@@ -37,8 +39,8 @@ def service_argv():
     raise AssertionError("no ExecStart in %s" % SERVICE)
 
 
-def cron_argv():
-    for line in CRON.read_text(encoding="utf-8").splitlines():
+def cron_argv(path=CRON):
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -47,7 +49,7 @@ def cron_argv():
         cmd = stripped.split(">>", 1)[0]  # drop log redirection
         argv = shlex.split(cmd)[6:]  # 5 schedule fields + user
         return [a.replace("/home/collin/bridge", str(ROOT)) for a in argv]
-    raise AssertionError("no active schedule line in %s" % CRON)
+    raise AssertionError("no active schedule line in %s" % path)
 
 
 class DiskRetentionWiringTest(unittest.TestCase):
@@ -59,7 +61,10 @@ class DiskRetentionWiringTest(unittest.TestCase):
         env.update({"HOME": str(home), "TMPDIR": str(tmp / "tmpdir")})
         (tmp / "tmpdir").mkdir()
         env.pop("BRIDGE_DISK_RETENTION_DISABLED", None)
-        args = list(argv) + [
+        # Remap every owner path spelling into the isolated HOME: %h for the
+        # systemd unit and /home/collin for the cron line (heartbeat/log).
+        args = [a.replace("%h", str(home)).replace("/home/collin", str(home))
+                for a in argv] + [
             "--root", str(tmp / "missing-tree"),
             "--index", str(tmp / "index.jsonl"),
             "--lock", str(tmp / "lock"),
@@ -113,6 +118,90 @@ class DiskRetentionWiringTest(unittest.TestCase):
                 self.assertEqual(s.get("alert_skipped"), "")
                 self.assertEqual(proc.returncode, 0)
 
+
+    def test_installed_apply_owner_reclaims_synthetic_tree_and_records_watermark(self):
+        """The installed owner, not a subcommand self-test, must really reclaim.
+
+        Installs the apply owner into a temp cron target, takes the active line
+        back out of that installed file, and runs it against a synthetic HOME
+        tree (old settled transcript + excess backups). Asserts actual cleanup,
+        the watermark heartbeat/state row and the alert, all isolated.
+        """
+        import time
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            home = tmp / "home"
+            tr = home / ".local/share/codeg/acp-transcripts/agent"
+            backups = home / ".local/state/colab-lab/session-backups"
+            tr.mkdir(parents=True)
+            backups.mkdir(parents=True)
+            settled = tr / "settled-old.jsonl"
+            settled.write_text(
+                json.dumps({"v": 1, "sessionId": "s1"}) + "\n"
+                + "".join(json.dumps({"kind": "progress", "i": i,
+                                      "pad": "x" * 120}) + "\n"
+                          for i in range(40))
+                + json.dumps({"kind": "turn_end"}) + "\n")
+            old = time.time() - 30 * 86400
+            os.utime(settled, (old, old))
+            for i in range(10):
+                d = backups / ("202612%02d-000000" % (10 + i))
+                d.mkdir()
+                (d / "payload.bin").write_bytes(b"B" * 4096)
+            (backups / "SETTLED-SESSIONS-MIGRATED").write_text("ok\n")
+            cron_file = tmp / "cron.d/bridge-disk-retention"
+            log = tmp / "state/disk-retention.log"
+            proc = subprocess.run(
+                ["bash", str(INSTALLER), "--enable", "--apply",
+                 "--apply-ack", APPLY_ACK, "--cron-file", str(cron_file),
+                 "--log", str(log)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                check=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            argv = cron_argv(cron_file)
+            state = tmp / "state.json"
+            heartbeat = tmp / "heartbeat.json"
+            inbox = tmp / "lane-inbox"
+            args = argv + [
+                "--index", str(tmp / "index.jsonl"),
+                "--lock", str(tmp / "lock"),
+                "--state", str(state),
+                "--heartbeat", str(heartbeat),
+                "--disk-free-gib", "8.0",
+                "--lane-inbox-root", str(inbox),
+            ]
+            env = dict(os.environ)
+            env.update({"HOME": str(home), "TMPDIR": str(tmp)})
+            env.pop("BRIDGE_DISK_RETENTION_DISABLED", None)
+            run = subprocess.run(args, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, env=env,
+                                 check=False)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            events = []
+            for line in run.stdout.splitlines():
+                try:
+                    events.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+            summaries = [e for e in events if e.get("event") == "summary"]
+            self.assertTrue(summaries, run.stdout + run.stderr)
+            summary = summaries[-1]
+            self.assertEqual(summary.get("mode"), "apply")
+            self.assertGreater(summary.get("reclaimed_bytes", 0), 0)
+            self.assertGreaterEqual(summary.get("actions", 0), 1)
+            self.assertFalse(settled.exists(), "settled transcript not archived")
+            self.assertTrue(Path(str(settled) + ".gz").exists())
+            kept = [d for d in backups.iterdir()
+                    if d.is_dir() and d.name.startswith("202612")]
+            self.assertEqual(len(kept), 6, sorted(d.name for d in kept))
+            saved = json.loads(state.read_text(encoding="utf-8"))
+            self.assertEqual(saved["watermark"]["tier"], "critical")
+            self.assertEqual(saved["mode"], "apply")
+            beat = json.loads(heartbeat.read_text(encoding="utf-8"))
+            self.assertEqual(beat["watermark"]["tier"], "critical")
+            alerts = glob.glob(str(inbox / "disk-watermark-alerts" /
+                                  "*-blocked-*.json"))
+            self.assertEqual(len(alerts), 1, alerts)
 
 if __name__ == "__main__":
     unittest.main()

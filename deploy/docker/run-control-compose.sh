@@ -114,8 +114,18 @@ $SUDO bash deploy/collect-dash-cron/install.sh --enable --log "$STATE/collect-da
 
 # 统一磁盘保留默认 dry-run（只报告不删）；策略单一真相源为
 # deploy/disk-retention-policy.json。重复执行只原子覆盖同一 /etc/cron.d 目标。
-log "=== 2c. disk-retention cron（幂等安装，默认 dry-run）==="
-$SUDO bash deploy/disk-retention-cron/install.sh --enable --log "$STATE/disk-retention.log"
+# 只有显式给出 BRIDGE_DISK_RETENTION_APPLY_ACK 才安装 --apply 行；ack 必须与
+# policy apply_gate.ack 一致，否则安装器 rc=2 零写入。
+RETENTION_MODE_ARGS=()
+RETENTION_MODE=dry-run
+if [ -n "${BRIDGE_DISK_RETENTION_APPLY_ACK:-}" ]; then
+  RETENTION_MODE_ARGS=(--apply --apply-ack "$BRIDGE_DISK_RETENTION_APPLY_ACK")
+  RETENTION_MODE=apply
+fi
+log "=== 2c. disk-retention cron（幂等安装，模式 $RETENTION_MODE）==="
+$SUDO bash deploy/disk-retention-cron/install.sh --enable \
+  ${RETENTION_MODE_ARGS[@]+"${RETENTION_MODE_ARGS[@]}"} \
+  --log "$STATE/disk-retention.log"
 
 log "=== 3. 构建镜像并启动（--env-file $ENV_FILE）==="
 $SUDO docker build -f deploy/docker/Dockerfile --target control \
@@ -140,11 +150,18 @@ else
   log "  WARN: collect-dash check 失败（不阻断部署；首次部署 DB 可能尚未建立）"
 fi
 
-log "=== 4c. disk-retention cron + dry-run smoke 检查 ==="
-if $SUDO bash deploy/disk-retention-cron/install.sh --check; then
-  log "  disk-retention cron + dry-run smoke OK"
+log "=== 4c. disk-retention cron + smoke 检查（失败即部署失败）==="
+RETENTION_CHECK_ARGS=()
+if [ -f "$STATE/disk-retention-heartbeat.json" ]; then
+  RETENTION_CHECK_ARGS=(--require-fresh)
+fi
+if $SUDO bash deploy/disk-retention-cron/install.sh --check \
+    ${RETENTION_MODE_ARGS[@]+"${RETENTION_MODE_ARGS[@]}"} \
+    ${RETENTION_CHECK_ARGS[@]+"${RETENTION_CHECK_ARGS[@]}"}; then
+  log "  disk-retention cron + smoke OK（模式 $RETENTION_MODE）"
 else
-  log "  WARN: disk-retention check 失败（不阻断部署；未删除任何文件）"
+  log "  ERROR: disk-retention check 失败；部署不算完成（未删除任何文件）" >&2
+  exit 1
 fi
 curl -fsS http://127.0.0.1:18881/v1/health >/dev/null 2>&1 && log "  relay 18881 /v1/health OK" || log "  relay 18881 /v1/health FAIL"
 if [ "${#LANEQ_COMPOSE_ARGS[@]}" -gt 0 ]; then

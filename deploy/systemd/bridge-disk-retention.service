@@ -10,10 +10,10 @@ Type=oneshot
 #   systemctl edit bridge-disk-retention.service
 #   [Service]
 #   ExecStart=
-#   ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py --apply --apply-ack keeper-reviewed-dryrun
+#   ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py --heartbeat %h/.local/state/bridge/disk-retention-heartbeat.json --apply --apply-ack keeper-reviewed-dryrun
 # （--apply 还须通过 policy apply_gate 确认；缺确认时 rc=2 零写入。）
 # 迁移顺序/不双跑要求见 docs/disk-retention.md。
-ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py
+ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py --heartbeat %h/.local/state/bridge/disk-retention-heartbeat.json
 Nice=10
 IOSchedulingClass=idle
 NoNewPrivileges=yes

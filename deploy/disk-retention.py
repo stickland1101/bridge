@@ -834,6 +834,46 @@ def _write_state_atomic(path, payload):
         raise
 
 
+def _heartbeat_doc(s):
+    return {
+        "schema": "bridge-disk-retention-heartbeat/v1",
+        "ts": int(time.time()),
+        "ts_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "host": os.uname().nodename,
+        "pid": os.getpid(),
+        "mode": s.get("mode"),
+        "tier": s.get("tier"),
+        "free_bytes": s.get("free_bytes"),
+        "free_source": s.get("free_source"),
+        "reclaimed_bytes": s.get("reclaimed_bytes"),
+        "actions": s.get("actions"),
+        "skipped": s.get("skipped"),
+        "apply_gate": s.get("apply_gate"),
+        "alert_triggered": s.get("alert_triggered"),
+        "alert_written": s.get("alert_written"),
+        "watermark": s.get("watermark"),
+        "threshold_hits": s.get("threshold_hits"),
+        "retention_source": (s.get("retention") or {}).get("source"),
+        "limit_hits": s.get("limit_hits"),
+    }
+
+
+def _emit_summary(out, s, heartbeat_path=None):
+    """Emit the summary and (when wired) persist a per-run heartbeat.
+
+    The heartbeat is operational telemetry outside the retained data roots:
+    it makes "installed but never ran / stopped running" observable for the
+    installer --check and status reader, including dry-run rounds.
+    """
+    if heartbeat_path:
+        try:
+            _write_state_atomic(heartbeat_path, _heartbeat_doc(s))
+            s["heartbeat_path"] = heartbeat_path
+        except Exception as exc:
+            s["heartbeat_error"] = str(exc)
+    _emit(out, "summary", **s)
+
+
 def _summary_base(mode, applied, tier, free_bytes, probe_source, actions,
                   escape_on, cap, actions_log):
     return {
@@ -1080,6 +1120,9 @@ def main(argv=None, out=print):
                         help="minimum seconds between watermark alerts")
     parser.add_argument("--no-alert", action="store_true",
                         help="do not emit a watermark alert event")
+    parser.add_argument("--heartbeat", default=None,
+                        help="write a per-run heartbeat JSON (mode/tier/"
+                             "watermark/alert) for freshness checks")
     parser.add_argument("--disabled", action="store_true",
                         help="escape switch: halt all actions")
     args = parser.parse_args(argv)
@@ -1104,7 +1147,7 @@ def main(argv=None, out=print):
         else:
             _emit(out, "config_missing" if perr == "missing" else "config_error",
                   config=perr, path=policy_path)
-        _emit(out, "summary", **s)
+        _emit_summary(out, s, args.heartbeat)
         return 0 if perr == "missing" else 2
 
     roots = _resolve_roots(policy, args)
@@ -1136,7 +1179,7 @@ def main(argv=None, out=print):
         _emit(out, "escape", action="halt", escape="on",
               reason="escape-switch", tier=tier,
               actions_log=s["actions_log"])
-        _emit(out, "summary", **s)
+        _emit_summary(out, s, args.heartbeat)
         return 0
 
     # Apply gate: --apply is inert until the policy acknowledgement is given.
@@ -1154,7 +1197,7 @@ def main(argv=None, out=print):
         _emit(out, "apply_gate", state="blocked",
               reason=gate_info.get("apply_gate_reason"),
               env=gate_info.get("apply_gate_source"))
-        _emit(out, "summary", **s)
+        _emit_summary(out, s, args.heartbeat)
         return 2
 
     # Concurrency lock: lock-held yields without touching roots.
@@ -1170,7 +1213,7 @@ def main(argv=None, out=print):
         _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source)
         s["skipped"] = "lock-open-error:%s" % exc
         _emit(out, "error", error=s["skipped"])
-        _emit(out, "summary", **s)
+        _emit_summary(out, s, args.heartbeat)
         return 0
     try:
         try:
@@ -1182,7 +1225,7 @@ def main(argv=None, out=print):
             _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source)
             s["skipped"] = "lock-held"
             _emit(out, "lock", state="held", path=roots["lock"])
-            _emit(out, "summary", **s)
+            _emit_summary(out, s, args.heartbeat)
             return 0
 
         plans = []
@@ -1278,7 +1321,7 @@ def main(argv=None, out=print):
             },
         })
         _maybe_alert(s, policy, args, now)
-        _emit(out, "summary", **s)
+        _emit_summary(out, s, args.heartbeat)
         if args.apply:
             try:
                 _write_state_atomic(roots["state"], s)
