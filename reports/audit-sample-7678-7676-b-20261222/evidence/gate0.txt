@@ -1,0 +1,16 @@
+UTC=2026-12-21T18:18:07Z
+HOSTNAME=9e8255c7ea1b
+PWD=/work/bridge
+WORK_EXISTS=yes
+GIT_REPO=true
+DF_WORK:
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  3.7G  105G   4% /
+REMOTE_ORIGIN=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+INSTEADOF_REWRITES:
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+MAIN=2fc3e39c8fd111998f2e4d8f648d9d6ce2f83f21
+ORIGIN_MAIN=2fc3e39c8fd111998f2e4d8f648d9d6ce2f83f21

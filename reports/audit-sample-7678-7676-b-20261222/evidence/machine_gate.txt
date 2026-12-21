@@ -1,0 +1,38 @@
+=== main/origin/main ===
+2fc3e39c8fd111998f2e4d8f648d9d6ce2f83f21
+2fc3e39c8fd111998f2e4d8f648d9d6ce2f83f21
+=== target local commits ===
+local branch refs absent; commit objects still reachable in local repo / worktrees / stale remote-tracking refs:
+7678 c4d7ab956b1cdbc0cb10be884351f4f8a1c304d9
+7676 6aae45fdf2bbf5516ebf6440ca7a42d2a1860d6b
+=== unique vs common base 6e16c990 ===
+c4d7ab9: 0	9 ancestor_rc=0
+6aae45f: 0	5 ancestor_rc=0
+=== markers in head ===
+c4d7ab9:reports/pool-collapse-colaba-20261222.md:3:- Marker: `POOL-COLLAPSE-COLABA-DONE`
+c4d7ab9:reports/pool-collapse-colaba-20261222.md:241:`POOL-COLLAPSE-COLABA-DONE`
+6aae45f:reports/disk-retention-check-20261222.md:3:- Lane：`fix/disk-retention-check-20261222`；marker `DISK-RETENTION-CHECK-DONE`
+=== diff stats base..target ===
+ .../testdata/suspend_cap_test.go                   |  40 ++++
+ 20 files changed, 1043 insertions(+), 119 deletions(-)
+ reports/disk-retention-wire2-20261221.md     | 184 ++++++++++++++++++++++++
+ 14 files changed, 1041 insertions(+), 31 deletions(-)
+=== overlap with main additions 6e16c990..2fc3e39 ===
+7678 overlap:
+7676 overlap:
+=== ls-remote target refs AT AUDIT SETTLEMENT (observed missing) ===
+2026-12-21T18:18:07Z
+7678_ls_remote_rc=0 lines=0
+7676_ls_remote_rc=0 lines=0
+=== ls-remote fix heads containing audit only ===
+20217d04f7c4e62c4247635b02bc794f3f26d5d2	refs/heads/fix/audit-sample-7678-7676-20261222
+931d4d266126676740133e5478ebf7d208c65c84	refs/heads/fix/audit-sample-7678-7676-b-20261222
+=== local stale remote-tracking refs (not remote truth) ===
+6aae45fdf2bbf5516ebf6440ca7a42d2a1860d6b refs/remotes/origin/fix/disk-retention-check-20261222
+c4d7ab956b1cdbc0cb10be884351f4f8a1c304d9 refs/remotes/origin/fix/pool-collapse-colaba-20261222
+=== target commits contained by remote branches ===
+  origin/fix/pool-collapse-colaba-20261222
+  origin/fix/disk-retention-check-20261222
+=== in beta/main? ===
+7678_in_beta_rc=1
+7676_in_beta_rc=1

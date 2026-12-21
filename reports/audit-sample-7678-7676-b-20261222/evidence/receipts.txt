@@ -1,0 +1,9 @@
+# done receipts read via MCP workspace_read from /home/collin/.local/state/bridge/lane-inbox
+# 7678:
+{"branch":"fix/pool-collapse-colaba-20261222","commit":"c4d7ab956b1cdbc0cb10be884351f4f8a1c304d9","external_id":"78239589","host":"hcss-ecs-47d5","kind":"done","lane_id":"pool-collapse-colaba-20261222","marker":"POOL-COLLAPSE-COLABA-DONE","seq":2,"summary":"... (claims pushed c4d7ab95, unique commits over 6e16c99, green tests/acceptance/build/vet; online attribution/canary/backpressure/deploy UNKNOWN)","trace":"78239589","ts":"2026-12-21T17:22:44Z"}
+# 7678 milestone:
+{"branch":"fix/pool-collapse-colaba-20261222","commit":"3757857","external_id":"78239589","host":"hcss-ecs-47d5","kind":"milestone","lane_id":"pool-collapse-colaba-20261222","marker":"POOL-COLLAPSE-COLABA-RESIDUAL-FIXED","seq":1,"summary":"... residual DISPATCH_WAIT/short-SUSPEND_TTL collapse fixed red rc=1 -> green rc=0 ...","trace":"78239589","ts":"2026-12-21T17:22:20Z"}
+# 7676:
+{"branch":"fix/disk-retention-check-20261222","commit":"6aae45fdf2bbf5516ebf6440ca7a42d2a1860d6b","external_id":"26deb99c","host":"hcss-ecs-47d5","kind":"done","lane_id":"disk-retention-check-20261222","marker":"DISK-RETENTION-CHECK-DONE","seq":2,"summary":"... Retention wiring audited; reused wire2 wiring; fixed wiring-test path; report 6aae45f; 9 tests rc=0, systemd install/check smoke rc=0, apply gate rc=2 zero-write; production UNKNOWN; no beta/main merge, no deploy.","trace":"26deb99c","ts":"2026-12-21T17:07:49Z"}
+# 7676 milestone:
+{"branch":"","commit":"","external_id":"26deb99c","host":"hcss-ecs-47d5","kind":"milestone","lane_id":"disk-retention-check-20261222","marker":"","seq":1,"summary":"... checkpoint 8a60949; retention+cron+wiring rc=0; production wiring UNKNOWN.","trace":"26deb99c","ts":"2026-12-21T17:04:29Z"}

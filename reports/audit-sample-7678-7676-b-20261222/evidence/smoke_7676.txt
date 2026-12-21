@@ -1,0 +1,68 @@
+### worktree /tmp/audit-7676-wt @ 6aae45fd
+### 1) default cron target absent (read-only check)
+$ bash deploy/disk-retention-cron/install.sh --check
+== cron ==
+not installed: /etc/cron.d/bridge-disk-retention
+RC=1
+
+### 2) checked-in cron file in temp target (check + dry-run smoke)
+$ bash deploy/disk-retention-cron/install.sh --check --cron-file /tmp/ret-ev-cron/bridge-disk-retention.cron
+== cron ==
+installed: /tmp/ret-ev-cron/bridge-disk-retention.cron (与仓库源一致；默认 dry-run)
+*/15 * * * * collin /usr/bin/python3 /home/collin/bridge/deploy/disk-retention.py >> /home/collin/.local/state/bridge/disk-retention.log 2>&1
+== dry-run smoke ==
+dry-run smoke: ok (mode=dry-run tier=critical missing-root rc=0 zero-write alert=written)
+RC=0
+
+### 3) systemd owner path isolated dir (dry-run/enable/check/status/disable)
+$ bash deploy/disk-retention-cron/install.sh --enable --systemd-dir /tmp/ret-ev-sysd --dry-run
+[dry-run] would create: /tmp/ret-ev-sysd/bridge-disk-retention.service
+[dry-run] would create: /tmp/ret-ev-sysd/bridge-disk-retention.timer
+[dry-run] would run: systemctl --user daemon-reload && systemctl --user enable --now bridge-disk-retention.timer
+RC=0
+$ bash deploy/disk-retention-cron/install.sh --enable --systemd-dir /tmp/ret-ev-sysd
+已安装（幂等覆盖）：/tmp/ret-ev-sysd/bridge-disk-retention.service
+已安装（幂等覆盖）：/tmp/ret-ev-sysd/bridge-disk-retention.timer
+下一步（user unit）：systemctl --user daemon-reload && systemctl --user enable --now bridge-disk-retention.timer
+RC=0
+$ bash deploy/disk-retention-cron/install.sh --check --systemd-dir /tmp/ret-ev-sysd
+installed: /tmp/ret-ev-sysd/bridge-disk-retention.{service,timer}（与仓库源一致；默认 dry-run）
+== dry-run smoke ==
+dry-run smoke: ok (mode=dry-run tier=critical missing-root rc=0 zero-write alert=written)
+RC=0
+$ bash deploy/disk-retention-cron/install.sh --status --systemd-dir /tmp/ret-ev-sysd
+installed: /tmp/ret-ev-sysd/bridge-disk-retention.service（与仓库源一致）
+installed: /tmp/ret-ev-sysd/bridge-disk-retention.timer（与仓库源一致）
+== timer ==
+（无法查询 user timer；可能尚未 daemon-reload）
+RC=0
+$ bash deploy/disk-retention-cron/install.sh --disable --systemd-dir /tmp/ret-ev-sysd
+已移除：/tmp/ret-ev-sysd/bridge-disk-retention.service
+已移除：/tmp/ret-ev-sysd/bridge-disk-retention.timer
+下一步（user unit）：systemctl --user disable --now bridge-disk-retention.timer
+RC=0
+
+### 4) apply gate blocked: missing ack, fresh isolated paths
+$ env -u BRIDGE_DISK_RETENTION_APPLY_ACK python3 deploy/disk-retention.py --config deploy/disk-retention-policy.json --root /tmp/ret-ev-gate/missing-tree --index /tmp/ret-ev-gate/index.json --lock /tmp/ret-ev-gate/lock --state /tmp/ret-ev-gate/state.json --disk-free-gib 8.0 --apply
+{"env": "env:BRIDGE_DISK_RETENTION_APPLY_ACK", "event": "apply_gate", "reason": "missing-ack", "state": "blocked"}
+{"actions": 0, "actions_log": "tier=critical archive=True trim_backups=True reclaim_session_git=True delete_expired_archives=True escape=off", "apply_gate": "blocked", "apply_gate_reason": "missing-ack", "apply_gate_source": "env:BRIDGE_DISK_RETENTION_APPLY_ACK", "apply_requested": true, "config": "loaded", "errors": 0, "escape": "off", "event": "summary", "free_bytes": 8589934592, "free_source": "injected-gib", "halted": true, "limit_hits": {"protected_paths": 0, "round_cap": 0, "total": 0}, "max_reclaim_bytes": 2147483648, "missing_roots": 0, "mode": "dry-run", "protection": {"codeg_data_paths": ["/tmp/.codeg", "/tmp/.config/codeg", "/tmp/.local/.codeg", "/tmp/.local/state/codeg"], "rollback_images": {"handled_by": "deploy/image-retention.py", "keep_live": true, "keep_rollbacks": 2, "source": "policy:deploy/disk-retention-policy.json:protection.rollback_images"}, "source": "policy:deploy/disk-retention-policy.json:protection"}, "reclaimed_bytes": 0, "retention": {"max_reclaim_bytes": 2147483648, "max_reclaim_bytes_source": "policy:deploy/disk-retention-policy.json:defaults.max_reclaim_bytes_per_round", "roots": {"backups": "/tmp/ret-ev-gate/missing-tree/session-backups", "pi": "/tmp/ret-ev-gate/missing-tree/pi-sessions", "session_git": "/tmp/ret-ev-gate/missing-tree/session-git", "transcripts": "/tmp/ret-ev-gate/missing-tree/acp-transcripts"}, "schema": "bridge-disk-retention-policy/v1", "session_backups": {"max_age_hours": 24, "max_count": 6, "max_total_bytes": 1073741824, "migration_gate": "SETTLED-SESSIONS-MIGRATED"}, "session_git": {"keep_per_session": 8, "latest_max_age_hours": 72, "settled_after_hours": 24}, "source": "policy:deploy/disk-retention-policy.json", "transcripts": {"archive_after_days": 14, "archive_retention_days": 90, "settle_seconds": 1.0}}, "roots_scanned": 0, "skipped": 0, "threshold_hits": {"tier": "critical", "watermark_critical": true, "watermark_low": true}, "tier": "critical", "version": "bridge-disk-retention/v1", "watermark": {"critical_below_gib": 8.5, "free_bytes": 8589934592, "low_below_gib": 9.5, "measure_path": "/", "source": "injected-gib", "thresholds_source": "policy:deploy/disk-retention-policy.json:watermark", "tier": "critical"}}
+RC=2
+ABSENT /tmp/ret-ev-gate/lock
+ABSENT /tmp/ret-ev-gate/state.json
+ABSENT /tmp/ret-ev-gate/missing-tree
+ABSENT /tmp/ret-ev-gate/index.json
+
+### 5) apply gate passed: explicit ack, fresh isolated paths
+$ python3 deploy/disk-retention.py --config deploy/disk-retention-policy.json --root /tmp/ret-ev-gate/missing-tree2 --index /tmp/ret-ev-gate/index2.json --lock /tmp/ret-ev-gate/lock2 --state /tmp/ret-ev-gate/state2.json --disk-free-gib 8.0 --apply --apply-ack keeper-reviewed-dryrun --lane-inbox-root /tmp/ret-ev-gate/inbox
+{"actions": 0, "actions_log": "tier=critical archive=True trim_backups=True reclaim_session_git=True delete_expired_archives=True escape=off", "alert_error": "", "alert_lane_id": "disk-watermark-alerts", "alert_marker": "DISK-WATERMARK-CRITICAL-ALERT", "alert_path": "/tmp/ret-ev-gate/inbox/disk-watermark-alerts/1-blocked-20261221T181832Z.json", "alert_skipped": "", "alert_triggered": true, "alert_written": true, "apply_gate": "passed", "apply_gate_source": "cli:--apply-ack", "apply_requested": true, "config": "loaded", "errors": 0, "escape": "off", "event": "summary", "free_bytes": 8589934592, "free_source": "injected-gib", "halted": false, "items": 0, "limit_hits": {"protected_paths": 0, "round_cap": 0, "total": 0}, "max_reclaim_bytes": 2147483648, "missing_roots": 4, "mode": "apply", "now": 1797877112, "protection": {"codeg_data_paths": ["/tmp/.codeg", "/tmp/.config/codeg", "/tmp/.local/.codeg", "/tmp/.local/state/codeg"], "rollback_images": {"handled_by": "deploy/image-retention.py", "keep_live": true, "keep_rollbacks": 2, "source": "policy:deploy/disk-retention-policy.json:protection.rollback_images"}, "source": "policy:deploy/disk-retention-policy.json:protection"}, "reclaimed_bytes": 0, "retention": {"max_reclaim_bytes": 2147483648, "max_reclaim_bytes_source": "policy:deploy/disk-retention-policy.json:defaults.max_reclaim_bytes_per_round", "roots": {"backups": "/tmp/ret-ev-gate/missing-tree2/session-backups", "pi": "/tmp/ret-ev-gate/missing-tree2/pi-sessions", "session_git": "/tmp/ret-ev-gate/missing-tree2/session-git", "transcripts": "/tmp/ret-ev-gate/missing-tree2/acp-transcripts"}, "schema": "bridge-disk-retention-policy/v1", "session_backups": {"max_age_hours": 24, "max_count": 6, "max_total_bytes": 1073741824, "migration_gate": "SETTLED-SESSIONS-MIGRATED"}, "session_git": {"keep_per_session": 8, "latest_max_age_hours": 72, "settled_after_hours": 24}, "source": "policy:deploy/disk-retention-policy.json", "transcripts": {"archive_after_days": 14, "archive_retention_days": 90, "settle_seconds": 1.0}}, "roots_scanned": 0, "skipped": 0, "threshold_hits": {"tier": "critical", "watermark_critical": true, "watermark_low": true}, "tier": "critical", "version": "bridge-disk-retention/v1", "watermark": {"critical_below_gib": 8.5, "free_bytes": 8589934592, "low_below_gib": 9.5, "measure_path": "/", "source": "injected-gib", "thresholds_source": "policy:deploy/disk-retention-policy.json:watermark", "tier": "critical"}}
+RC=0
+--- artifacts ---
+/tmp/ret-ev-gate/inbox/disk-watermark-alerts/.lock
+/tmp/ret-ev-gate/inbox/disk-watermark-alerts/1-blocked-20261221T181832Z.json
+EXISTS /tmp/ret-ev-gate/lock2
+EXISTS /tmp/ret-ev-gate/state2.json
+ABSENT /tmp/ret-ev-gate/missing-tree2
+ABSENT /tmp/ret-ev-gate/index2.json
+
+### 6) entrypoint wiring static check (baseline vs target unchanged)
+run-control-docker.sh lines 137-139 and run-control-compose.sh lines 116-118 identical at 6e16c990 and 6aae45f; compose --check failure is WARN only; docker script has no --check smoke.

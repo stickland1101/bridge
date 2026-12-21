@@ -1,0 +1,130 @@
+### worktree /tmp/audit-7678-red @ 6c21045f
+### red fixture (existing pre-fix commit 6c21045)
+$ go test ./cmd/acp-remote -run '^TestColabaFourWayExhaustionDoesNotCollapseSuspendCap$' -count=1 -v -timeout 60s
+RED_RC=1
+=== RUN   TestColabaFourWayExhaustionDoesNotCollapseSuspendCap
+=== RUN   TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/legacy_budget_only
+    migrate_exhausted_colaba_test.go:63: session 0: suspendCap=10m0s collapsed to attempt budget total=10m0s; want default 2h0m0s suspend window
+    migrate_exhausted_colaba_test.go:63: session 3: suspendCap=10m0s collapsed to attempt budget total=10m0s; want default 2h0m0s suspend window
+    migrate_exhausted_colaba_test.go:63: session 1: suspendCap=10m0s collapsed to attempt budget total=10m0s; want default 2h0m0s suspend window
+    migrate_exhausted_colaba_test.go:63: session 2: suspendCap=10m0s collapsed to attempt budget total=10m0s; want default 2h0m0s suspend window
+=== RUN   TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/legacy_budget_and_dispatch_wait_equal
+    migrate_exhausted_colaba_test.go:63: session 3: suspendCap=10m0s collapsed to attempt budget total=10m0s; want default 2h0m0s suspend window
+    migrate_exhausted_colaba_test.go:63: session 0: suspendCap=10m0s collapsed to attempt budget total=10m0s; want default 2h0m0s suspend window
+    migrate_exhausted_colaba_test.go:63: session 1: suspendCap=10m0s collapsed to attempt budget total=10m0s; want default 2h0m0s suspend window
+    migrate_exhausted_colaba_test.go:63: session 2: suspendCap=10m0s collapsed to attempt budget total=10m0s; want default 2h0m0s suspend window
+--- FAIL: TestColabaFourWayExhaustionDoesNotCollapseSuspendCap (0.01s)
+    --- FAIL: TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/legacy_budget_only (0.01s)
+    --- FAIL: TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/legacy_budget_and_dispatch_wait_equal (0.00s)
+FAIL
+FAIL	github.com/stickland1101/bridge/cmd/acp-remote	0.057s
+FAIL
+
+### audit self-made independent red (short explicit TTL=5m, budget=10m, temp test added then removed at pre-fix 6c21045)
+$ cat > cmd/acp-remote/audit_selfmade_red_test.go ... (asserts suspendCap > total)
+SELFRED_RC=1
+=== RUN   TestAuditSelfMadeShortTTLCollapse
+    audit_selfmade_red_test.go:10: audit self-made red: suspendCap=10m0s collapsed to total=10m0s
+--- FAIL: TestAuditSelfMadeShortTTLCollapse (0.00s)
+FAIL
+FAIL	github.com/stickland1101/bridge/cmd/acp-remote	0.039s
+FAIL
+
+### green worktree /tmp/audit-7678-wt @ c4d7ab95
+$ go test ./cmd/acp-remote -run '^(TestColabaFourWayExhaustionDoesNotCollapseSuspendCap|TestNoAltSuspendEnvMappingAndCapRegistry|TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled)$' -count=1 -v -timeout 120s
+GREEN_RC=0
+=== RUN   TestColabaFourWayExhaustionDoesNotCollapseSuspendCap
+=== RUN   TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/legacy_budget_only
+=== RUN   TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/legacy_budget_and_dispatch_wait_equal
+=== RUN   TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/explicit_short_suspend_ttl
+--- PASS: TestColabaFourWayExhaustionDoesNotCollapseSuspendCap (0.00s)
+    --- PASS: TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/legacy_budget_only (0.00s)
+    --- PASS: TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/legacy_budget_and_dispatch_wait_equal (0.00s)
+    --- PASS: TestColabaFourWayExhaustionDoesNotCollapseSuspendCap/explicit_short_suspend_ttl (0.00s)
+=== RUN   TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled
+[turn-retry] 2026-12-21T18:01:35Z trace=t-exhaust3 TURN-RETRY-CONFIG attempts=3 base=2m0s max=8m0s
+[dispatch-decision] 2026-12-21T18:01:35Z trace=t-exhaust3 stage=spawn outcome=select error_code=- backend=lease-a est_mb=200 reason=lease-a ok
+2026/12/21 18:01:35 exec start trace= pid=14047 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:35 exec start trace= pid=14051 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:35 exec exit trace= pid=14051 code=0 dur_ms=25
+[turn-retry] 2026-12-21T18:01:35Z trace=t-exhaust3 TURN-RETRY-TRACK method=session/new id=2 session=
+2026/12/21 18:01:35 exec exit trace= pid=14047 code=0 dur_ms=48
+2026/12/21 18:01:35 exec start trace= pid=14058 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:35 exec exit trace= pid=14058 code=0 dur_ms=142
+[dispatch-decision] 2026-12-21T18:01:35Z trace=t-exhaust3 stage=checkout outcome=ok error_code=- backend=lease-a path=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3095213672/002/remote-work
+2026/12/21 18:01:35 exec start trace= pid=14071 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:35 exec exit trace= pid=14071 code=0 dur_ms=27
+[dispatch-decision] 2026-12-21T18:01:35Z trace=t-exhaust3 stage=capability outcome=ok error_code=- backend=lease-a lease=
+2026/12/21 18:01:35 session start backend=lease-a pid=14073 id=af6e1abc0a141f92 resumable=true cwd=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3095213672/002/remote-work trace=t-exhaust3
+[turn-retry] 2026-12-21T18:01:35Z trace=t-exhaust3 TURN-RETRY-UNTRACKED id=1 stopReason= hasError=false
+[turn-retry] 2026-12-21T18:01:35Z trace=t-exhaust3 TURN-RETRY-SESSION id=2 session=sid-int
+[turn-retry] 2026-12-21T18:01:35Z trace=t-exhaust3 TURN-RETRY-TRACK method=session/prompt id=3 session=sid-int held=false
+2026/12/21 18:01:35 exec start trace= pid=14087 cwd=/tmp argv0=/bin/sh
+[dispatch-decision] 2026-12-21T18:01:35Z trace=t-exhaust3 stage=spawn outcome=migrate error_code=transport_abnormal_close backend=lease-a reason=ws read: websocket: close 1006 (abnormal closure): unexpected EOF
+2026/12/21 18:01:35 session destroy backend=lease-a pid=14073 id=af6e1abc0a141f92 reason=server shutdown
+2026/12/21 18:01:35 exec start trace= pid=14093 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:35 exec exit trace= pid=14087 code=0 dur_ms=50
+2026/12/21 18:01:35 exec start trace= pid=14101 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:35 session end backend=lease-a pid=14073 code=0 cwd=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3095213672/002/remote-work id=af6e1abc0a141f92 reason="server shutdown" attaches=1 age=0s trace=t-exhaust3
+2026/12/21 18:01:35 destroy cleanup backend=lease-a id=af6e1abc0a141f92 leader=14073 reason=server shutdown dry_run=true escaped_killed=0 escaped_skipped=0 truncated=false
+[acp-remote] trace=t-exhaust3 MIGRATE phase=preserve-isolation-warn from=lease-a to=- dur=0s result=source lease unreachable at migration (trace=t-exhaust3): isolation dirs under /tmp/lane-* or /work/*-* on the old lease could NOT be harvested and may be lost with it; check the old host's same-named path before assuming work is gone
+[acp-remote] trace=t-exhaust3 MIGRATE phase=start from=lease-a to=colab-e dur=79ms result=transport_abnormal_close
+2026/12/21 18:01:35 exec exit trace= pid=14101 code=137 dur_ms=42
+2026/12/21 18:01:35 exec exit trace= pid=14093 code=137 dur_ms=87
+[acp-remote] trace=t-exhaust3 MIGRATE phase=prepare from=lease-a to=colab-e dur=17ms result=mkdir remote cwd: 503 Service Unavailable: no lease here
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=229ms result=elapsed=0s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=353ms result=elapsed=0s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=478ms result=elapsed=0s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=605ms result=elapsed=1s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=728ms result=elapsed=1s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=850ms result=elapsed=1s reason=全部候选不可用: colab-e: 已试过 suspend=true
+2026/12/21 18:01:36 exec start trace= pid=14150 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:36 exec exit trace= pid=14150 code=0 dur_ms=41
+2026/12/21 18:01:36 exec start trace= pid=14159 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:36 exec exit trace= pid=14159 code=0 dur_ms=24
+2026/12/21 18:01:36 exec start trace= pid=14161 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:36 exec exit trace= pid=14161 code=0 dur_ms=25
+2026/12/21 18:01:36 exec start trace= pid=14163 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:36 exec exit trace= pid=14163 code=0 dur_ms=47
+2026/12/21 18:01:36 exec start trace= pid=14168 cwd=/tmp argv0=/bin/sh
+2026/12/21 18:01:36 exec exit trace= pid=14168 code=0 dur_ms=12
+[acp-remote] trace=t-exhaust3 MIGRATE phase=preserve-warn from=colab-e to=lease-b dur=289ms result=no git snapshot captured (workspace is not a git repo or capture failed); no patch exported
+2026/12/21 18:01:36 session start backend=lease-b pid=14175 id=f6ed0af9291da22c resumable=true cwd=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3095213672/002/remote-work trace=t-exhaust3
+[turn-retry] 2026-12-21T18:01:37Z trace=t-exhaust3 TURN-RETRY-RESUME session=sid-int cause=会话迁移：旧租约传输中断；注意：旧租约在迁移时不可达，你之前在 /tmp/lane-* 或 /work/*-* 隔离目录（含 git worktree）里留下的未提交工作无法确认是否保留（可能还在旧主机同名路径上）。请先向用户报告这一情况，不要假设工作还在、也不要重做一遍掩盖丢失。 trace=t-exhaust3
+[acp-remote] trace=t-exhaust3 MIGRATE phase=resume from=- to=lease-b dur=0s result=continue prompt injected: in_flight_user
+[turn-retry] 2026-12-21T18:01:37Z trace=t-exhaust3 TURN-RETRY-TRACK method=session/prompt id=4 session=sid-int held=false
+[acp-remote] trace=t-exhaust3 MIGRATE phase=done from=colab-e to=lease-b dur=373ms result=resumed
+[acp-remote] trace=t-exhaust3 MIGRATE phase=died from=colab-e to=lease-b dur=373ms result=transport_abnormal_close
+2026/12/21 18:01:37 session destroy backend=lease-b pid=14175 id=f6ed0af9291da22c reason=server shutdown
+2026/12/21 18:01:37 destroy cleanup backend=lease-b id=f6ed0af9291da22c leader=14175 reason=server shutdown dry_run=true escaped_killed=0 escaped_skipped=0 truncated=false
+2026/12/21 18:01:37 session end backend=lease-b pid=14175 code=0 cwd=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3095213672/002/remote-work id=f6ed0af9291da22c reason="server shutdown" attaches=1 age=0s trace=t-exhaust3
+--- PASS: TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled (2.09s)
+=== RUN   TestNoAltSuspendEnvMappingAndCapRegistry
+[turn-retry] 2026-12-21T18:01:37Z trace=t-runner TURN-RETRY-CONFIG attempts=3 base=2m0s max=8m0s
+--- PASS: TestNoAltSuspendEnvMappingAndCapRegistry (0.01s)
+PASS
+ok  	github.com/stickland1101/bridge/cmd/acp-remote	2.224s
+
+### acceptance
+$ ./scripts/acceptance/pool-collapse-colabh-20261221/acceptance.sh --expect-pass
+ACC_RC=0
+OK   [F2P-1] TestAcceptanceLegacyBudgetDoesNotCollapseSuspendCap -> pass (期望 pass)
+OK   [F2P-2] TestAcceptanceFreshIdleLeaseNotStarvedByStableBusyPreference -> pass (期望 pass)
+OK   [F2P-3] TestAcceptanceSequentialChooseCollapsesOntoColabH -> pass (期望 pass)
+OK   [PROBE-1] TestAcceptanceKaggleTakeoverWhenColabSaturated -> pass (期望 pass)
+OK   [PROBE-2] TestAcceptanceSharedPortHidesFreshLeaseFromPool -> pass (期望 pass)
+acceptance: 全部符合期望（mode=expect-pass）
+
+### full-tree gates (worktree /tmp/audit-7678-wt)
+BUILD_RC=0 (go build ./... ; 0 lines output)
+VET_RC=0 (go vet ./... ; 0 lines output; re-run at 18:17: VET_RC=0 lines=0)
+$ go test ./internal/sched ./internal/preflight
+PKGS_RC=0
+ok  	github.com/stickland1101/bridge/internal/sched	6.626s
+ok  	github.com/stickland1101/bridge/internal/preflight	24.327s
+$ go test ./cmd/acp-remote
+ACP_RC=0
+ok  	github.com/stickland1101/bridge/cmd/acp-remote	148.879s
+### lifecycle registry
+REG_RC=0
+GREEN registry=docs/lifecycle-registry.md rows=88 cap=39 dead-code=7 dual-write=10 kill-switch=12 shadow=12 workaround=8

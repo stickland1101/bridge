@@ -1,0 +1,122 @@
+### red-first proof at 44fd6bf1 (/tmp/audit-7676-red): test_disk_retention.py
+$ cd /tmp/audit-7676-red && python3 deploy/test_disk_retention.py
+RED_RET_RC=1
+FAIL: test_apply_without_ack_gate_is_refused_with_zero_writes (__main__.DiskRetentionTest.test_apply_without_ack_gate_is_refused_with_zero_writes)
+AssertionError: 0 != 2 : {"action": "skip", "bytes": 0, "data_class": "transcripts", "event": "item", "mode": "apply", "path": "/tmp/.pi/agent/sessions/tmp/disk-retention-test-v3t1mwjz/tree/acp-transcripts/agent/inflight.jsonl", "reason": "in-flight-recent-mtime:age=0.00d<7d"}
+FAIL: test_watermark_alert_written_then_cooldown_and_normal_silent (__main__.DiskRetentionTest.test_watermark_alert_written_then_cooldown_and_normal_silent)
+AssertionError: 2 != 0 : usage: disk-retention.py [-h] [--config CONFIG] [--root ROOT]
+Ran 12 tests in 21.230s
+FAILED (failures=2)
+--- failure detail: apply gate ---
+FAIL: test_apply_without_ack_gate_is_refused_with_zero_writes (__main__.DiskRetentionTest.test_apply_without_ack_gate_is_refused_with_zero_writes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/audit-7676-red/deploy/test_disk_retention.py", line 423, in test_apply_without_ack_gate_is_refused_with_zero_writes
+    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 2 : {"action": "skip", "bytes": 0, "data_class": "transcripts", "event": "item", "mode": "apply", "path": "/tmp/.pi/agent/sessions/tmp/disk-retention-test-v3t1mwjz/tree/acp-transcripts/agent/inflight.jsonl", "reason": "in-flight-recent-mtime:age=0.00d<7d"}
+{"action": "skip", "bytes": 0, "data_class": "transcripts", "event": "item", "mode": "apply", "path": "/tmp/.pi/agent/sessions/tmp/disk-retention-test-v3t1mwjz/tree/acp-transcripts/agent/unsettled-old.jsonl", "reason": "skip-inflight:tail-not-turn_end:progress"}
+{"action": "archive", "applied": true, "bytes": 6268, "data_class": "transcripts", "event": "item", "mode": "apply", "path": "/tmp/.pi/agent/sessions/tmp/disk-retention-test-v3t1mwjz/tree/acp-transcripts/agent/settled-old.jsonl", "reason": "settled-expired-archive:archived"}
+{"action": "delete-backup", "applied": true, "bytes": 4096, "data_class": "session-backups", "event": "item", "mode": "apply", "path": "/tmp/.pi/agent/sessions/tmp/disk-retention-test-v3t1mwjz/tree/session-backups/20261210-000000", "reason": "count>max_count=6:deleted-backup"}
+{"action": "delete-backup", "applied": true, "bytes": 4096, "data_class": "session-backups", "event": "item", "mode": "apply", "path": "/tmp/.pi/agent/sessions/tmp/disk-retention-test-v3t1mwjz/tree/session-backups/20261211-000000", "reason": "count>max_count=6:deleted-backup"}
+{"action": "delete-backup", "applied": true, "bytes": 4096, "data_class": "session-backups", "event": "item", "mode": "apply", "path": "/tmp/.pi/agent/sessions/tmp/disk-retention-test-v3t1mwjz/tree/session-backups/20261212-000000", "reason": "count>max_count=6:deleted-backup"}
+--- failure detail: watermark alert ---
+FAIL: test_watermark_alert_written_then_cooldown_and_normal_silent (__main__.DiskRetentionTest.test_watermark_alert_written_then_cooldown_and_normal_silent)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/audit-7676-red/deploy/test_disk_retention.py", line 386, in test_watermark_alert_written_then_cooldown_and_normal_silent
+    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 2 != 0 : usage: disk-retention.py [-h] [--config CONFIG] [--root ROOT]
+                         [--transcripts-root TRANSCRIPTS_ROOT]
+                         [--pi-root PI_ROOT] [--backups-root BACKUPS_ROOT]
+                         [--session-git-root SESSION_GIT_ROOT] [--index INDEX]
+                         [--lock LOCK] [--state STATE] [--disk-path DISK_PATH]
+                         [--disk-free-bytes DISK_FREE_BYTES]
+                         [--disk-free-gib DISK_FREE_GIB]
+                         [--max-reclaim-bytes MAX_RECLAIM_BYTES] [--now NOW]
+                         [--inventory] [--apply] [--disabled]
+### red-first cron tests at 44fd6bf1 (fixtures not yet covering new flags; passes with old 8 tests)
+$ python3 deploy/test_disk_retention_cron_install.py
+RED_CRON_RC=0
+........
+----------------------------------------------------------------------
+Ran 8 tests in 3.535s
+
+OK
+
+### final /tmp/audit-7676-wt @ 6aae45fd
+===== python3 deploy/test_disk_retention.py =====
+RC=0
+
+----------------------------------------------------------------------
+Ran 12 tests in 17.623s
+
+OK
+===== python3 deploy/test_disk_retention_cron_install.py =====
+RC=0
+..........
+----------------------------------------------------------------------
+Ran 10 tests in 1.922s
+
+OK
+===== python3 deploy/test_disk_retention_wiring.py =====
+RC=0
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.731s
+
+OK
+===== python3 deploy/test_session_backups_retention.py =====
+RC=0
+...
+----------------------------------------------------------------------
+Ran 12 tests in 1.193s
+
+OK
+===== python3 deploy/test_session_archive_retention.py =====
+RC=0
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.154s
+
+OK
+===== python3 deploy/test_disk_watermark_governor.py =====
+RC=0
+
+----------------------------------------------------------------------
+Ran 8 tests in 3.075s
+
+OK
+===== python3 deploy/test_transcript_retention.py =====
+RC=0
+
+----------------------------------------------------------------------
+Ran 16 tests in 0.168s
+
+OK
+===== python3 deploy/test_image_retention.py =====
+RC=0
+
+----------------------------------------------------------------------
+Ran 5 tests in 1.286s
+
+OK
+===== python3 deploy/test_provider_status_retention.py =====
+RC=0
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.143s
+
+OK
+===== make test-disk-retention-wiring =====
+RC=0
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.795s
+
+OK
+
+### lifecycle registry
+REG_RC=0
+GREEN registry=docs/lifecycle-registry.md rows=89 cap=40 dead-code=7 dual-write=10 kill-switch=12 shadow=12 workaround=8
