@@ -3,17 +3,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/stickland1101/bridge/internal/bridgedb"
+	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/lanelledger"
 	"github.com/stickland1101/bridge/internal/lanequeue"
 )
@@ -83,8 +86,27 @@ func cmdLaneLedger(args []string) {
 	evalForce := fs.Bool("force", false, "eval: 强制重算并覆盖评估")
 	exportView := fs.String("view", "all", "export: running|abnormal|all")
 	exportOut := fs.String("out", "", "export: 输出文件（空=stdout）")
+	outcomeMode := fs.String("mode", lanelledger.OutcomeModeShadow, "outcome: shadow（只记账，默认）| active（保留，需书面出口条件）")
+	cacheTTL := fs.Duration("cache-ttl", 10*time.Minute, "outcome: 远端头缓存时长（避免每轮全量 ls-remote）")
+	reportExempt := fs.Bool("report-exempt", false, "outcome: 显式报告豁免（只对报告型分支生效，必须记入证据）")
+	skipRemote := fs.Bool("skip-remote", false, "outcome: 跳过远端探测（仅本地分类）")
+	outcomeClass := fs.String("outcome", "", "outcomes/quality-audits: 只看某个终局分类")
+	qualityGate := fs.String("machine-gate", "UNKNOWN", "quality-audit: 机器门 PASS|SHADOW|RED|UNKNOWN")
+	qualityGateMode := fs.String("gate-mode", "shadow", "quality-audit: gate shadow|strict")
+	qualityGateExpires := fs.String("gate-expires", "", "quality-audit: shadow 到期时间（RFC3339 / 毫秒 / 时长如 72h）")
+	qualitySamplingChecked := fs.Bool("sampling-checked", false, "quality-audit: 是否已抽核")
+	qualitySamplingVerdict := fs.String("sampling-verdict", "", "quality-audit: 抽核结论 pass|fail|unknown")
+	qualitySamplingNote := fs.String("sampling-note", "", "quality-audit: 抽核备注")
+	qualityRating := fs.String("rating", "", "quality-audit: 评级 A|B|C|D（空=按评估推导）")
+	qualityFakeDone := fs.Bool("fake-done", false, "quality-audit: 显式标记 false-DONE（默认按 outcome/门/抽核推导）")
+	qualityFakeReason := fs.String("fake-done-reason", "", "quality-audit: false-DONE 原因")
+	qualityReturned := fs.Bool("returned", false, "quality-audit: 显式标记退回")
+	qualityReturnReason := fs.String("return-reason", "", "quality-audit: 退回原因")
+	qualityLanded := fs.Bool("landed", false, "quality-audit: 显式标记已落地（需 landed-evidence 或可推导证据）")
+	qualityLandedEvidence := fs.String("landed-evidence", "", "quality-audit: 落地证据")
+	qualityReportNow := fs.String("report-now", "", "quality-report: 统计时点 RFC3339（空=当前时间）")
 
-	flagArgs, rest := splitFlags(args, "json", "verify-remote", "allow-no-marker", "allow-unpushed", "no-inbox", "no-settle", "no-eval", "skip-inbox", "skip-unified-queue", "force")
+	flagArgs, rest := splitFlags(args, "json", "verify-remote", "allow-no-marker", "allow-unpushed", "no-inbox", "no-settle", "no-eval", "skip-inbox", "skip-unified-queue", "force", "report-exempt", "skip-remote", "sampling-checked", "fake-done", "returned", "landed")
 	fs.Parse(flagArgs)
 	sub := "help"
 	if len(rest) > 0 {
@@ -121,6 +143,15 @@ func cmdLaneLedger(args []string) {
 		}
 		l := open(true)
 		defer l.Close()
+		if b := strings.TrimSpace(*branch); b != "" {
+			// Legacy lanes keep their historical branch on enrichment; only a
+			// new lane identity is gated at registration/dispatch time.
+			if _, gerr := l.Get(ctx, id); errors.Is(gerr, lanelledger.ErrNotFound) {
+				if err := credbroker.ValidateLaneBranchName(b); err != nil {
+					fail(err)
+				}
+			}
+		}
 		lane, err := l.Register(ctx, lanelledger.RegisterInput{
 			LaneID: id, State: *state, ExternalID: *externalID, Source: *source,
 			Branch: *branch, Marker: *marker, Repo: *repo, Folder: *folder,
@@ -169,6 +200,140 @@ func cmdLaneLedger(args []string) {
 			if hasEval {
 				fmt.Printf("  eval: verdict=%s score=%d failure=%s conclusion=%s\n", ev.Verdict, ev.Score, ev.FailureClass, ev.Conclusion)
 			}
+		}
+	case "outcome":
+		id := positionalID()
+		if id == "" {
+			fail(fmt.Errorf("需要 lane_id"))
+		}
+		l := open(true)
+		defer l.Close()
+		o, err := l.RecordOutcome(ctx, id, lanelledger.OutcomeOptions{
+			Now: time.Now(), CacheTTL: *cacheTTL, GitTimeout: *gitTimeout,
+			ReportExempt: *reportExempt, Mode: *outcomeMode, SkipRemote: *skipRemote,
+		})
+		if err != nil {
+			fail(err)
+		}
+		if *jsonOut {
+			ledgerPrintJSON(o)
+		} else {
+			fmt.Printf("lane=%s outcome=%s model=%s branch=%s remote=%s head=%s mode=%s\n",
+				o.LaneID, o.Outcome, o.Model, o.Branch, o.RemoteState, o.RemoteHead, o.Mode)
+			if reason, _ := o.Evidence["reason"].(string); reason != "" {
+				fmt.Printf("  reason=%s evidence=%s\n", reason, clipCLI(fmt.Sprintf("%v", o.Evidence), 220))
+			}
+		}
+	case "outcomes":
+		l := open(false)
+		defer l.Close()
+		rows, err := l.ListOutcomes(ctx, *outcomeClass, *limit)
+		if err != nil {
+			fail(err)
+		}
+		if *jsonOut {
+			ledgerPrintJSON(rows)
+		} else {
+			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "LANE\tOUTCOME\tMODEL\tREMOTE\tHEAD\tMODE\tUPDATED")
+			for _, o := range rows {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\n", o.LaneID, o.Outcome, o.Model, o.RemoteState, o.RemoteHead, o.Mode, o.UpdatedAt)
+			}
+			_ = tw.Flush()
+		}
+	case "quality-audit", "quality-write":
+		id := positionalID()
+		if id == "" {
+			fail(fmt.Errorf("需要 lane_id"))
+		}
+		var expires int64
+		if raw := strings.TrimSpace(*qualityGateExpires); raw != "" {
+			expires = parseQualityExpires(raw, time.Now())
+			if expires <= 0 {
+				fail(fmt.Errorf("无效 -gate-expires: %q", raw))
+			}
+		}
+		l := open(true)
+		defer l.Close()
+		q, err := l.RecordQualityAudit(ctx, id, lanelledger.QualityAuditOptions{
+			Now: time.Now(), MachineGate: *qualityGate, GateMode: *qualityGateMode,
+			GateExpiresAt: expires, SamplingChecked: *qualitySamplingChecked,
+			SamplingVerdict: *qualitySamplingVerdict, SamplingNote: *qualitySamplingNote,
+			Rating: *qualityRating, FakeDone: *qualityFakeDone, FakeDoneReason: *qualityFakeReason,
+			Returned: *qualityReturned, ReturnReason: *qualityReturnReason,
+			Landed: *qualityLanded, LandedEvidence: *qualityLandedEvidence,
+		})
+		if err != nil {
+			fail(err)
+		}
+		if *jsonOut {
+			ledgerPrintJSON(q)
+		} else {
+			fmt.Printf("quality-audit: lane=%s model=%s class=%s gate=%s/%s sampling=%v/%s rating=%s fake_done=%v returned=%v landed=%v\n",
+				q.LaneID, q.Model, q.TaskClass, q.MachineGate, q.GateMode,
+				q.SamplingChecked, q.SamplingVerdict, q.Rating, q.FakeDone, q.Returned, q.Landed)
+		}
+	case "quality-audits", "quality-list":
+		l := open(false)
+		defer l.Close()
+		rows, err := l.ListQualityAudits(ctx, lanelledger.QualityAuditFilter{
+			Outcome: *outcomeClass, MachineGate: *qualityGate, Model: *model,
+			TaskClass: *taskClass, Limit: *limit,
+		})
+		if err != nil {
+			fail(err)
+		}
+		if *jsonOut {
+			ledgerPrintJSON(rows)
+		} else {
+			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "LANE\tSTATE\tMODEL\tCLASS\tGATE\tSAMPLING\tRATING\tFAKE\tRETURNED\tLANDED\tOUTCOME")
+			for _, q := range rows {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s/%s\t%v/%s\t%s\t%v\t%v\t%v\t%s\n",
+					q.LaneID, q.LaneState, q.Model, q.TaskClass, q.MachineGate, q.GateMode,
+					q.SamplingChecked, q.SamplingVerdict, q.Rating, q.FakeDone, q.Returned, q.Landed, q.Outcome)
+			}
+			_ = tw.Flush()
+		}
+	case "quality-report", "quality-weekly":
+		now := time.Now()
+		if raw := strings.TrimSpace(*qualityReportNow); raw != "" {
+			t, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				fail(fmt.Errorf("无效 -report-now: %v", err))
+			}
+			now = t
+		}
+		l := open(false)
+		defer l.Close()
+		rep, err := l.WeeklyQualityReport(ctx, lanelledger.QualityReportOptions{Now: now, Since: *since})
+		if err != nil {
+			fail(err)
+		}
+		if *jsonOut {
+			ledgerPrintJSON(rep)
+		} else {
+			fmt.Printf("quality-report: terminal=%d false_done=%d rate=%.2f%% returned=%d rate=%.2f%% shadow=%d overdue=%d rate=%.2f%% landed=%d rate=%.2f%%\n",
+				rep.TotalTerminal, rep.FalseDone, rep.FalseDoneRate*100,
+				rep.Returned, rep.ReturnRate*100, rep.ShadowTotal, rep.ShadowOverdue,
+				rep.ShadowOverdueRate*100, rep.Landed, rep.LandedRate*100)
+			for _, g := range rep.Groups {
+				fmt.Printf("  model=%s task_class=%s total=%d false_done=%.2f%% return=%.2f%% landing=%.2f%%\n",
+					g.Model, g.TaskClass, g.Total, g.FalseDoneRate*100, g.ReturnRate*100, g.LandedRate*100)
+			}
+		}
+	case "quality-reconcile", "quality-reconcile-lanes":
+		l := open(true)
+		defer l.Close()
+		res, err := l.ReconcileQualityAudits(ctx, lanelledger.QualityReconcileOptions{Now: time.Now()})
+		if err != nil {
+			fail(err)
+		}
+		if *jsonOut {
+			ledgerPrintJSON(res)
+		} else {
+			fmt.Printf("quality-reconcile: scanned=%d written=%d unchanged=%d errors=%d\n",
+				res.Scanned, res.Written, res.Unchanged, len(res.Errors))
 		}
 	case "list", "ls":
 		l := open(false)
@@ -473,6 +638,19 @@ func defaultPlanPath() string {
 	return ""
 }
 
+func parseQualityExpires(raw string, now time.Time) int64 {
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return n
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UnixMilli()
+	}
+	if d, err := time.ParseDuration(raw); err == nil {
+		return now.Add(d).UnixMilli()
+	}
+	return 0
+}
+
 func ledgerPrintJSON(v any) {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -490,7 +668,7 @@ func clipCLI(s string, n int) string {
 }
 
 func laneLedgerUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge lane-ledger <register|show|list|scan|settle|eval|evals|snapshot|sync-queue|backfill|reconcile|reconcile-lanes> [flags]
+	fmt.Fprint(w, `用法: bridge lane-ledger <register|show|list|scan|settle|outcome|outcomes|quality-audit|quality-audits|quality-report|quality-reconcile|eval|evals|snapshot|sync-queue|backfill|reconcile|reconcile-lanes> [flags]
 
 register -lane-id ID [-state STATE] [-branch B] [-marker M] [-model M] [-task-class C]
          [-repo R] [-folder DIR] [-ticket-id ID] [-dispatch-id ID] [-session-id ID]
@@ -502,6 +680,15 @@ scan     [-transcript-root DIR] [-inbox-root DIR] [-stall-after 10m]
          [-verify-remote] [-allow-no-marker] [-no-inbox] [-no-settle] [-no-eval]
          [-interval 3s] [-max-ticks N] [-json]
 settle   <lane_id> [-marker M] [-head SHA] [-verify-remote] [-allow-no-marker] [-allow-unpushed] [-no-eval] [-json]
+outcome  <lane_id> [-mode shadow|active] [-cache-ttl 10m] [-report-exempt] [-skip-remote] [-json]
+outcomes [-outcome CLASS] [-limit N] [-json]   终局核验账本（只读）
+quality-audit <lane_id> [-machine-gate PASS|SHADOW|RED|UNKNOWN] [-gate-mode shadow|strict]
+         [-gate-expires TIME] [-sampling-checked] [-sampling-verdict pass|fail|unknown]
+         [-sampling-note TEXT] [-rating A|B|C|D] [-fake-done] [-returned]
+         [-landed -landed-evidence TEXT] [-json]   写入单 lane 终局质量审计行（bridge.db）
+quality-audits [-outcome CLASS] [-machine-gate G] [-model M] [-task-class C] [-limit N] [-json]
+quality-report [-since 168h] [-report-now RFC3339] [-json]  周报：假DONE率/退回率/shadow超期/落地率（真 SQL）
+quality-reconcile [-json]                   对账所有终局 lane 写入/刷新质量审计行
 eval     [<lane_id>] [-force] [-json]       无 lane_id 时评估所有已结算/失败 lane
 evals    [-limit N] [-json]
 snapshot [-json]                             keeper/API 读模型（含按模型/任务类聚合）

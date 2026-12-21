@@ -26,24 +26,27 @@ func TestSchemaV13FreshAndV12Upgrade(t *testing.T) {
 	}
 	seen := map[int]bool{}
 	for _, m := range migrations {
+		if m.Version == 0 {
+			continue
+		}
 		if seen[m.Version] {
 			t.Fatalf("duplicate migration version %d", m.Version)
 		}
 		seen[m.Version] = true
 	}
 
-	// Fresh DB: all migrations apply, ending exactly at v13.
+	// Fresh DB: all migrations apply, ending at the allocated high-water.
 	freshPath := filepath.Join(t.TempDir(), "fresh.db")
 	fresh, err := Open(ctx, Options{Path: freshPath, NoRegister: true})
 	if err != nil {
 		t.Fatalf("open fresh: %v", err)
 	}
 	freshHealth := fresh.Health(ctx)
-	if freshHealth.Status != "ok" || freshHealth.SchemaVersion != 13 || freshHealth.BinarySchemaVersion != 13 {
+	if freshHealth.Status != "ok" || freshHealth.SchemaVersion != int(expectedSchemaMaxVersion()) || freshHealth.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("fresh health=%+v", freshHealth)
 	}
 	var maxVersion, applied int
-	if err := fresh.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&maxVersion); err != nil || maxVersion != 13 {
+	if err := fresh.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&maxVersion); err != nil || int64(maxVersion) != expectedSchemaMaxVersion() {
 		t.Fatalf("fresh max version=%d err=%v", maxVersion, err)
 	}
 	if err := fresh.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != len(migrations) {
@@ -64,7 +67,7 @@ func TestSchemaV13FreshAndV12Upgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range migrations {
-		if m.Version > 12 {
+		if m.ID != "" || m.Version > 12 {
 			continue
 		}
 		sum := fmt.Sprintf("%x", sha256.Sum256([]byte(m.SQL)))
@@ -96,10 +99,10 @@ func TestSchemaV13FreshAndV12Upgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v12 -> v13 open: %v", err)
 	}
-	if h := up.Health(ctx); h.Status != "ok" || h.SchemaVersion != 13 || h.BinarySchemaVersion != 13 {
+	if h := up.Health(ctx); h.Status != "ok" || h.SchemaVersion != int(expectedSchemaMaxVersion()) || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("upgraded health=%+v", h)
 	}
-	if err := up.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 13 {
+	if err := up.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || int64(version) != expectedSchemaMaxVersion() {
 		t.Fatalf("upgraded max version=%d err=%v", version, err)
 	}
 	var name, checksum string
@@ -126,7 +129,7 @@ func TestSchemaV13FreshAndV12Upgrade(t *testing.T) {
 		t.Fatalf("v13 reopen: %v", err)
 	}
 	defer again.Close()
-	if h := again.Health(ctx); h.Status != "ok" || h.SchemaVersion != 13 {
+	if h := again.Health(ctx); h.Status != "ok" || h.SchemaVersion != int(expectedSchemaMaxVersion()) {
 		t.Fatalf("reopened health=%+v", h)
 	}
 	if err := again.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != len(migrations) {
@@ -159,7 +162,7 @@ func TestSchemaV13NewerSchemaDegradesReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.db.Exec(`INSERT INTO schema_migrations(version,name,checksum,applied_at,applied_by)
-		VALUES(14,'future_schema','deadbeef',1,'test')`); err != nil {
+		VALUES((SELECT MAX(version)+1 FROM schema_migrations),'future_schema','deadbeef',1,'test')`); err != nil {
 		t.Fatal(err)
 	}
 	_ = st.Close()
@@ -170,7 +173,7 @@ func TestSchemaV13NewerSchemaDegradesReadOnly(t *testing.T) {
 	}
 	defer ro.Close()
 	h := ro.Health(ctx)
-	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != 14 || h.BinarySchemaVersion != 13 {
+	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != int(expectedSchemaMaxVersion())+1 || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("future health=%+v", h)
 	}
 	if _, err := ro.RecordSupplyWatermark(ctx, SupplyWatermarkInput{

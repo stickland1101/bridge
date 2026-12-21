@@ -57,7 +57,7 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v8 -> v9 open: %v", err)
 	}
-	if h := store.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion || h.BinarySchemaVersion != CurrentSchemaVersion {
+	if h := store.Health(ctx); h.Status != "ok" || h.SchemaVersion != int(expectedSchemaMaxVersion()) || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("current health=%+v", h)
 	}
 	var checksum, name string
@@ -91,6 +91,14 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
+		`DROP TABLE merge_meta`,
+		`DROP TABLE merge_runs`,
+		`DROP TABLE merge_lease_events`,
+		`DROP TABLE merge_leases`,
+		`DROP TABLE merge_queue`,
+		`DROP TABLE lane_quality_audits`,
+		`DROP TABLE lane_outcomes`,
+		`DELETE FROM schema_migrations WHERE name IN ('20261221124314_merge_queue','20261221124500_lane_outcomes_quality_audits')`,
 		`DROP TABLE lane_events`,
 		`DELETE FROM schema_migrations WHERE version=13`,
 		`DROP TABLE dynconc_metrics`,
@@ -129,7 +137,7 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 		t.Fatalf("v8 -> v9 reapply: %v", err)
 	}
 	defer again.Close()
-	if h := again.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion {
+	if h := again.Health(ctx); h.Status != "ok" || h.SchemaVersion != int(expectedSchemaMaxVersion()) {
 		t.Fatalf("reapplied health=%+v", h)
 	}
 	if err := again.db.QueryRow(`SELECT observed_at_ms FROM source_observations WHERE source='components'`).Scan(&preserved); err != nil || preserved != 1234 {

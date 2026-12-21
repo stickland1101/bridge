@@ -123,6 +123,8 @@ func main() {
 		cmdBacktest(os.Args[2:])
 	case "branch":
 		cmdBranch(os.Args[2:])
+	case "mergeq":
+		cmdMergeQ(os.Args[2:])
 	case "mcp-bridge":
 		cmdMCPBridge(os.Args[2:])
 	case "ui-proxy":
@@ -201,6 +203,7 @@ commit: %s
   bridge reconciler-owner serve|status [-db PATH]            # 单写者 owner：lane 对账 + dynconc shadow tick（只记录，不派发）
   bridge backtest plan -config FILE [-changed a,b] [-requests] # 候选树与 digest（只读规划）
   bridge branch   cleanup -source BRANCH [-merged-into beta] [-json] # 合入后删源分支 + ls-remote 复核
+  bridge mergeq   enqueue|list|run|lease|status ...        # merge 串行队列 + 组合树门（默认 shadow，不推 beta）
   bridge dispatch show <dispatch_id> [-json]              # 派发幂等：ledger 事件 + 完成收据（只读）
   bridge queue    list [-json]                           # exec/acp-remote 排队票据
   bridge mcp-bridge [-listen :18995] [-target 127.0.0.1:18990]  # Colab ↔ codeg-mcp WebSocket 桥

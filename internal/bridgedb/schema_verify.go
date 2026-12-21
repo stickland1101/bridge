@@ -13,15 +13,22 @@ import (
 // DDL ran: half-completed/partially restored databases can advertise v12 (or
 // v13) while missing a table, column, or index.
 type schemaTableRequirement struct {
-	Version int
-	Name    string
-	Columns []string
+	Version     int
+	MigrationID string
+	Name        string
+	Columns     []string
 }
 
 type schemaIndexRequirement struct {
-	Version int
-	Name    string
+	Version     int
+	MigrationID string
+	Name        string
 }
+
+// Timestamp migration identities owned by the payload writers below. The
+// integer compatibility version is allocated at apply time and is not an
+// identity, so schema verification keys these requirements by the full id.
+const mergeQueueMigrationID = "20261221124314_merge_queue"
 
 var requiredSchemaTables = []schemaTableRequirement{
 	{
@@ -49,6 +56,44 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Name:    "lane_events",
 		Columns: []string{"event_id", "lane_id", "kind", "from_state", "to_state", "source", "external_id", "reason", "payload_json", "created_at"},
 	},
+	{
+		MigrationID: mergeQueueMigrationID,
+		Name:        "merge_queue",
+		Columns:     []string{"id", "repo", "branch", "head_sha", "lane_id", "priority", "smoke_ref", "state", "enqueued_at_ms", "updated_at_ms", "batch_id", "eject_reason", "eject_class", "result_json", "attempts"},
+	},
+	{
+		MigrationID: mergeQueueMigrationID,
+		Name:        "merge_leases",
+		Columns:     []string{"repo", "owner", "acquired_at_ms", "heartbeat_at_ms", "expires_at_ms"},
+	},
+	{
+		MigrationID: mergeQueueMigrationID,
+		Name:        "merge_lease_events",
+		Columns:     []string{"id", "repo", "at_ms", "kind", "owner", "prev_owner", "expires_at_ms"},
+	},
+	{
+		MigrationID: mergeQueueMigrationID,
+		Name:        "merge_runs",
+		Columns:     []string{"run_id", "repo", "mode", "base_sha", "batch_json", "result_json", "gate_source", "started_at_ms", "finished_at_ms", "conclusion"},
+	},
+	{
+		MigrationID: mergeQueueMigrationID,
+		Name:        "merge_meta",
+		Columns:     []string{"key", "value"},
+	},
+	{
+		MigrationID: laneOutcomesQualityMigrationID,
+		Name:        "lane_outcomes",
+		Columns:     []string{"lane_id", "outcome", "model", "branch", "remote_head", "remote_state", "mode", "evidence_json", "checked_at", "created_at", "updated_at"},
+	},
+	{
+		MigrationID: laneOutcomesQualityMigrationID,
+		Name:        "lane_quality_audits",
+		Columns: []string{"lane_id", "branch", "head", "model", "task_class", "lane_state", "terminal", "outcome", "outcome_mode",
+			"remote_state", "remote_head", "machine_gate", "gate_mode", "gate_expires_at", "sampling_checked", "sampling_verdict",
+			"sampling_note", "rating", "fake_done", "fake_done_reason", "returned", "return_reason", "landed", "landed_evidence",
+			"evidence_json", "audited_at", "created_at", "updated_at"},
+	},
 }
 
 var requiredSchemaIndexes = []schemaIndexRequirement{
@@ -57,6 +102,15 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{Version: laneEventsSchemaVersion, Name: "idx_lane_events_lane"},
 	{Version: laneEventsSchemaVersion, Name: "idx_lane_events_created"},
 	{Version: laneEventsSchemaVersion, Name: "idx_lane_events_kind"},
+	{MigrationID: mergeQueueMigrationID, Name: "idx_merge_queue_order"},
+	{MigrationID: mergeQueueMigrationID, Name: "idx_merge_lease_events_repo"},
+	{MigrationID: mergeQueueMigrationID, Name: "idx_merge_runs_repo_finished"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_outcomes_outcome"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_outcomes_branch"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_quality_audits_terminal"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_quality_audits_model"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_quality_audits_gate"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_quality_audits_outcome"},
 }
 
 type schemaQueryer interface {
@@ -102,8 +156,44 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 			return fmt.Errorf("%w: version %d (%s)", ErrMigrationChanged, version, m.Name)
 		}
 	}
+	// Timestamp migrations are keyed by their full id, not the compatibility
+	// integer. Verify the checksum of every applied timestamp row this binary
+	// knows, then gate object requirements on the applied set so a DB created
+	// by a parallel branch is checked for exactly the payloads it claims.
+	registry := registryByID(migrations)
+	appliedTimestamp := map[string]bool{}
+	tsRows, err := q.QueryContext(ctx, `SELECT name,checksum FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return fmt.Errorf("bridgedb: verify timestamp migrations: %w", err)
+	}
+	for tsRows.Next() {
+		var name, checksum string
+		if err := tsRows.Scan(&name, &checksum); err != nil {
+			_ = tsRows.Close()
+			return fmt.Errorf("bridgedb: verify timestamp migrations: %w", err)
+		}
+		if !IsTimestampMigrationID(name) {
+			continue
+		}
+		appliedTimestamp[name] = true
+		if m, ok := registry[name]; ok && checksum != migrationChecksum(m) {
+			_ = tsRows.Close()
+			return fmt.Errorf("%w: %s (%s)", ErrMigrationChanged, name, m.Name)
+		}
+	}
+	if err := tsRows.Err(); err != nil {
+		_ = tsRows.Close()
+		return fmt.Errorf("bridgedb: verify timestamp migrations: %w", err)
+	}
+	_ = tsRows.Close()
+	requirementActive := func(version int, migrationID string) bool {
+		if migrationID != "" {
+			return appliedTimestamp[migrationID]
+		}
+		return version <= limit
+	}
 	for _, req := range requiredSchemaTables {
-		if req.Version > limit {
+		if !requirementActive(req.Version, req.MigrationID) {
 			continue
 		}
 		var n int
@@ -141,7 +231,7 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 		}
 	}
 	for _, req := range requiredSchemaIndexes {
-		if req.Version > limit {
+		if !requirementActive(req.Version, req.MigrationID) {
 			continue
 		}
 		var n int

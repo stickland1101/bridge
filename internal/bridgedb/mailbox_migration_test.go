@@ -45,7 +45,7 @@ func TestMailboxMigrationUpgradesSchemaV1InPlace(t *testing.T) {
 	}
 	defer s.Close()
 	h := s.Health(context.Background())
-	if h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion || h.BinarySchemaVersion != CurrentSchemaVersion {
+	if h.Status != "ok" || h.SchemaVersion != int(expectedSchemaMaxVersion()) || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("health=%+v", h)
 	}
 	var preserved int

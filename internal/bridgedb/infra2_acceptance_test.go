@@ -15,6 +15,15 @@ func TestINFRA2MigrationNumberingAndNewTables(t *testing.T) {
 		"lane_ledger_evaluations":   false,
 	}
 	for _, m := range migrations {
+		if m.ID != "" {
+			if m.Version != 0 {
+				t.Fatalf("timestamp migration %q carries legacy version %d", m.ID, m.Version)
+			}
+			if !IsTimestampMigrationID(m.ID) {
+				t.Fatalf("invalid timestamp migration id %q", m.ID)
+			}
+			continue
+		}
 		if m.Version < 1 {
 			t.Fatalf("migration version %d < 1 (name=%q)", m.Version, m.Name)
 		}
@@ -37,8 +46,8 @@ func TestINFRA2MigrationNumberingAndNewTables(t *testing.T) {
 			t.Fatalf("required integration migration %q missing from migrations table", name)
 		}
 	}
-	if len(migrations) != maxVersion {
-		t.Fatalf("migration versions not contiguous: count=%d max=%d seen=%v", len(migrations), maxVersion, seen)
+	if countLegacyMigrations() != maxVersion {
+		t.Fatalf("legacy migration versions not contiguous: count=%d max=%d seen=%v", countLegacyMigrations(), maxVersion, seen)
 	}
 	if CurrentSchemaVersion != maxVersion {
 		t.Fatalf("CurrentSchemaVersion=%d, max migration=%d", CurrentSchemaVersion, maxVersion)
@@ -76,7 +85,7 @@ func TestINFRA2MigrationNumberingAndNewTables(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if applied != maxVersion {
-		t.Fatalf("applied migrations=%d, want %d", applied, maxVersion)
+	if applied != len(migrations) {
+		t.Fatalf("applied migrations=%d, want %d", applied, len(migrations))
 	}
 }

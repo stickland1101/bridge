@@ -18,6 +18,7 @@ import (
 
 	"github.com/stickland1101/bridge/internal/branchcleanup"
 	"github.com/stickland1101/bridge/internal/bridgedb"
+	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/dispatch"
 	"github.com/stickland1101/bridge/internal/envsep"
 	"github.com/stickland1101/bridge/internal/fslock"
@@ -95,6 +96,8 @@ func cmdLaneq(args []string) {
 	fs.Var(&mergeSources, "merge-source", "enqueue: merge 源支（可重复/逗号分隔）；派发前 ls-remote 核存在，不存在则不派发并记账（本地存在则判定 unpushed）")
 	mergeSourceRemote := fs.String("merge-source-remote", branchcleanup.DefaultRemote, "enqueue: merge 源支核查的 git remote")
 	mergeSourceRecord := fs.String("merge-source-record", "", "enqueue: 源支被拦时的 JSONL 记账路径")
+	headRef := fs.String("head-ref", "", "enqueue: 候选 head 分支/提交；启用 enqueue-head 机器门（相对基线零独有提交拒绝入队）")
+	baseRef := fs.String("base-ref", "origin/main", "enqueue: enqueue-head 基线分支/提交")
 	state := fs.String("state", "", "list: 只看某个状态")
 	limit := fs.Int("limit", 30, "list: 最多显示多少条（<=0 不限）")
 	reason := fs.String("reason", "operator cancelled", "cancel: 取消原因")
@@ -165,7 +168,8 @@ func cmdLaneq(args []string) {
 	case "enqueue":
 		laneqEnqueue(rest, *dbPath, *ledgerPath, *maxDepth, *maxBacktestDepth, *unifiedDB, *agentType, *envTier, *laneID, *workingDir,
 			*prompt, *promptFile, *promptRef, *dispatchID, *model, *priority, *estMB,
-			*requestedBackend, *ttl, *deadline, *taskClass, dependsOn, mergeSources, *mergeSourceRemote, *mergeSourceRecord, *jsonOut)
+			*requestedBackend, *ttl, *deadline, *taskClass, dependsOn, mergeSources, *mergeSourceRemote, *mergeSourceRecord,
+			*headRef, *baseRef, *jsonOut)
 	case "list":
 		laneqList(rest, *dbPath, *ledgerPath, *maxDepth, *unifiedDB, *state, *limit, *jsonOut)
 	case "cancel":
@@ -326,7 +330,7 @@ sink-log [-sink-ledger FILE] [-sink-log-limit 30] [-json]
 func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktestDepth int, unifiedDB, agentType, envTier, laneID, workingDir,
 	prompt, promptFile, promptRef, dispatchID, model string, priority int, estMB int64,
 	requestedBackend string, ttl time.Duration, deadlineRaw, taskClass string, dependsOn []string,
-	mergeSources []string, mergeSourceRemote, mergeSourceRecord string, jsonOut bool) {
+	mergeSources []string, mergeSourceRemote, mergeSourceRecord, headRef, baseRef string, jsonOut bool) {
 	if len(rest) > 0 {
 		fmt.Fprintln(os.Stderr, "用法: bridge laneq enqueue -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT]")
 		os.Exit(2)
@@ -367,6 +371,15 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktes
 		fmt.Fprintln(os.Stderr, "-merge-source 需要 -merge-source-record（被拦决策必须记账）")
 		os.Exit(2)
 	}
+	// Dispatch-side branch policy: a merge source must be inside the current
+	// lane ref policy (fix/feat/beta/crawl). report/investigate/bare names are
+	// refused before the queue is touched, with a rename hint.
+	for _, src := range mergeSources {
+		if err := credbroker.ValidateLaneBranchName(src); err != nil {
+			fmt.Fprintf(os.Stderr, "bridge laneq enqueue: merge source refused: %v\n", err)
+			os.Exit(2)
+		}
+	}
 	ctx := context.Background()
 	// Pre-dispatch gate: a merge lane whose source branch is not on the
 	// remote must never be enqueued. The check is read-only ls-remote and
@@ -401,6 +414,29 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktes
 			}
 			if pc.Status == branchcleanup.StatusPrecheckError {
 				os.Exit(1)
+			}
+			os.Exit(branchcleanup.ExitBlocked)
+		}
+	}
+	// Machine gate: when a merge candidate head is supplied, reject branches
+	// with zero unique commits over the baseline before opening the queue DB.
+	if strings.TrimSpace(headRef) != "" {
+		hc, herr := branchcleanup.PrecheckHead(ctx, branchcleanup.HeadPrecheckOptions{
+			Dir: workingDir, BaseRef: baseRef, HeadRef: headRef,
+		})
+		if herr != nil {
+			fmt.Fprintf(os.Stderr, "bridge laneq enqueue: enqueue-head: %v\n", herr)
+			os.Exit(1)
+		}
+		if !hc.OK {
+			if jsonOut {
+				writeJSON(os.Stdout, map[string]any{
+					"ok": false, "status": hc.Status, "dispatchable": false,
+					"head_check": hc,
+				})
+			} else {
+				fmt.Fprintf(os.Stderr, "enqueue-head blocked (not dispatched): head=%s base=%s unique_commits=%d reason=%s\n",
+					hc.HeadRef, hc.BaseRef, hc.UniqueCommits, hc.Reason)
 			}
 			os.Exit(branchcleanup.ExitBlocked)
 		}

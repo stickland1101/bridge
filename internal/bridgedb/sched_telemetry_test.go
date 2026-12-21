@@ -30,7 +30,7 @@ func TestSchedTelemetryLifecycleAndReplenishMonotonic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.SchemaVersion != CurrentSchemaVersion || len(d.LeaseLifecycle) != 1 || len(d.ReplenishObservations) != 1 {
+	if d.SchemaVersion != int(expectedSchemaMaxVersion()) || len(d.LeaseLifecycle) != 1 || len(d.ReplenishObservations) != 1 {
 		t.Fatalf("data=%+v", d)
 	}
 	life := d.LeaseLifecycle[0]
