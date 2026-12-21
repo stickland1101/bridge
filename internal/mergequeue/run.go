@@ -84,7 +84,7 @@ type CheckCase struct {
 	SourceRef          string `json:"source_ref"`
 }
 
-// CheckRun mirrors the check_runs ingest row (schema v14, 7476/7465 shape).
+// CheckRun mirrors the check-DB check_runs ingest row (check-DB schema v14, 7476/7465 shape).
 type CheckRun struct {
 	RunID         string      `json:"run_id"`
 	StartedAtMS   int64       `json:"started_at_ms"`

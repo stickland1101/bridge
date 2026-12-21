@@ -110,7 +110,7 @@ func smokeJSON(t *testing.T, branch, head string) string {
 
 func testStore(t *testing.T) (*Store, string) {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "queue.db")
+	p := filepath.Join(t.TempDir(), "bridge.db")
 	s, err := Open(p)
 	if err != nil {
 		t.Fatal(err)

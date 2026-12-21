@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/mq-smoke.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 REPO="$TMP/repo"
-DB="$TMP/queue.db"
+DB="$TMP/bridge.db"
 WORK="$TMP/work"
 BIN="$TMP/bridge"
 LOG="$TMP/commands.log"
@@ -46,6 +46,17 @@ PY
 
 say "== build CLI =="
 run go build -o "$BIN" "$ROOT/cmd/bridge" || exit 1
+
+say "== legacy lane-queue.db path refused before filesystem writes =="
+LEGACY_DIR="$TMP/legacy"
+LEGACY="$LEGACY_DIR/lane-queue.db"
+"$BIN" mergeq status -db "$LEGACY" -repo smoke -json >"$TMP/legacy.out" 2>"$TMP/legacy.err"
+RC=$?
+say "legacy path rc=$RC (want nonzero)"
+cat "$TMP/legacy.err" | tee -a "$LOG"
+[ "$RC" -ne 0 ] || { say "FAIL: legacy lane-queue.db path was accepted"; exit 1; }
+grep -q 'lane-queue.db' "$TMP/legacy.err" || { say "FAIL: legacy refusal did not name lane-queue.db"; exit 1; }
+[ ! -e "$LEGACY" ] && [ ! -d "$LEGACY_DIR" ] || { say "FAIL: legacy path touched filesystem"; exit 1; }
 
 say "== fixture repo =="
 mkdir -p "$REPO"
@@ -175,4 +186,26 @@ PY
 
 say "== queue status =="
 run "$BIN" mergeq status -db "$DB" -repo smoke -json || exit 1
+
+say "== unified bridge.db real rows + timestamp migration =="
+python3 - "$DB" "$TMP" <<'PY' || exit 1
+import os, sqlite3, sys
+db, tmp = sys.argv[1], sys.argv[2]
+assert os.path.basename(db) == "bridge.db", db
+assert not os.path.exists(os.path.join(tmp, "lane-queue.db")), "legacy db created"
+con = sqlite3.connect(db)
+tables = {r[0] for r in con.execute(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'merge_%'")}
+for t in ("merge_queue", "merge_leases", "merge_lease_events", "merge_runs", "merge_meta"):
+    assert t in tables, (t, sorted(tables))
+rows = con.execute(
+    "SELECT name, version FROM schema_migrations WHERE name LIKE '%_merge_queue'").fetchall()
+assert len(rows) == 1, rows
+name, version = rows[0]
+assert name.endswith("_merge_queue") and version > 13, rows
+q = con.execute("SELECT COUNT(*) FROM merge_queue").fetchone()[0]
+runs = con.execute("SELECT COUNT(*) FROM merge_runs").fetchone()[0]
+assert q >= 2 and runs >= 1, (q, runs)
+print("UNIFIED_DB_OK migration=%s version=%s merge_queue_rows=%d merge_runs=%d" % (name, version, q, runs))
+PY
 say "SMOKE_OK"

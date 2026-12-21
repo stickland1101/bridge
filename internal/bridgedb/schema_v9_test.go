@@ -31,7 +31,10 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 	if len(migrations) < supplyWatermarkSchemaVersion {
 		t.Fatalf("migrations=%d, need v9", len(migrations))
 	}
-	for _, m := range migrations[:supplyWatermarkSchemaVersion-1] {
+	for _, m := range migrations {
+		if m.Version == 0 || m.Version >= supplyWatermarkSchemaVersion {
+			continue
+		}
 		sum := fmt.Sprintf("%x", sha256.Sum256([]byte(m.SQL)))
 		if _, err := db.Exec(m.SQL); err != nil {
 			t.Fatalf("seed v%d (%s): %v", m.Version, m.Name, err)
@@ -57,7 +60,7 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v8 -> v9 open: %v", err)
 	}
-	if h := store.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion || h.BinarySchemaVersion != CurrentSchemaVersion {
+	if h := store.Health(ctx); h.Status != "ok" || h.SchemaVersion != latestSchemaVersionForCurrentBinary() || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("current health=%+v", h)
 	}
 	var checksum, name string
@@ -91,6 +94,15 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
+		`DROP INDEX IF EXISTS idx_merge_runs_repo_finished`,
+		`DROP INDEX IF EXISTS idx_merge_lease_events_repo`,
+		`DROP INDEX IF EXISTS idx_merge_queue_order`,
+		`DROP TABLE merge_meta`,
+		`DROP TABLE merge_runs`,
+		`DROP TABLE merge_lease_events`,
+		`DROP TABLE merge_leases`,
+		`DROP TABLE merge_queue`,
+		`DELETE FROM schema_migrations WHERE name LIKE '%_merge_queue'`,
 		`DROP TABLE lane_events`,
 		`DELETE FROM schema_migrations WHERE version=13`,
 		`DROP TABLE dynconc_metrics`,
@@ -129,7 +141,7 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 		t.Fatalf("v8 -> v9 reapply: %v", err)
 	}
 	defer again.Close()
-	if h := again.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion {
+	if h := again.Health(ctx); h.Status != "ok" || h.SchemaVersion != latestSchemaVersionForCurrentBinary() {
 		t.Fatalf("reapplied health=%+v", h)
 	}
 	if err := again.db.QueryRow(`SELECT observed_at_ms FROM source_observations WHERE source='components'`).Scan(&preserved); err != nil || preserved != 1234 {

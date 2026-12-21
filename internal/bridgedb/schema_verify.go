@@ -153,5 +153,137 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 			return fmt.Errorf("%w: version %d missing index %s", ErrSchemaIncomplete, req.Version, req.Name)
 		}
 	}
+	return verifyTimestampSchema(ctx, q)
+}
+
+// verifyTimestampSchema verifies applied timestamped migrations known to this
+// binary: the ledger checksum must match the registry, and additive objects
+// owned by a known timestamp migration must still exist. Unknown timestamp ids
+// are left to schema_newer classification (read-only open stays degraded).
+func verifyTimestampSchema(ctx context.Context, q schemaQueryer) error {
+	registry := registryByID(migrations)
+	rows, err := q.QueryContext(ctx, `SELECT name, checksum FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return fmt.Errorf("bridgedb: verify timestamp migrations: %w", err)
+	}
+	var mergeApplied bool
+	for rows.Next() {
+		var name, checksum string
+		if err := rows.Scan(&name, &checksum); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("bridgedb: verify timestamp migrations: %w", err)
+		}
+		if !IsTimestampMigrationID(name) {
+			continue
+		}
+		m, ok := registry[name]
+		if !ok {
+			continue
+		}
+		if checksum != migrationChecksum(m) {
+			_ = rows.Close()
+			return fmt.Errorf("%w: %s (%s)", ErrMigrationChanged, name, m.Name)
+		}
+		if m.Name == "merge_queue" {
+			mergeApplied = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("bridgedb: verify timestamp migrations: %w", err)
+	}
+	_ = rows.Close()
+	if mergeApplied {
+		return verifyMergeQueueObjects(ctx, q)
+	}
+	return nil
+}
+
+var mergeQueueSchemaTables = []schemaTableRequirement{
+	{
+		Name: "merge_queue",
+		Columns: []string{
+			"id", "repo", "branch", "head_sha", "lane_id", "priority", "smoke_ref",
+			"state", "enqueued_at_ms", "updated_at_ms", "batch_id", "eject_reason",
+			"eject_class", "result_json", "attempts",
+		},
+	},
+	{
+		Name: "merge_leases",
+		Columns: []string{
+			"repo", "owner", "acquired_at_ms", "heartbeat_at_ms", "expires_at_ms",
+		},
+	},
+	{
+		Name: "merge_lease_events",
+		Columns: []string{
+			"id", "repo", "at_ms", "kind", "owner", "prev_owner", "expires_at_ms",
+		},
+	},
+	{
+		Name: "merge_runs",
+		Columns: []string{
+			"run_id", "repo", "mode", "base_sha", "batch_json", "result_json",
+			"gate_source", "started_at_ms", "finished_at_ms", "conclusion",
+		},
+	},
+	{
+		Name:    "merge_meta",
+		Columns: []string{"key", "value"},
+	},
+}
+
+var mergeQueueSchemaIndexes = []string{
+	"idx_merge_queue_order",
+	"idx_merge_lease_events_repo",
+	"idx_merge_runs_repo_finished",
+}
+
+func verifyMergeQueueObjects(ctx context.Context, q schemaQueryer) error {
+	for _, req := range mergeQueueSchemaTables {
+		var n int
+		if err := q.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, req.Name).Scan(&n); err != nil {
+			return fmt.Errorf("bridgedb: verify merge_queue table %s: %w", req.Name, err)
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: merge_queue migration missing table %s", ErrSchemaIncomplete, req.Name)
+		}
+		rows, err := q.QueryContext(ctx, `PRAGMA table_info(`+req.Name+`)`)
+		if err != nil {
+			return fmt.Errorf("bridgedb: verify merge_queue columns %s: %w", req.Name, err)
+		}
+		present := map[string]bool{}
+		for rows.Next() {
+			var cid, notNull, pk int
+			var name, typ string
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("bridgedb: verify merge_queue columns %s: %w", req.Name, err)
+			}
+			present[name] = true
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("bridgedb: verify merge_queue columns %s: %w", req.Name, err)
+		}
+		_ = rows.Close()
+		for _, col := range req.Columns {
+			if !present[col] {
+				return fmt.Errorf("%w: merge_queue table %s missing column %s", ErrSchemaIncomplete, req.Name, col)
+			}
+		}
+	}
+	for _, name := range mergeQueueSchemaIndexes {
+		var n int
+		if err := q.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, name).Scan(&n); err != nil {
+			return fmt.Errorf("bridgedb: verify merge_queue index %s: %w", name, err)
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: merge_queue migration missing index %s", ErrSchemaIncomplete, name)
+		}
+	}
 	return nil
 }

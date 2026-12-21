@@ -1,11 +1,9 @@
 // Package mergequeue implements the serial merge queue and the combined-tree
 // gate for integration branches.
 //
-// It deliberately extends the existing lane queue's durable SQLite database
-// (lanequeue.DefaultPath) with merge-specific additive tables instead of
-// creating a second queue or bumping the unified bridge.db schema version
-// (which would collide with the in-flight schema work). The queue, lease and
-// run result live in one WAL database and are safe across processes.
+// Merge state lives in the unified bridge.db using additive merge_* tables
+// installed by a timestamped bridgedb migration. There is no second queue
+// database: lane-queue.db is refused before touching the filesystem.
 package mergequeue
 
 import (
@@ -16,15 +14,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
-
-	"github.com/stickland1101/bridge/internal/lanequeue"
+	"github.com/stickland1101/bridge/internal/bridgedb"
 )
 
 const (
@@ -42,7 +37,6 @@ const (
 
 	DefaultBatchMax  = 5
 	batchGreenStreak = 5
-	sqliteBusyMS     = 5000
 )
 
 var (
@@ -51,15 +45,19 @@ var (
 	ErrLeaseHeld    = errors.New("mergequeue: merge lease held")
 	ErrLeaseLost    = errors.New("mergequeue: merge lease lost")
 	ErrEmptyQueue   = errors.New("mergequeue: no queued merge entries")
+	ErrLegacyDBPath = errors.New("mergequeue: legacy lane-queue.db path is rejected")
 )
 
-// DefaultPath is the queue database. It intentionally reuses the lane queue's
-// single SQLite file; merge tables are additive and namespaced.
+// DefaultPath is the unified bridge.db (BRIDGE_DB / BRIDGE_STATE_DIR). The
+// legacy BRIDGE_LANE_QUEUE and BRIDGE_MERGE_QUEUE_DB variables no longer
+// influence merge queue state; tests/CLI may still pass an explicit bridge.db
+// path, and Open refuses it if the basename is lane-queue.db.
 func DefaultPath() string {
-	if p := strings.TrimSpace(os.Getenv("BRIDGE_MERGE_QUEUE_DB")); p != "" {
-		return p
-	}
-	return lanequeue.DefaultPath()
+	return bridgedb.DefaultPath()
+}
+
+func isLegacyLaneQueueDBPath(path string) bool {
+	return strings.EqualFold(filepath.Base(filepath.Clean(path)), "lane-queue.db")
 }
 
 // SmokeRegistration is the enqueue precondition. A merge entry may not enter
@@ -109,106 +107,51 @@ type Lease struct {
 // Expired reports whether the lease may be taken over at now.
 func (l Lease) Expired(now time.Time) bool { return l.ExpiresAt <= now.UnixMilli() }
 
-// Store is a handle to the merge tables in the shared queue database.
+// Store is a handle to the merge tables in the unified bridge.db.
 type Store struct {
-	db   *sql.DB
-	path string
+	db      *sql.DB
+	path    string
+	unified *bridgedb.Store
 }
 
-// Open opens (and additively migrates) the merge tables.
+// Open opens the unified bridge.db (applying pending migrations) and binds the
+// merge tables through the shared handle. A legacy lane-queue.db path is
+// refused before any filesystem access or directory creation.
 func Open(path string) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
 		path = DefaultPath()
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("mergequeue: mkdir db dir: %w", err)
+	if isLegacyLaneQueueDBPath(path) {
+		return nil, fmt.Errorf("%w: %s (use BRIDGE_DB/bridge.db)", ErrLegacyDBPath, path)
 	}
-	q := url.Values{}
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteBusyMS))
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "synchronous(FULL)")
-	q.Add("_pragma", "foreign_keys(1)")
-	q.Set("_txlock", "immediate")
-	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: q.Encode()}
-	db, err := sql.Open("sqlite", dsn.String())
+	unified, err := bridgedb.Open(context.Background(), bridgedb.Options{
+		Path:       path,
+		Role:       "mergequeue",
+		Source:     bridgedb.SourceBridge,
+		NoRegister: true,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("mergequeue: open db: %w", err)
+		return nil, fmt.Errorf("mergequeue: open unified bridge.db: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	s := &Store{db: db, path: path}
-	if err := s.init(context.Background()); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
+	return &Store{db: unified.SQL(), path: unified.Path(), unified: unified}, nil
 }
 
-// Close releases the database handle.
-func (s *Store) Close() error { return s.db.Close() }
+// Close releases the unified database handle.
+func (s *Store) Close() error {
+	if s == nil || s.unified == nil {
+		return nil
+	}
+	return s.unified.Close()
+}
 
-// Path returns the database path (for reports/evidence).
+// Path returns the unified database path (for reports/evidence).
 func (s *Store) Path() string { return s.path }
 
-const schemaSQL = `
-CREATE TABLE IF NOT EXISTS merge_queue (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	repo TEXT NOT NULL,
-	branch TEXT NOT NULL,
-	head_sha TEXT NOT NULL,
-	lane_id TEXT NOT NULL DEFAULT '',
-	priority TEXT NOT NULL DEFAULT 'P1' CHECK (priority IN ('P0','P1','P2')),
-	smoke_ref TEXT NOT NULL DEFAULT '',
-	state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','passed','ejected','blocked','merged','cancelled')),
-	enqueued_at_ms INTEGER NOT NULL,
-	updated_at_ms INTEGER NOT NULL,
-	batch_id TEXT NOT NULL DEFAULT '',
-	eject_reason TEXT NOT NULL DEFAULT '',
-	eject_class TEXT NOT NULL DEFAULT '',
-	result_json TEXT NOT NULL DEFAULT '{}',
-	attempts INTEGER NOT NULL DEFAULT 0,
-	UNIQUE(repo, branch, head_sha)
-);
-CREATE INDEX IF NOT EXISTS idx_merge_queue_order
-	ON merge_queue(repo, state, priority, enqueued_at_ms, id);
-CREATE TABLE IF NOT EXISTS merge_leases (
-	repo TEXT PRIMARY KEY,
-	owner TEXT NOT NULL,
-	acquired_at_ms INTEGER NOT NULL,
-	heartbeat_at_ms INTEGER NOT NULL,
-	expires_at_ms INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS merge_lease_events (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	repo TEXT NOT NULL,
-	at_ms INTEGER NOT NULL,
-	kind TEXT NOT NULL,
-	owner TEXT NOT NULL,
-	prev_owner TEXT NOT NULL DEFAULT '',
-	expires_at_ms INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS merge_runs (
-	run_id TEXT PRIMARY KEY,
-	repo TEXT NOT NULL,
-	mode TEXT NOT NULL,
-	base_sha TEXT NOT NULL,
-	batch_json TEXT NOT NULL,
-	result_json TEXT NOT NULL,
-	gate_source TEXT NOT NULL DEFAULT '',
-	started_at_ms INTEGER NOT NULL,
-	finished_at_ms INTEGER NOT NULL,
-	conclusion TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS merge_meta (
-	key TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-);
-`
-
-func (s *Store) init(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, schemaSQL); err != nil {
-		return fmt.Errorf("mergequeue: init schema: %w", err)
+func (s *Store) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	if s.unified == nil {
+		return fmt.Errorf("mergequeue: store is not opened on bridge.db")
 	}
-	return nil
+	return s.unified.WithTx(ctx, fn)
 }
 
 // ParseEntry parses "branch@head". The head is required and must look like a
@@ -324,17 +267,28 @@ func (s *Store) Enqueue(ctx context.Context, req EnqueueRequest) (Entry, error) 
 		now = time.Now()
 	}
 	nowMS := now.UnixMilli()
-	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO merge_queue
-			(repo, branch, head_sha, lane_id, priority, smoke_ref, state, enqueued_at_ms, updated_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)
-		ON CONFLICT(repo, branch, head_sha) DO UPDATE SET
-			updated_at_ms = excluded.updated_at_ms`,
-		repo, branch, head, strings.TrimSpace(req.LaneID), prio, req.Smoke, nowMS, nowMS)
+	var out Entry
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO merge_queue
+				(repo, branch, head_sha, lane_id, priority, smoke_ref, state, enqueued_at_ms, updated_at_ms)
+			VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+			ON CONFLICT(repo, branch, head_sha) DO UPDATE SET
+				updated_at_ms = excluded.updated_at_ms`,
+			repo, branch, head, strings.TrimSpace(req.LaneID), prio, req.Smoke, nowMS, nowMS); err != nil {
+			return fmt.Errorf("mergequeue: enqueue: %w", err)
+		}
+		e, err := entryByKey(ctx, tx, repo, branch, head)
+		if err != nil {
+			return err
+		}
+		out = e
+		return nil
+	})
 	if err != nil {
-		return Entry{}, fmt.Errorf("mergequeue: enqueue: %w", err)
+		return Entry{}, err
 	}
-	return s.entryByKey(ctx, repo, branch, head)
+	return out, nil
 }
 
 const entryColumns = `id, repo, branch, head_sha, lane_id, priority, smoke_ref, state,
@@ -348,8 +302,12 @@ func scanEntry(sc interface{ Scan(...any) error }) (Entry, error) {
 	return e, err
 }
 
-func (s *Store) entryByKey(ctx context.Context, repo, branch, head string) (Entry, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+entryColumns+` FROM merge_queue
+type rowQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func entryByKey(ctx context.Context, q rowQueryer, repo, branch, head string) (Entry, error) {
+	row := q.QueryRowContext(ctx, `SELECT `+entryColumns+` FROM merge_queue
 		WHERE repo = ? AND branch = ? AND head_sha = ?`, repo, branch, head)
 	e, err := scanEntry(row)
 	if err != nil {
@@ -391,26 +349,29 @@ func (s *Store) List(ctx context.Context, repo, state string, limit int) ([]Entr
 
 // SetState updates one entry and optionally records the ejection/result.
 func (s *Store) SetState(ctx context.Context, id int64, state, ejectClass, ejectReason, resultJSON string, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE merge_queue
-		SET state = ?, eject_class = ?, eject_reason = ?, result_json = ?,
-		    updated_at_ms = ?, attempts = attempts + CASE WHEN ? = 'running' THEN 1 ELSE 0 END
-		WHERE id = ?`,
-		state, ejectClass, ejectReason, resultJSON, now.UnixMilli(), state, id)
-	if err != nil {
-		return fmt.Errorf("mergequeue: update entry %d: %w", id, err)
-	}
-	return nil
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE merge_queue
+			SET state = ?, eject_class = ?, eject_reason = ?, result_json = ?,
+			    updated_at_ms = ?, attempts = attempts + CASE WHEN ? = 'running' THEN 1 ELSE 0 END
+			WHERE id = ?`,
+			state, ejectClass, ejectReason, resultJSON, now.UnixMilli(), state, id); err != nil {
+			return fmt.Errorf("mergequeue: update entry %d: %w", id, err)
+		}
+		return nil
+	})
 }
 
 // SetBatch records the batch id for entries.
 func (s *Store) SetBatch(ctx context.Context, ids []int64, batchID string, now time.Time) error {
-	for _, id := range ids {
-		if _, err := s.db.ExecContext(ctx, `UPDATE merge_queue SET batch_id = ?, updated_at_ms = ? WHERE id = ?`,
-			batchID, now.UnixMilli(), id); err != nil {
-			return err
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, `UPDATE merge_queue SET batch_id = ?, updated_at_ms = ? WHERE id = ?`,
+				batchID, now.UnixMilli(), id); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // AcquireLease takes the single-writer merge lease. An expired lease is taken
@@ -423,64 +384,66 @@ func (s *Store) AcquireLease(ctx context.Context, repo, owner string, ttl time.D
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	var out Lease
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		nowMS := now.UnixMilli()
+		var cur Lease
+		err := tx.QueryRowContext(ctx, `SELECT repo, owner, acquired_at_ms, heartbeat_at_ms, expires_at_ms
+			FROM merge_leases WHERE repo = ?`, repo).
+			Scan(&cur.Repo, &cur.Owner, &cur.AcquiredAt, &cur.HeartbeatAt, &cur.ExpiresAt)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			cur = Lease{Repo: repo, Owner: owner, AcquiredAt: nowMS, HeartbeatAt: nowMS, ExpiresAt: nowMS + ttl.Milliseconds()}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO merge_leases
+				(repo, owner, acquired_at_ms, heartbeat_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?)`,
+				repo, owner, cur.AcquiredAt, cur.HeartbeatAt, cur.ExpiresAt); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO merge_lease_events
+				(repo, at_ms, kind, owner, expires_at_ms) VALUES (?, ?, 'acquired', ?, ?)`,
+				repo, nowMS, owner, cur.ExpiresAt); err != nil {
+				return err
+			}
+			out = cur
+		case err != nil:
+			return err
+		case cur.ExpiresAt > nowMS && cur.Owner != owner:
+			out = cur
+			return fmt.Errorf("%w: owner=%s expires_at_ms=%d", ErrLeaseHeld, cur.Owner, cur.ExpiresAt)
+		default:
+			prev := cur.Owner
+			taken := cur.ExpiresAt <= nowMS
+			cur.Owner = owner
+			cur.AcquiredAt = nowMS
+			cur.HeartbeatAt = nowMS
+			cur.ExpiresAt = nowMS + ttl.Milliseconds()
+			cur.PrevOwner = prev
+			cur.TakenOver = taken
+			if _, err := tx.ExecContext(ctx, `UPDATE merge_leases SET owner = ?, acquired_at_ms = ?,
+				heartbeat_at_ms = ?, expires_at_ms = ? WHERE repo = ?`,
+				owner, cur.AcquiredAt, cur.HeartbeatAt, cur.ExpiresAt, repo); err != nil {
+				return err
+			}
+			kind := "renewed"
+			if taken {
+				kind = "taken-over"
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO merge_lease_events
+				(repo, at_ms, kind, owner, prev_owner, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+				repo, nowMS, kind, owner, prev, cur.ExpiresAt); err != nil {
+				return err
+			}
+			out = cur
+		}
+		return nil
+	})
 	if err != nil {
+		if errors.Is(err, ErrLeaseHeld) {
+			return out, err
+		}
 		return Lease{}, err
 	}
-	defer tx.Rollback()
-	nowMS := now.UnixMilli()
-	var cur Lease
-	err = tx.QueryRowContext(ctx, `SELECT repo, owner, acquired_at_ms, heartbeat_at_ms, expires_at_ms
-		FROM merge_leases WHERE repo = ?`, repo).
-		Scan(&cur.Repo, &cur.Owner, &cur.AcquiredAt, &cur.HeartbeatAt, &cur.ExpiresAt)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		cur = Lease{Repo: repo, Owner: owner, AcquiredAt: nowMS, HeartbeatAt: nowMS, ExpiresAt: nowMS + ttl.Milliseconds()}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO merge_leases
-			(repo, owner, acquired_at_ms, heartbeat_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?)`,
-			repo, owner, cur.AcquiredAt, cur.HeartbeatAt, cur.ExpiresAt); err != nil {
-			return Lease{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO merge_lease_events
-			(repo, at_ms, kind, owner, expires_at_ms) VALUES (?, ?, 'acquired', ?, ?)`,
-			repo, nowMS, owner, cur.ExpiresAt); err != nil {
-			return Lease{}, err
-		}
-	case err != nil:
-		return Lease{}, err
-	case cur.ExpiresAt > nowMS && cur.Owner != owner:
-		if err := tx.Commit(); err != nil {
-			return Lease{}, err
-		}
-		return cur, fmt.Errorf("%w: owner=%s expires_at_ms=%d", ErrLeaseHeld, cur.Owner, cur.ExpiresAt)
-	default:
-		prev := cur.Owner
-		taken := cur.ExpiresAt <= nowMS
-		cur.Owner = owner
-		cur.AcquiredAt = nowMS
-		cur.HeartbeatAt = nowMS
-		cur.ExpiresAt = nowMS + ttl.Milliseconds()
-		cur.PrevOwner = prev
-		cur.TakenOver = taken
-		if _, err := tx.ExecContext(ctx, `UPDATE merge_leases SET owner = ?, acquired_at_ms = ?,
-			heartbeat_at_ms = ?, expires_at_ms = ? WHERE repo = ?`,
-			owner, cur.AcquiredAt, cur.HeartbeatAt, cur.ExpiresAt, repo); err != nil {
-			return Lease{}, err
-		}
-		kind := "renewed"
-		if taken {
-			kind = "taken-over"
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO merge_lease_events
-			(repo, at_ms, kind, owner, prev_owner, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`,
-			repo, nowMS, kind, owner, prev, cur.ExpiresAt); err != nil {
-			return Lease{}, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return Lease{}, err
-	}
-	return cur, nil
+	return out, nil
 }
 
 // RenewLease extends a lease owned by owner.
@@ -488,40 +451,60 @@ func (s *Store) RenewLease(ctx context.Context, repo, owner string, ttl time.Dur
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE merge_leases SET heartbeat_at_ms = ?, expires_at_ms = ?
-		WHERE repo = ? AND owner = ?`, now.UnixMilli(), now.Add(ttl).UnixMilli(), repo, owner)
+	var out Lease
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE merge_leases SET heartbeat_at_ms = ?, expires_at_ms = ?
+			WHERE repo = ? AND owner = ?`, now.UnixMilli(), now.Add(ttl).UnixMilli(), repo, owner)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return ErrLeaseLost
+		}
+		l, err := scanLease(tx.QueryRowContext(ctx, `SELECT repo, owner, acquired_at_ms, heartbeat_at_ms, expires_at_ms
+			FROM merge_leases WHERE repo = ?`, repo))
+		if err != nil {
+			return err
+		}
+		out = l
+		return nil
+	})
 	if err != nil {
 		return Lease{}, err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return Lease{}, ErrLeaseLost
-	}
-	return s.Lease(ctx, repo)
+	return out, nil
+}
+
+func scanLease(sc interface{ Scan(...any) error }) (Lease, error) {
+	var l Lease
+	err := sc.Scan(&l.Repo, &l.Owner, &l.AcquiredAt, &l.HeartbeatAt, &l.ExpiresAt)
+	return l, err
 }
 
 // ReleaseLease drops the lease when owned by owner. Releasing an expired lease
 // owned by someone else is a no-op (never steals).
 func (s *Store) ReleaseLease(ctx context.Context, repo, owner string, now time.Time) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM merge_leases WHERE repo = ? AND owner = ?`, repo, owner)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n > 0 {
-		_, err = s.db.ExecContext(ctx, `INSERT INTO merge_lease_events
-			(repo, at_ms, kind, owner) VALUES (?, ?, 'released', ?)`, repo, now.UnixMilli(), owner)
-	}
-	return err
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM merge_leases WHERE repo = ? AND owner = ?`, repo, owner)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		if n > 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO merge_lease_events
+				(repo, at_ms, kind, owner) VALUES (?, ?, 'released', ?)`, repo, now.UnixMilli(), owner); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // Lease returns the current lease or sql.ErrNoRows.
 func (s *Store) Lease(ctx context.Context, repo string) (Lease, error) {
-	var l Lease
-	err := s.db.QueryRowContext(ctx, `SELECT repo, owner, acquired_at_ms, heartbeat_at_ms, expires_at_ms
-		FROM merge_leases WHERE repo = ?`, repo).
-		Scan(&l.Repo, &l.Owner, &l.AcquiredAt, &l.HeartbeatAt, &l.ExpiresAt)
-	return l, err
+	return scanLease(s.db.QueryRowContext(ctx, `SELECT repo, owner, acquired_at_ms, heartbeat_at_ms, expires_at_ms
+		FROM merge_leases WHERE repo = ?`, repo))
 }
 
 type batchState struct {
@@ -531,10 +514,10 @@ type batchState struct {
 
 func metaKey(repo string) string { return "batch:" + repo }
 
-func (s *Store) loadBatchState(ctx context.Context, repo string, max int) (batchState, error) {
+func loadBatchState(ctx context.Context, q rowQueryer, repo string, max int) (batchState, error) {
 	st := batchState{Size: max}
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM merge_meta WHERE key = ?`, metaKey(repo)).Scan(&raw)
+	err := q.QueryRowContext(ctx, `SELECT value FROM merge_meta WHERE key = ?`, metaKey(repo)).Scan(&raw)
 	switch {
 	case err == nil:
 		_ = json.Unmarshal([]byte(raw), &st)
@@ -557,7 +540,7 @@ func (s *Store) EffectiveBatchSize(ctx context.Context, repo string, max int) (i
 	if max <= 0 || max > DefaultBatchMax {
 		max = DefaultBatchMax
 	}
-	st, err := s.loadBatchState(ctx, repo, max)
+	st, err := loadBatchState(ctx, s.db, repo, max)
 	if err != nil {
 		return 0, "", err
 	}
@@ -570,29 +553,37 @@ func (s *Store) RecordBatchOutcome(ctx context.Context, repo string, green bool,
 	if max <= 0 || max > DefaultBatchMax {
 		max = DefaultBatchMax
 	}
-	st, err := s.loadBatchState(ctx, repo, max)
+	next := 0
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		st, err := loadBatchState(ctx, tx, repo, max)
+		if err != nil {
+			return err
+		}
+		if green {
+			st.GreenStreak++
+			if st.GreenStreak >= batchGreenStreak && st.Size < max {
+				st.Size++
+				st.GreenStreak = 0
+			}
+		} else {
+			st.GreenStreak = 0
+			st.Size /= 2
+			if st.Size < 1 {
+				st.Size = 1
+			}
+		}
+		raw, _ := json.Marshal(st)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO merge_meta(key, value) VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, metaKey(repo), string(raw)); err != nil {
+			return err
+		}
+		next = st.Size
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	if green {
-		st.GreenStreak++
-		if st.GreenStreak >= batchGreenStreak && st.Size < max {
-			st.Size++
-			st.GreenStreak = 0
-		}
-	} else {
-		st.GreenStreak = 0
-		st.Size /= 2
-		if st.Size < 1 {
-			st.Size = 1
-		}
-	}
-	raw, _ := json.Marshal(st)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO merge_meta(key, value) VALUES (?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, metaKey(repo), string(raw)); err != nil {
-		return 0, err
-	}
-	return st.Size, nil
+	return next, nil
 }
 
 // Pause/Resume are used when the integration baseline itself is red.
@@ -601,9 +592,11 @@ func (s *Store) SetPaused(ctx context.Context, repo, reason string, paused bool)
 	if paused {
 		v = reason
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO merge_meta(key, value) VALUES (?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, "paused:"+repo, v)
-	return err
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO merge_meta(key, value) VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, "paused:"+repo, v)
+		return err
+	})
 }
 
 // Paused returns the pause reason (empty when running).
@@ -619,12 +612,14 @@ func (s *Store) Paused(ctx context.Context, repo string) (string, error) {
 // RecordRun stores a run result for dashboards/check-DB ingest.
 func (s *Store) RecordRun(ctx context.Context, runID, repo, mode, baseSHA, batchJSON, resultJSON, gateSource string,
 	started, finished time.Time, conclusion string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO merge_runs
-		(run_id, repo, mode, base_sha, batch_json, result_json, gate_source, started_at_ms, finished_at_ms, conclusion)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		runID, repo, mode, baseSHA, batchJSON, resultJSON, gateSource,
-		started.UnixMilli(), finished.UnixMilli(), conclusion)
-	return err
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO merge_runs
+			(run_id, repo, mode, base_sha, batch_json, result_json, gate_source, started_at_ms, finished_at_ms, conclusion)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			runID, repo, mode, baseSHA, batchJSON, resultJSON, gateSource,
+			started.UnixMilli(), finished.UnixMilli(), conclusion)
+		return err
+	})
 }
 
 // NewID returns a short random identifier with a prefix.

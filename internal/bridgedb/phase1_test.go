@@ -140,7 +140,7 @@ func TestReadOnlyOpenNoCreateNoRegisterAndNoMutation(t *testing.T) {
 		t.Fatalf("read-only open after close: %v", err)
 	}
 	defer ro.Close()
-	if h := ro.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion {
+	if h := ro.Health(ctx); h.Status != "ok" || h.SchemaVersion != latestSchemaVersionForCurrentBinary() {
 		t.Fatalf("read-only health=%+v", h)
 	}
 	st, err := ro.LaneQueueStats(ctx)
@@ -182,7 +182,7 @@ func TestNewerSchemaDegradesReadersAndWriters(t *testing.T) {
 		t.Fatalf("newer read-only open should succeed degraded: %v", err)
 	}
 	h := ro.Health(context.Background())
-	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != CurrentSchemaVersion+1 {
+	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != latestSchemaVersionForCurrentBinary()+1 {
 		t.Fatalf("health=%+v", h)
 	}
 	if _, err := ro.UpsertLaneTicket(context.Background(), LaneTicket{TicketID: "x", DispatchID: "x", State: "queued"}); err == nil {

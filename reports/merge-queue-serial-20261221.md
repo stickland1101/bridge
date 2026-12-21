@@ -21,11 +21,13 @@ Reused (existing pieces, no parallel second implementation):
 
 - `internal/branchcleanup.Precheck` for the read-only `git ls-remote` source-branch precheck
   (missing/unpushed/head handling stays in that package).
-- The existing lane-queue SQLite database location (`BRIDGE_LANE_QUEUE`, default
-  `~/.local/state/bridge/lane-queue.db`) as the single state store.
+- The unified `bridge.db` (`bridgedb.Open` / `BRIDGE_DB`, default
+  `~/.local/state/bridge/bridge.db`) as the single state store; the legacy
+  `lane-queue.db` path is refused before any filesystem write.
 - `scripts/merge-gate.sh` (7464) as the whole-tree build/vet entry point.
 - `scripts/check.sh` (7477) as the single check entry point when present.
-- The check-DB v14 row shape (`check_runs` / `check_cases` / `expected_runs`) for the result JSON.
+- The check-DB ingest row shape (`check_runs` / `check_cases` / `expected_runs`, check-DB
+  schema v14) for the result JSON.
 
 New:
 
@@ -35,12 +37,12 @@ New:
 - `scripts/test-merge-queue.sh`: end-to-end smoke in a temporary real git repo.
 
 Why not a second queue: `internal/lanequeue` is the dispatch queue (jobs -> executors), not a
-merge train. This lane extends the **same SQLite database** with additive `merge_*` tables
+merge train. This lane extends the **unified `bridge.db`** with additive `merge_*` tables
 (`merge_queue`, `merge_leases`, `merge_lease_events`, `merge_runs`, `merge_meta`) instead of
-creating another queue service or another DB. There is **no `bridge.db` schema-version bump**, so
-there is no schema-number collision with 7465; the merge tables are additive and owned by this
-package. If 7465 later moves this state into `bridge.db`, the table shape can be imported without
-touching the lane-queue schema.
+creating another queue service or another DB. The tables are installed by the timestamped
+migration `20261221124314_merge_queue` (`YYYYMMDDHHMMSS_slug`, no human-picked integer version),
+so there is no collision with parallel schema work; the frozen legacy migrations through v13 are
+unchanged. A legacy `lane-queue.db` path is rejected before touching the filesystem.
 
 ## 3. Queue behavior
 
@@ -208,8 +210,8 @@ Note: `cmd/bridge` contains a pre-existing test that assumes TMPDIR `/tmp`
 - No beta or main push was performed; the branch is the only deliverable.
 - Batch size stays at the recorded base 5 with the deterministic adjustment policy; no estimate
   caps were introduced in the gate.
-- Merge state is additive in the lane-queue SQLite DB, ready to be imported into `bridge.db` if
-  7465 chooses that direction.
+- Merge state is additive in the unified `bridge.db` (timestamped migration
+  `20261221124314_merge_queue`); no separate lane-queue DB is created or accepted.
 - `scripts/check.sh` is not on beta yet, so the real dry-run used `merge-gate.sh` plus affected
   tests; when 7477 lands, the queue automatically prefers the single check entry.
 

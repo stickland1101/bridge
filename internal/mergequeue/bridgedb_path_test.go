@@ -1,6 +1,7 @@
 package mergequeue
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,9 @@ func TestOpenRejectsLegacyLaneQueueDBPath(t *testing.T) {
 	_, err := Open(legacy)
 	if err == nil {
 		t.Fatalf("Open(%q) succeeded; legacy lane-queue.db must be rejected", legacy)
+	}
+	if !errors.Is(err, ErrLegacyDBPath) {
+		t.Fatalf("Open(%q) err=%v; want ErrLegacyDBPath", legacy, err)
 	}
 	if !strings.Contains(err.Error(), "lane-queue.db") {
 		t.Fatalf("Open(%q) err=%v; must name the rejected legacy DB path", legacy, err)
@@ -32,7 +36,7 @@ func TestDefaultPathUsesUnifiedBridgeDB(t *testing.T) {
 	legacy := filepath.Join(dir, "lane-queue.db")
 	t.Setenv("BRIDGE_DB", unified)
 	t.Setenv("BRIDGE_STATE_DIR", "")
-	t.Setenv("BRIDGE_MERGE_QUEUE_DB", "")
+	t.Setenv("BRIDGE_MERGE_QUEUE_DB", filepath.Join(dir, "separate-queue.db"))
 	t.Setenv("BRIDGE_LANE_QUEUE", legacy)
 	if got := DefaultPath(); got != unified {
 		t.Fatalf("DefaultPath()=%q want unified BRIDGE_DB %q", got, unified)

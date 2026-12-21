@@ -358,7 +358,14 @@ func TestBetaHeadDatabaseUpgradeLossless(t *testing.T) {
 		t.Fatalf("integrity=%q err=%v", integrity, err)
 	}
 	for _, m := range base {
-		if got := ids[m.Identity()]; got != int64(m.Version) {
+		got := ids[m.Identity()]
+		if m.ID != "" {
+			if got <= int64(CurrentSchemaVersion) {
+				t.Fatalf("timestamp %s version=%d must be above legacy high-water %d", m.ID, got, CurrentSchemaVersion)
+			}
+			continue
+		}
+		if got != int64(m.Version) {
 			t.Fatalf("legacy %s version changed to %d", m.Identity(), got)
 		}
 	}

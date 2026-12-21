@@ -61,8 +61,8 @@ func mergeqUsage(w io.Writer) {
 
 enqueue -repo R -entry branch@head -lane L [-priority P0|P1|P2] -smoke FILE_OR_JSON
         validates branch@head/lane/priority/smoke registration; missing smoke is
-        refused and the branch is named. State lives in the lane queue SQLite DB
-        (additive merge_* tables; no bridge.db schema bump).
+        refused and the branch is named. State lives in the unified bridge.db (additive merge_* tables
+        applied by a timestamped bridgedb migration; lane-queue.db is refused).
 list    [-repo R] [-state S] [-limit N] [-json]
 run     -repo R -dir ISOLATED_CHECKOUT [-remote origin] [-integration beta]
         [-shadow=true] [-max-batch 5] [-lease-ttl 10m] [-baseline-gate=true] [-json]
@@ -85,7 +85,7 @@ func openMergeStore(dbPath string) (*mergequeue.Store, error) {
 func mergeqEnqueue(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mergeq enqueue", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	db := fs.String("db", mergequeue.DefaultPath(), "queue SQLite file")
+	db := fs.String("db", mergequeue.DefaultPath(), "unified bridge.db path (legacy lane-queue.db is refused)")
 	repo := fs.String("repo", "", "repository key")
 	entry := fs.String("entry", "", "branch@head (head required, 7-40 hex)")
 	lane := fs.String("lane", "", "lane id")
@@ -123,7 +123,7 @@ func mergeqEnqueue(args []string, stdout, stderr io.Writer) int {
 func mergeqList(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mergeq list", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	db := fs.String("db", mergequeue.DefaultPath(), "queue SQLite file")
+	db := fs.String("db", mergequeue.DefaultPath(), "unified bridge.db path (legacy lane-queue.db is refused)")
 	repo := fs.String("repo", "", "repository key")
 	state := fs.String("state", "", "state filter")
 	limit := fs.Int("limit", 30, "max rows (<=0 all)")
@@ -156,7 +156,7 @@ func mergeqList(args []string, stdout, stderr io.Writer) int {
 func mergeqRun(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mergeq run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	db := fs.String("db", mergequeue.DefaultPath(), "queue SQLite file")
+	db := fs.String("db", mergequeue.DefaultPath(), "unified bridge.db path (legacy lane-queue.db is refused)")
 	repo := fs.String("repo", "", "repository key")
 	dir := fs.String("dir", ".", "isolated git checkout (never a shared checkout)")
 	remote := fs.String("remote", "origin", "git remote")
@@ -230,7 +230,7 @@ func mergeqLease(args []string, stdout, stderr io.Writer) int {
 	sub := args[0]
 	fs := flag.NewFlagSet("mergeq lease "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	db := fs.String("db", mergequeue.DefaultPath(), "queue SQLite file")
+	db := fs.String("db", mergequeue.DefaultPath(), "unified bridge.db path (legacy lane-queue.db is refused)")
 	repo := fs.String("repo", "", "repository key")
 	owner := fs.String("owner", mergequeue.DefaultOwner(), "lease owner")
 	ttl := fs.Duration("ttl", 10*time.Minute, "lease TTL")
@@ -299,7 +299,7 @@ func mergeqLease(args []string, stdout, stderr io.Writer) int {
 func mergeqStatus(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mergeq status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	db := fs.String("db", mergequeue.DefaultPath(), "queue SQLite file")
+	db := fs.String("db", mergequeue.DefaultPath(), "unified bridge.db path (legacy lane-queue.db is refused)")
 	repo := fs.String("repo", "", "repository key")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
