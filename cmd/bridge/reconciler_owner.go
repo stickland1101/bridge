@@ -124,17 +124,11 @@ func reconcilerOwnerServe(args []string) {
 		}
 		return nil
 	}
-	if f.once {
-		if err := runOnce(); err != nil {
-			fmt.Fprintf(os.Stderr, "bridge reconciler-owner serve: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
 	if f.interval <= 0 {
 		f.interval = lanelledger.DefaultReconcileInterval
 	}
 	// 与 dash 内嵌 owner 共用同一把 leader 锁，避免 CLI 与内嵌同时双写。
+	// -once 也不例外：leader 被占时直接失败而不是短暂双写。
 	lock, err := waitReconcilerOwnerLeader(ctx, f)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -144,6 +138,13 @@ func reconcilerOwnerServe(args []string) {
 		os.Exit(1)
 	}
 	defer lock.Close()
+	if f.once {
+		if err := runOnce(); err != nil {
+			fmt.Fprintf(os.Stderr, "bridge reconciler-owner serve: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := runOnce(); err != nil {
 		fmt.Fprintf(os.Stderr, "bridge reconciler-owner serve: %v\n", err)
 		os.Exit(1)
