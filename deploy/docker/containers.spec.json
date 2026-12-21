@@ -723,7 +723,7 @@
       ]
     },
     "reconciler-owner": {
-      "container_hash": "eba1b3ec22a4ada4820c6fef62b1eaa8af232adf88ca1effe405e90996d324d7",
+      "container_hash": "7b7bacc88376cd8637d39df6dde0950f18d386c3b447bdc4147ab7d8527ced3f",
       "container_name": "bridge-reconciler-owner",
       "default_enabled": true,
       "definition": {
@@ -738,6 +738,7 @@
           "BRIDGE_DISPATCH_LEDGER": "${BRIDGE_RECONCILER_DISPATCH_LEDGER:-/home/bridge/.local/state/bridge/dispatches.jsonl}",
           "BRIDGE_LANE_INBOX": "${BRIDGE_RECONCILER_INBOX:-/home/bridge/.local/state/bridge/lane-inbox}",
           "BRIDGE_LANE_QUEUE": "${BRIDGE_RECONCILER_LEGACY_DB:-/home/bridge/.local/state/bridge/lane-queue.db}",
+          "BRIDGE_OWNER_MATERIALIZE": "${BRIDGE_OWNER_MATERIALIZE:-1}",
           "BRIDGE_PLAN_PATH": "${BRIDGE_PLAN_PATH:-}",
           "BRIDGE_RECONCILER_ENABLED": "${BRIDGE_RECONCILER_ENABLED:-1}",
           "BRIDGE_RECONCILER_HEALTH_MAX_AGE": "${BRIDGE_RECONCILER_HEALTH_MAX_AGE:-3m}",
@@ -787,6 +788,7 @@
         "BRIDGE_DISPATCH_LEDGER",
         "BRIDGE_LANE_INBOX",
         "BRIDGE_LANE_QUEUE",
+        "BRIDGE_OWNER_MATERIALIZE",
         "BRIDGE_PLAN_PATH",
         "BRIDGE_RECONCILER_ENABLED",
         "BRIDGE_RECONCILER_HEALTH_MAX_AGE",

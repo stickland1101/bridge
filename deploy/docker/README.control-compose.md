@@ -80,10 +80,13 @@ curl -fsS -H "Authorization: Bearer $(cat ~/.local/state/bridge/a2a/bearer-token
 `reconciler-owner` 没有 profile，默认 `up -d` 就会启动；`deploy-chain switch`
 遇到 `bridge-reconciler-owner` 容器缺失时会默认自动创建（不再被 absent-skip
 静默跳过），并对它执行 `healthcheck-reconciler-owner` 探针。它不派发、不改
-codeg 设置，只做 lane 对账和 dynconc shadow tick，并写入统一 DB 的五张表：
-`lanes`、`lane_events`、`dynconc_ticks`、`dynconc_state`、`dynconc_metrics`。
-默认 `BRIDGE_RECONCILER_ENABLED=1`；逃生关闭设 `BRIDGE_RECONCILER_ENABLED=0`
-（容器保持 Up、不跑 tick、不写库，healthcheck 返回 disabled 健康态）。
+codeg 设置，只做 lane 对账和 dynconc shadow tick，并写入统一 DB 的真实表：
+`lanes`、`lane_events`、`lane_queue`、`lane_bindings`、`dynconc_ticks`、
+`dynconc_state`、`dynconc_metrics`。默认 `BRIDGE_RECONCILER_ENABLED=1`；
+逃生关闭设 `BRIDGE_RECONCILER_ENABLED=0`（容器保持 Up、不跑 tick、不写库，
+healthcheck 返回 disabled 健康态）。`lane_queue`/`lane_bindings` 物化默认开启
+（`BRIDGE_OWNER_MATERIALIZE=1`），healthcheck 会在两表为空时 fail-closed；
+逃生关闭设 `BRIDGE_OWNER_MATERIALIZE=0`（仅停两表物化，其余 tick/表继续）。
 单写者由 `bridge reconciler-owner serve` 在 `bridge.db` 旁持有的
 `.reconciler-owner.lock`（flock 排他锁，进程退出内核自动释放）保证，第二个
 owner 进程会 fail-closed 退出 1。

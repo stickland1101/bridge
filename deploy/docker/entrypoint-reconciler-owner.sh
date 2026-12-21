@@ -37,6 +37,17 @@ if [ "$ENABLED" = 0 ]; then
   done
 fi
 
+# Materialization escape hatch: default ON so production writes real
+# lane_queue/lane_bindings rows. BRIDGE_OWNER_MATERIALIZE=0 disables only those
+# two tables while lanes/lane_events/dynconc_* keep ticking. Invalid values fail
+# closed instead of silently falling back through Go's envBool default.
+MATERIALIZE_RAW="${BRIDGE_OWNER_MATERIALIZE:-1}"
+case "$(printf '%s' "$MATERIALIZE_RAW" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) MATERIALIZE_FLAG=true ;;
+  0|false|no|off) MATERIALIZE_FLAG=false ;;
+  *) die "BRIDGE_OWNER_MATERIALIZE must be 1/true/yes/on or 0/false/no/off (got: $MATERIALIZE_RAW)" ;;
+esac
+
 MODE="$(printf '%s' "${BRIDGE_RECONCILER_MODE:-shadow}" | tr '[:upper:]' '[:lower:]')"
 case "$MODE" in
   shadow) ;;
@@ -76,10 +87,11 @@ args=(
   -legacy-db "$LEGACY_DB"
   -plan "$PLAN"
   -interval "$INTERVAL"
+  -materialize-queue-bindings="$MATERIALIZE_FLAG"
 )
 case "$(printf '%s' "${BRIDGE_RECONCILER_ONCE:-0}" | tr '[:upper:]' '[:lower:]')" in
   1|true|yes|on) args+=(-once) ;;
 esac
 
-printf 'reconciler-owner: starting mode=shadow db=%s interval=%s\n' "$DB" "$INTERVAL" >&2
+printf 'reconciler-owner: starting mode=shadow db=%s interval=%s materialize=%s\n' "$DB" "$INTERVAL" "$MATERIALIZE_FLAG" >&2
 exec "$BIN" "${args[@]}"

@@ -1,5 +1,5 @@
 [Unit]
-Description=bridge reconciler-owner resident shadow tick (single writer for lanes/lane_events/dynconc_*)
+Description=bridge reconciler-owner resident shadow tick (single writer for lanes/lane_events/lane_queue/lane_bindings/dynconc_*)
 After=network-online.target
 Wants=network-online.target
 
@@ -9,6 +9,7 @@ User=collin
 Group=collin
 Environment=HOME=/home/collin
 Environment=BRIDGE_RECONCILER_MODE=shadow
+Environment=BRIDGE_OWNER_MATERIALIZE=1
 ExecStart=/usr/local/bin/bridge reconciler-owner serve -db /home/collin/.local/state/bridge/bridge.db -transcript-root /home/collin/.local/share/codeg/acp-transcripts -inbox-root /home/collin/.local/state/bridge/lane-inbox -dispatch-ledger /home/collin/.local/state/bridge/dispatches.jsonl -tasks /home/collin/.local/state/bridge/tasks.jsonl -codeg-db /home/collin/.local/share/codeg/codeg.db -legacy-db /home/collin/.local/state/bridge/lane-queue.db -interval 60s
 Restart=always
 RestartSec=3

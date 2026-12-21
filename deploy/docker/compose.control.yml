@@ -526,16 +526,19 @@ services:
   # 由 entrypoint 启动 `bridge reconciler-owner serve`，先读 lane-inbox 再扫 ACP
   # 转录，登记/对账 lanes 与 lane_events，并跑 dynconc shadow tick；只观测/落库，
   # 不派发，真实派发仍归 laneq sink。首次启动/每次 tick 都写入 bridge.db 的
-  # lanes / lane_events / dynconc_ticks / dynconc_state / dynconc_metrics。
+  # lanes / lane_events / lane_queue / lane_bindings / dynconc_* 真实行。
   # state 卷可写（统一 DB 与 inbox/ledger）；codeg 目录只读挂入以读转录与
-  # codeg.db 线索。healthcheck 以 status -max-age 3m 验证 tick 新鲜且四表非空；
+  # codeg.db 线索。healthcheck 以 status -max-age 3m 验证 tick 新鲜且
+  # lanes/lane_events/lane_queue/lane_bindings/dynconc_ticks/state/metrics 非空；
   # 默认 60s tick，BRIDGE_RECONCILER_ONCE=1 仅用于冷启动冒烟。
+  # BRIDGE_OWNER_MATERIALIZE 默认 1；逃生关闭设 0（仅停 queue/binding 物化）。
   reconciler-owner:
     <<: *control-image
     container_name: bridge-reconciler-owner
     environment:
       HOME: /home/bridge
       BRIDGE_RECONCILER_ENABLED: "${BRIDGE_RECONCILER_ENABLED:-1}"
+      BRIDGE_OWNER_MATERIALIZE: "${BRIDGE_OWNER_MATERIALIZE:-1}"
       BRIDGE_RECONCILER_MODE: "${BRIDGE_RECONCILER_MODE:-shadow}"
       BRIDGE_RECONCILER_INTERVAL: "${BRIDGE_RECONCILER_INTERVAL:-60s}"
       BRIDGE_RECONCILER_HEALTH_MAX_AGE: "${BRIDGE_RECONCILER_HEALTH_MAX_AGE:-3m}"

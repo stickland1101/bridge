@@ -300,7 +300,7 @@ func reconcilerOwnerStatus(args []string) {
 	}
 	defer db.Close()
 	counts := map[string]int{}
-	for _, table := range []string{"lanes", "lane_events", "dynconc_ticks", "dynconc_state"} {
+	for _, table := range []string{"lanes", "lane_events", "lane_queue", "lane_bindings", "dynconc_ticks", "dynconc_state"} {
 		var n int
 		if err := db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err == nil {
 			counts[table] = n
@@ -332,7 +332,7 @@ func printOwnerStatus(f *reconcilerOwnerFlags, out map[string]any) {
 		return
 	}
 	counts, _ := out["counts"].(map[string]int)
-	fmt.Printf("reconciler-owner status: mode=shadow path=%s status=%v lanes=%d lane_events=%d dynconc_ticks=%d dynconc_state=%d latest_tick=%v fresh=%v age=%v max_age=%s\n",
-		f.db, out["status"], counts["lanes"], counts["lane_events"], counts["dynconc_ticks"], counts["dynconc_state"],
+	fmt.Printf("reconciler-owner status: mode=shadow path=%s status=%v lanes=%d lane_events=%d lane_queue=%d lane_bindings=%d dynconc_ticks=%d dynconc_state=%d latest_tick=%v fresh=%v age=%v max_age=%s\n",
+		f.db, out["status"], counts["lanes"], counts["lane_events"], counts["lane_queue"], counts["lane_bindings"], counts["dynconc_ticks"], counts["dynconc_state"],
 		out["latest_tick"], out["fresh"], out["age"], f.maxAge)
 }

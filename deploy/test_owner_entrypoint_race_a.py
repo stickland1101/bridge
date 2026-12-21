@@ -47,10 +47,15 @@ class WiringAndEscapeHatchTest(unittest.TestCase):
         svc = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["reconciler-owner"]
         env = svc["environment"]
         self.assertEqual(env.get("BRIDGE_RECONCILER_ENABLED"), "${BRIDGE_RECONCILER_ENABLED:-1}")
-        self.assertIn("BRIDGE_RECONCILER_ENABLED", ENV_EXAMPLE.read_text(encoding="utf-8"))
+        self.assertEqual(env.get("BRIDGE_OWNER_MATERIALIZE"), "${BRIDGE_OWNER_MATERIALIZE:-1}")
+        env_example = ENV_EXAMPLE.read_text(encoding="utf-8")
+        self.assertIn("BRIDGE_RECONCILER_ENABLED", env_example)
+        self.assertIn("BRIDGE_OWNER_MATERIALIZE", env_example)
         readme = README.read_text(encoding="utf-8")
         self.assertIn("BRIDGE_RECONCILER_ENABLED=1", readme)
         self.assertIn("BRIDGE_RECONCILER_ENABLED=0", readme)
+        self.assertIn("BRIDGE_OWNER_MATERIALIZE=1", readme)
+        self.assertIn("BRIDGE_OWNER_MATERIALIZE=0", readme)
         self.assertIn("reconciler-owner", DEFAULT_CREATE_MISSING)
         self.assertIn("reconciler-owner", CHAIN_README.read_text(encoding="utf-8"))
 

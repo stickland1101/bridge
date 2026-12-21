@@ -76,6 +76,7 @@ class WiringTest(unittest.TestCase):
         )
 
         env = svc.get("environment") or {}
+        self.assertEqual(env.get("BRIDGE_OWNER_MATERIALIZE"), "${BRIDGE_OWNER_MATERIALIZE:-1}")
         self.assertEqual(env.get("BRIDGE_RECONCILER_MODE"), "${BRIDGE_RECONCILER_MODE:-shadow}")
         self.assertEqual(env.get("BRIDGE_RECONCILER_INTERVAL"), "${BRIDGE_RECONCILER_INTERVAL:-60s}")
         self.assertIn("bridge.db", env.get("BRIDGE_DB", ""))
@@ -113,6 +114,7 @@ class WiringTest(unittest.TestCase):
         self.assertIn("ExecStart=/usr/local/bin/bridge reconciler-owner serve", text)
         self.assertIn("-db /home/collin/.local/state/bridge/bridge.db", text)
         self.assertIn("Environment=BRIDGE_RECONCILER_MODE=shadow", text)
+        self.assertIn("Environment=BRIDGE_OWNER_MATERIALIZE=1", text)
         self.assertIn("Restart=always", text)
         self.assertIn("MemoryAccounting=yes", text)
         self.assertNotIn("MemoryMax=", text)
@@ -133,6 +135,8 @@ class WiringTest(unittest.TestCase):
         env_example = ENV_EXAMPLE.read_text(encoding="utf-8")
         self.assertIn("BRIDGE_RECONCILER_MEM_LIMIT", env_example)
         self.assertIn("BRIDGE_RECONCILER_MODE", env_example)
+        self.assertIn("BRIDGE_OWNER_MATERIALIZE", env_example)
+        self.assertIn("BRIDGE_OWNER_MATERIALIZE", readme)
         self.assertTrue(os.access(SMOKE, os.X_OK), "cold-start smoke script must be executable")
 
     def test_scripts_are_executable_and_syntax_valid(self) -> None:
@@ -207,9 +211,51 @@ class EntrypointTest(unittest.TestCase):
                 "-codeg-db",
                 "-legacy-db",
                 "-interval 30s",
+                "-materialize-queue-bindings=true",
             ):
                 self.assertIn(want, args)
             self.assertTrue((tmp / "state").is_dir())
+
+    def test_materialize_escape_reaches_explicit_cli_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            (tmp / "bin").mkdir()
+            log = tmp / "args.log"
+            _write_fake_bridge(
+                tmp / "bin/bridge",
+                f'printf "%s\n" "$*" > "{log}"\n',
+            )
+            env = self._env(
+                tmp,
+                BRIDGE_RECONCILER_ONCE="1",
+                BRIDGE_OWNER_MATERIALIZE="0",
+            )
+            proc = subprocess.run(
+                [str(ENTRYPOINT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            args = log.read_text(encoding="utf-8").strip()
+            self.assertIn("-materialize-queue-bindings=false", args)
+            self.assertIn("materialize=false", proc.stderr)
+
+    def test_rejects_invalid_materialize_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            (tmp / "bin").mkdir()
+            _write_fake_bridge(tmp / "bin/bridge", "exit 0\n")
+            proc = subprocess.run(
+                [str(ENTRYPOINT)],
+                env=self._env(tmp, BRIDGE_OWNER_MATERIALIZE="maybe"),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("BRIDGE_OWNER_MATERIALIZE must be", proc.stderr)
 
     def test_resident_default_does_not_pass_once(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -273,7 +319,15 @@ class EntrypointTest(unittest.TestCase):
 
 
 class HealthcheckTest(unittest.TestCase):
-    def _run(self, tmp: Path, status: dict, *, real_db: bool = True, max_age_expect: str = "3m"):
+    def _run(
+        self,
+        tmp: Path,
+        status: dict,
+        *,
+        real_db: bool = True,
+        max_age_expect: str = "3m",
+        materialize: str = "1",
+    ):
         (tmp / "bin").mkdir(exist_ok=True)
         db = tmp / "bridge.db"
         if real_db:
@@ -297,6 +351,7 @@ class HealthcheckTest(unittest.TestCase):
                 "BRIDGE_BIN": str(tmp / "bin/bridge"),
                 "BRIDGE_DB": str(db),
                 "BRIDGE_RECONCILER_HEALTH_MAX_AGE": "3m",
+                "BRIDGE_OWNER_MATERIALIZE": materialize,
             }
         )
         return subprocess.run(
@@ -316,6 +371,8 @@ class HealthcheckTest(unittest.TestCase):
             "counts": {
                 "lanes": 1,
                 "lane_events": 1,
+                "lane_queue": 1,
+                "lane_bindings": 1,
                 "dynconc_ticks": 1,
                 "dynconc_state": 1,
             },
@@ -333,6 +390,8 @@ class HealthcheckTest(unittest.TestCase):
             "status": lambda s: s.update(status="no_data"),
             "zero_lanes": lambda s: s["counts"].update(lanes=0),
             "zero_ticks": lambda s: s["counts"].update(dynconc_ticks=0),
+            "zero_queue": lambda s: s["counts"].update(lane_queue=0),
+            "zero_bindings": lambda s: s["counts"].update(lane_bindings=0),
         }
         for name, mutate in cases.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as raw:
@@ -345,6 +404,20 @@ class HealthcheckTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             proc = self._run(Path(raw), self._good(), real_db=False)
             self.assertNotEqual(proc.returncode, 0)
+
+    def test_materialize_escape_allows_healthy_idle_queue_bindings(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            status = self._good()
+            status["counts"]["lane_queue"] = 0
+            status["counts"]["lane_bindings"] = 0
+            proc = self._run(Path(raw), status, materialize="0")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_rejects_invalid_materialize_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            proc = self._run(Path(raw), self._good(), materialize="maybe")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("invalid BRIDGE_OWNER_MATERIALIZE", proc.stderr)
 
 
 if __name__ == "__main__":
