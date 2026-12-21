@@ -376,6 +376,59 @@ class DiskRetentionTest(unittest.TestCase):
         self.assertTrue(self.unsettled.exists())
         self.assertTrue(all(p.exists() for p in self.merged_paths))
 
+    def test_watermark_alert_written_then_cooldown_and_normal_silent(self):
+        inbox = self.tmp / "lane-inbox"
+        before_digest = tree_digest(self.tree)
+        proc, ev = self.run_tool(
+            "--disk-free-gib", "8.0",
+            "--lane-inbox-root", str(inbox),
+            "--alert-cooldown-seconds", "3600")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(tree_digest(self.tree), before_digest,
+                         "alerting must never mutate the retention tree")
+        s = self.summary(ev)
+        self.assertTrue(s.get("alert_triggered"))
+        self.assertTrue(s.get("alert_written"))
+        alerts = sorted((inbox / "disk-watermark-alerts").glob(
+            "*-blocked-*.json"))
+        self.assertEqual(len(alerts), 1)
+        doc = json.loads(alerts[0].read_text(encoding="utf-8"))
+        self.assertEqual(doc.get("marker"), "DISK-WATERMARK-CRITICAL-ALERT")
+        self.assertEqual(doc.get("source"), "disk-retention")
+        self.assertEqual(doc.get("tier"), "critical")
+        self.assertEqual(doc.get("kind"), "blocked")
+
+        # Same lane inbox within the cooldown: trigger stays true, no new file.
+        proc, ev = self.run_tool(
+            "--disk-free-gib", "8.0",
+            "--lane-inbox-root", str(inbox),
+            "--alert-cooldown-seconds", "3600")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        s = self.summary(ev)
+        self.assertTrue(s.get("alert_triggered"))
+        self.assertFalse(s.get("alert_written"))
+        self.assertEqual(s.get("alert_skipped"), "cooldown")
+        self.assertEqual(len(list((inbox / "disk-watermark-alerts").glob(
+            "*-blocked-*.json"))), 1)
+
+        # Above both watermarks: no alert attempt at all.
+        proc, ev = self.run_tool(
+            "--disk-free-gib", "100", "--lane-inbox-root", str(inbox))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(self.summary(ev).get("alert_triggered"))
+
+    def test_apply_without_ack_gate_is_refused_with_zero_writes(self):
+        before_digest = tree_digest(self.tree)
+        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(tree_digest(self.tree), before_digest,
+                         "a blocked apply gate must not touch the tree")
+        s = self.summary(ev)
+        self.assertEqual(s.get("mode"), "dry-run")
+        self.assertTrue(s.get("apply_requested"))
+        self.assertEqual(s.get("apply_gate"), "blocked")
+        self.assertEqual(s.get("reclaimed_bytes"), 0)
+
     def test_disk_full_injected_zero_is_critical_dry_run_zero_mutation(self):
         before_digest = tree_digest(self.tree)
         proc, ev = self.run_tool("--disk-free-bytes", "0")
