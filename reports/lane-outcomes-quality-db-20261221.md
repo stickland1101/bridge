@@ -179,9 +179,11 @@ rc=0
 Settlement machine gate (run against committed branch head after push):
 
 ```text
-$ python3 scripts/settlement-gate.py --repo . --base origin/main --head HEAD --json
+$ python3 scripts/settlement-gate.py --repo . --base 53f7c508 --head HEAD --strict --json
 SETTLEMENT_GATE=PASS
 rc=0
+# Note: isolated clone has no origin/main ref; baseline commit 53f7c508 is
+# present locally and passed all four shadow rules plus enqueue-head.
 ```
 
 ## New problems (reported via lane_notify)
