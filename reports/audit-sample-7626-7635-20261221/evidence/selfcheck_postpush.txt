@@ -1,0 +1,21 @@
+== post-push selfcheck ==
+Mon Dec 21 15:43:02 UTC 2026
+== ls-remote ==
+63caa4b7e8ffbfd7d9ccdb4172004661a37d9c49	refs/heads/fix/audit-sample-7626-7635-20261221
+lsremote_rc=0
+== unique vs main ==
+0	2
+revlist_rc=0
+== ancestor main ==
+main_ancestor_rc=1
+== ancestor beta ==
+beta_ancestor_rc=1
+== marker in head ==
+63caa4b7e8ffbfd7d9ccdb4172004661a37d9c49:reports/audit-sample-7626-7635-20261221.md:5:- Marker: `AUDIT-SAMPLE-7626-7635-DONE`
+63caa4b7e8ffbfd7d9ccdb4172004661a37d9c49:reports/audit-sample-7626-7635-20261221.md:107:AUDIT-SAMPLE-7626-7635-DONE
+marker_grep_rc=0
+== head path absent in baseline ==
+fatal: path 'reports/audit-sample-7626-7635-20261221.md' exists on disk, but not in '6e16c990f561f366b89eff60513c6ed94fa47a55'
+base_path_rc=128
+== diffstat vs main ==
+ 9 files changed, 319 insertions(+)
