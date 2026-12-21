@@ -1,0 +1,32 @@
+Independent audit rerun summary (raw outputs in sibling evidence files)
+Date: 2026-12-21/22 UTC
+Host: cf3a990c1785 (not control-plane hcss-ecs-47d5)
+
+7701 (beta tree 9ac21124, report branch c1abaee1)
+- cd /tmp/audit-7701-wt (beta 9ac21124) && go build ./...               -> BUILD_RC=0 (log 7701-build.log, empty stdout)
+- cd /tmp/audit-7701-wt && go vet ./...                                 -> VET_RC=0 (log 7701-vet.log, empty stdout)
+- go test ./internal/credbroker -run TestDeleteMerged -count=1 -v       -> CRED_TEST_RC=0; ok ... 9.101s; 7/7 PASS (log 7701-credtest.log)
+- python3 -m unittest -v deploy.test_deploy_agent                      -> UNITTEST_RC=0; Ran 19 tests ... OK (log 7701-unittest.log)
+- python3 deploy/generate_container_spec.py --check                    -> GEN_CHECK_RC=0; "container spec up to date: 13 services"
+- Deploy-agent CLI smoke (fake docker shim because `docker` not installed; docker version -> DOCKER_RC=127):
+  version -> rc 0; drain -> rc 0; trigger without escape-hatch -> rc 1 REFUSED (cred window UNKNOWN + drain active);
+  trigger --escape-hatch -> rc 0 status=PASS escape=True layer1=PASS create=['a2a-server'] acp=True;
+  undrain -> rc 0; request -> rc 0 DEPLOY_READY; PIPELINE_ENABLED=0 serve --once -> rc 0
+  pipeline_enabled=False auto_claim=False claimed=None pending_state=DEPLOY_READY; receipts=1.
+  (Artifacts: /tmp/audit-7701-smoke4/)
+- report branch unique commits over 47def9e9: 5 (31412494, 1999c676, 4d1137c9, 921002be, c1abaee1)
+- report branch tree vs 47def9e9: only reports/merge-pipeline-batch0-20261222.md (+111)
+- beta 9ac21124 vs 47def9e9: 8 files (+5713/-1), all merged source + delete-merged report
+- origin/beta moved 9ac21124 -> 176a35c2 during audit (7702 merge by another lane); 9ac21124 is ancestor (rc 0)
+
+7702 (8562fc3c over main 2fc3e39c)
+- CGO_ENABLED=0 go build -o /tmp/audit-7702-bridge ./cmd/bridge   -> BUILD_RC=0
+- BRIDGE_BIN=/tmp/audit-7702-bridge bash scripts/queue-bindings-realrows-coldstart-smoke.sh -> COLDSTART_RC=0;
+  RESULT=PASS queue_bindings_realrows_coldstart; round1 counts lanes=1 lane_events=1 dynconc_ticks=1 lane_queue=1 lane_bindings=1;
+  restart idempotent lease_epoch=1 (log 7702-coldstart.log)
+- python3 -m pytest -q deploy/test_reconciler_owner_deploy.py       -> PYTEST_RC=0; 11 passed, 5 subtests passed (log 7702-pytest.log)
+- go test ./internal/lanelledger ./internal/mailbox ./internal/bridgedb ./internal/lanequeue -count=1 -> GOTEST_RC=0 (log 7702-gotest.log)
+- BRIDGE_BIN=/tmp/audit-7702-bridge bash scripts/owner-entrypoint-race-a-smoke.sh -> RACE_RC=0; SMOKE_PASS; restart_idempotent=PASS; disabled_once_rc=0 (log 7702-race.log)
+- BRIDGE_BIN=/tmp/audit-7702-bridge bash scripts/laneq-deploy-owner-smoke.sh -> LANEQ_RC=0; SMOKE_OK (log 7702-laneq.log)
+- branch unique commits over 2fc3e39c: 2 (7d6fe700 failing fixture, 8562fc3c fix)
+- another lane merged 8562fc3c to beta as 176a35c2 during audit; diff 9ac21124..176a35c2 = 7702 10 files +1043/-4

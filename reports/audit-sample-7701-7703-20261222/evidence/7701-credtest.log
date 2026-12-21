@@ -1,0 +1,16 @@
+=== RUN   TestDeleteMergedNonAncestorAndHeadChangedDeny
+--- PASS: TestDeleteMergedNonAncestorAndHeadChangedDeny (1.70s)
+=== RUN   TestDeleteMergedProtectedAndUnknownDeny
+--- PASS: TestDeleteMergedProtectedAndUnknownDeny (1.43s)
+=== RUN   TestDeleteMergedAutoNoTrainsFailClosed
+--- PASS: TestDeleteMergedAutoNoTrainsFailClosed (0.33s)
+=== RUN   TestDeleteMergedSuccessIdempotentAuditAndSwitchOff
+--- PASS: TestDeleteMergedSuccessIdempotentAuditAndSwitchOff (4.92s)
+=== RUN   TestDeleteMergedAdminOnlyNotOnDataPlane
+--- PASS: TestDeleteMergedAdminOnlyNotOnDataPlane (0.26s)
+=== RUN   TestDeleteMergedTransientBackoff
+--- PASS: TestDeleteMergedTransientBackoff (0.24s)
+=== RUN   TestDeleteMergedTrustedCallerOnly
+--- PASS: TestDeleteMergedTrustedCallerOnly (0.19s)
+PASS
+ok  	github.com/stickland1101/bridge/internal/credbroker	9.101s

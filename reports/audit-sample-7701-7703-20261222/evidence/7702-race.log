@@ -1,0 +1,31 @@
+fixture_work=/tmp/.pi/agent/sessions/tmp/owner-race-a-smoke.p3HNOv
+db_before=ABSENT
+first_resident_healthcheck_rc=0
+second_owner_once_rc=1
+reconciler-owner: starting mode=shadow db=/tmp/.pi/agent/sessions/tmp/owner-race-a-smoke.p3HNOv/state/bridge.db interval=60s
+bridge reconciler-owner serve: single-writer lock busy: another reconciler-owner is already running for /tmp/.pi/agent/sessions/tmp/owner-race-a-smoke.p3HNOv/state/bridge.db (/tmp/.pi/agent/sessions/tmp/owner-race-a-smoke.p3HNOv/state/bridge.db.reconciler-owner.lock)
+first_resident_sigterm_rc=0
+first_tick_log_lines:
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/owner-race-a-smoke.p3HNOv/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797879815126-74270d0f2d17 desired=13 clamped=13 errors=0 mode=shadow
+seeded_sessions_leases_events=1,1,1_lane_queue_lane_bindings=1,1
+restart_sigterm_rc=0
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/owner-race-a-smoke.p3HNOv/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797879816397-8b5ea3958926 desired=13 clamped=13 errors=0 mode=shadow
+count lanes=1
+count lane_events=1
+count dynconc_ticks=2
+count dynconc_state=1
+count dynconc_metrics=8
+count lane_inbox=1
+count lane_evaluations=1
+count lane_queue=1
+count lane_bindings=1
+count sessions=1
+count leases=1
+count events=1
+distinct_dynconc_ticks=2
+restart_idempotent=PASS
+disabled_once_rc=0
+reconciler-owner: disabled via BRIDGE_RECONCILER_ENABLED=0; no ticks will run
+healthcheck-reconciler-owner: disabled via BRIDGE_RECONCILER_ENABLED
+disabled_healthcheck_rc=0
+SMOKE_PASS

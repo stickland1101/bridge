@@ -1,0 +1,24 @@
+test_main_version_and_restore_db_manual_only (deploy.test_deploy_agent.CliTest.test_main_version_and_restore_db_manual_only) ... ok
+test_canary_fail_triggers_single_auto_rollback_and_bars_sha (deploy.test_deploy_agent.Layer1AndRollbackTest.test_canary_fail_triggers_single_auto_rollback_and_bars_sha) ... ok
+test_escape_hatch_bypasses_gate_with_audit (deploy.test_deploy_agent.Layer1AndRollbackTest.test_escape_hatch_bypasses_gate_with_audit) ... ok
+test_evaluate_layer1_pass_fail_unknown (deploy.test_deploy_agent.Layer1AndRollbackTest.test_evaluate_layer1_pass_fail_unknown) ... ok
+test_execute_deploy_cold_start_pass_writes_receipt (deploy.test_deploy_agent.Layer1AndRollbackTest.test_execute_deploy_cold_start_pass_writes_receipt) ... ok
+test_unknown_observation_holds_without_rollback (deploy.test_deploy_agent.Layer1AndRollbackTest.test_unknown_observation_holds_without_rollback) ... ok
+test_agent_lock_single_writer_and_epoch (deploy.test_deploy_agent.PreconditionsTest.test_agent_lock_single_writer_and_epoch) ... ok
+test_check_gates_disk_mem_cred_drain (deploy.test_deploy_agent.PreconditionsTest.test_check_gates_disk_mem_cred_drain) ... ok
+test_min_agent_version_and_rolled_back_sha_refuse_even_with_escape (deploy.test_deploy_agent.PreconditionsTest.test_min_agent_version_and_rolled_back_sha_refuse_even_with_escape) ... ok
+test_pipeline_enabled_escape_switch_controls_auto_claim (deploy.test_deploy_agent.PreconditionsTest.test_pipeline_enabled_escape_switch_controls_auto_claim) ... ok
+test_check_acp_manifest_accepts_sync_script_path_schema (deploy.test_deploy_agent.SpecAndHelpersTest.test_check_acp_manifest_accepts_sync_script_path_schema) ... ok
+test_compute_diff_create_recreate_unchanged (deploy.test_deploy_agent.SpecAndHelpersTest.test_compute_diff_create_recreate_unchanged) ... ok
+test_docker_run_args_security_and_health_flags (deploy.test_deploy_agent.SpecAndHelpersTest.test_docker_run_args_security_and_health_flags) ... ok
+test_real_spec_matches_generator_and_hashes (deploy.test_deploy_agent.SpecAndHelpersTest.test_real_spec_matches_generator_and_hashes) ... ok
+test_redact_obj_hides_secret_keys_and_tokens (deploy.test_deploy_agent.SpecAndHelpersTest.test_redact_obj_hides_secret_keys_and_tokens) ... ok
+test_resolve_expressions_and_hash_stability (deploy.test_deploy_agent.SpecAndHelpersTest.test_resolve_expressions_and_hash_stability) ... ok
+test_service_runtime_secret_env_file_and_argv (deploy.test_deploy_agent.SpecAndHelpersTest.test_service_runtime_secret_env_file_and_argv) ... ok
+test_validate_spec_rejects_hash_tamper_and_literal_secret (deploy.test_deploy_agent.SpecAndHelpersTest.test_validate_spec_rejects_hash_tamper_and_literal_secret) ... ok
+test_validate_spec_rejects_newer_min_agent_version (deploy.test_deploy_agent.SpecAndHelpersTest.test_validate_spec_rejects_newer_min_agent_version) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 2.259s
+
+OK

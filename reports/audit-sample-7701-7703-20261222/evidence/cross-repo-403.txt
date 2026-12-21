@@ -1,0 +1,28 @@
+Cross-repo access checks (raw, audit run)
+Date: 2026-12-21/22 UTC
+
+$ git -C /work/colab-lab ls-remote origin
+rc=128
+stdout_bytes=0
+stderr:
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/colab-lab.git/': The requested URL returned error: 403
+
+$ git -C /work/colab-lab rev-parse --short HEAD
+9af8612
+$ git -C /work/colab-lab cat-file -e d6f88f8^{commit}
+fatal: Not a valid object name d6f88f8^{commit}
+rc=128
+
+$ git -C /work/newapi ls-remote origin
+rc=128
+stdout_bytes=0
+stderr:
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 403
+
+$ git -C /work/newapi rev-parse --short HEAD
+c0b357a
+$ git -C /work/newapi cat-file -e c5c4073^{commit}
+fatal: Not a valid object name c5c4073^{commit}
+rc=128
+
+Verdict: 7698 and 7703 UNKNOWN (cannot verify ls-remote head, unique commits, report, diff, or run smoke). UNKNOWN is not PASS.

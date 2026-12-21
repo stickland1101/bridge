@@ -1,0 +1,4 @@
+ok  	github.com/stickland1101/bridge/internal/lanelledger	4.622s
+ok  	github.com/stickland1101/bridge/internal/mailbox	3.384s
+ok  	github.com/stickland1101/bridge/internal/bridgedb	18.180s
+ok  	github.com/stickland1101/bridge/internal/lanequeue	38.664s

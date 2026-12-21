@@ -1,0 +1,19 @@
+7701 branch / tree verification (commands and rc)
+$ git rev-list --count 47def9e9..origin/fix/merge-pipeline-batch0-20261222
+5
+$ git diff --stat 47def9e9 origin/fix/merge-pipeline-batch0-20261222
+ reports/merge-pipeline-batch0-20261222.md | 111 ++++++++++++++++++++++++++++++
+ 1 file changed, 111 insertions(+)
+$ git merge-base --is-ancestor 9ac21124 FETCH_HEAD   # FETCH_HEAD=176a35c2 (beta advanced during audit)
+rc=0
+$ git diff --stat 9ac21124 FETCH_HEAD
+10 files changed, 1043 insertions(+), 4 deletions(-)   # 7702 merge by another lane
+$ git diff --stat 47def9e9 9ac21124
+8 files changed, 5713 insertions(+), 1 deletion(-)
+$ git merge-base --is-ancestor d7e90a7b origin/fix/merge-pipeline-batch0-20261222 -> rc=1
+$ git merge-base --is-ancestor a3d54c43 origin/fix/merge-pipeline-batch0-20261222 -> rc=1
+$ git merge-base --is-ancestor 0776e34a origin/fix/merge-pipeline-batch0-20261222 -> rc=1
+$ git merge-tree --write-tree origin/fix/merge-pipeline-batch0-20261222 9ac21124
+1135a75e529dd8ad31237669e3011e9c6aa3c225   (clean, no conflict output)
+$ git ls-remote origin 'refs/heads/fix/pipeline-batch0*'
+(empty, rc=0)   # 7688/7693 source branches indeed deleted

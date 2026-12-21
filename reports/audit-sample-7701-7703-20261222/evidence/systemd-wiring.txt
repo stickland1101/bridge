@@ -1,0 +1,33 @@
+7701 deploy-wiring / shadow-debt verification (beta 9ac21124)
+$ docker version -> /bin/bash: docker: command not found (rc=127)
+$ git ls-tree -r --name-only 9ac21124 deploy/systemd
+deploy/systemd/bridge-dash.service
+deploy/systemd/bridge-disk-memory-governance.service
+deploy/systemd/bridge-disk-memory-governance.timer
+deploy/systemd/bridge-disk-retention.service
+deploy/systemd/bridge-disk-retention.timer
+deploy/systemd/bridge-disk-watermark-governor.service
+deploy/systemd/bridge-disk-watermark-governor.timer
+deploy/systemd/bridge-image-retention.service
+deploy/systemd/bridge-image-retention.timer
+deploy/systemd/bridge-laneq-owner.service
+deploy/systemd/bridge-laneq-sink.service
+deploy/systemd/bridge-path-selfcheck.service
+deploy/systemd/bridge-path-selfcheck.timer
+deploy/systemd/bridge-reconciler-owner.service
+deploy/systemd/bridge-relay.service
+deploy/systemd/bridge-runner-connect.service
+deploy/systemd/bridge-session-archive-retention.service
+deploy/systemd/bridge-session-archive-retention.timer
+deploy/systemd/bridge-session-backups-retention.service
+deploy/systemd/bridge-session-backups-retention.timer
+deploy/systemd/bridge-transcript-retention.service
+deploy/systemd/bridge-transcript-retention.timer
+deploy/systemd/codeg.service.d/20-acp-idle.conf
+deploy/systemd/laneq.env.example
+deploy/systemd/relay.env.example
+
+Conclusion: no bridge-deploy-agent.service in 9ac21124 (documented as debt in 7701 report).
+git grep -n 'deploy_agent|deploy-agent|bridge-deploy-agent|PIPELINE_ENABLED' 9ac21124 -- ':!reports' ':!deploy/test_deploy_agent.py'
+matches only deploy/deploy_agent.py (docstring/constants) -> no compose/entrypoint/install wiring found.
+PIPELINE_ENABLED production configuration not present/verified; only env-level behavior tested.

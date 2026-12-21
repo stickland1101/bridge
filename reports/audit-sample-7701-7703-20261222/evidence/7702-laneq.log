@@ -1,0 +1,40 @@
+== laneq deploy-owner smoke ==
+work=/tmp/.pi/agent/sessions/tmp/laneq-owner-smoke.3W37E9 bin=/tmp/audit-7702-bridge sink=127.0.0.1:49803 health=127.0.0.1:54457 backend=127.0.0.1:38373
+--- sink /healthz ---
+{"detail":"ok mode=shadow","mode":"shadow","paused":false}
+--- serve /healthz (initial) ---
+{"consecutive_errors":0,"degraded":false,"interval_ms":1000,"last_ok_ms":1797879817900,"last_tick_ms":1797879817900,"loop_started":true,"ok":true,"paused":false,"pid":15107,"role":"laneq-serve","started_ms":1797879817871,"ticks":1,"total_errors":0,"uptime_ms":53}
+healthcheck-laneq: OK
+--- enqueue smoke-1 and wait shadow dispatch ---
+ticket: lq-20261221-57637bb3b9a8bc5c
+dispatch_id: smoke-1
+state: queued
+position: 1
+depth: 1/0
+deadline: 2026-12-21T19:48:38Z
+db: /tmp/.pi/agent/sessions/tmp/laneq-owner-smoke.3W37E9/queue.db
+--- sink-ledger smoke-1 record ---
+{"seq": 1, "dispatch_id": "smoke-1", "ticket_id": "lq-20261221-57637bb3b9a8bc5c", "mode": "shadow", "outcome": "shadow", "http_status": 200, "project": "bridge", "lock_result": "acquired", "detail": "shadow validated: project=bridge folder=74 model=gptload/deepseek-v4.1-flash thinking=xhigh reserve=16384 lock=acquired; no settings/codeg dispatch"}
+completed: lq-20261221-57637bb3b9a8bc5c state=completed dispatch_id=smoke-1
+--- pause owner ---
+pause: paused=true reason=smoke pause rollback
+paused: True ticks: 4 ok: True
+--- enqueue smoke-2 while paused; expect no new shadow dispatch ---
+ticket: lq-20261221-6c6c1c16e783ca5b
+dispatch_id: smoke-2
+state: queued
+position: 1
+depth: 1/0
+deadline: 2026-12-21T19:48:42Z
+db: /tmp/.pi/agent/sessions/tmp/laneq-owner-smoke.3W37E9/queue.db
+paused: smoke-2 state=queued sink_records=0
+--- resume rollback; expect smoke-2 shadow dispatch ---
+resume: paused=false reason=-
+--- serve /healthz final ---
+{"consecutive_errors":0,"degraded":false,"interval_ms":1000,"last_ok_ms":1797879827000,"last_tick_ms":1797879827000,"loop_started":true,"ok":true,"paused":false,"pid":15107,"role":"laneq-serve","started_ms":1797879817871,"ticks":10,"total_errors":0,"uptime_ms":9949}
+--- SIGTERM entrypoint; expect clean exit and no surviving children ---
+entrypoint rc=0 children_stopped=yes ports_closed=yes shutdown_markers=owner,serve,sink
+--- sink-ledger summary ---
+{"seq": 1, "dispatch_id": "smoke-1", "mode": "shadow", "outcome": "shadow", "http_status": 200, "project": "bridge", "lock_result": "acquired"}
+{"seq": 2, "dispatch_id": "smoke-2", "mode": "shadow", "outcome": "shadow", "http_status": 200, "project": "bridge", "lock_result": "acquired"}
+SMOKE_OK
