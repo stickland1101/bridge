@@ -1,0 +1,83 @@
+== date ==
+2026-12-21T14:20:47Z
+== remote heads (bridge target branches) ==
+7bb058bfc0cedad05926c56ad8201cd08d8541c3	refs/heads/beta
+60f5be5ab536ae8fab91d8ec751282579476152b	refs/heads/fix/audit-machine-gate2-20261221
+993ff885328c0e013ce62f413c58e3512cfab603	refs/heads/fix/audit-sample-7571-7574-20261221
+d806e50a62778e778dc8cc5f3f7a74419d5da802	refs/heads/fix/audit-sample-7578-7595-20261221
+637966a7f1b53e2c336db8e05bad9facccdf60b9	refs/heads/fix/audit-sample-7587-7592-20261221
+25067a60c960e3f74fbde3c1eadc9ae9cfd61052	refs/heads/fix/reconciler-owner-wiring2-20261221
+53f7c50853d79db53b334b8c034315c16dfea26e	refs/heads/main
+lsremote_rc=0
+== 7605 head/unique/marker/diffstat ==
+d806e50a62778e778dc8cc5f3f7a74419d5da802
+unique_vs_main_53f7c50=2 unique_vs_beta_402346e6=3 ancestor_beta_rc=1
+ reports/audit-sample-7578-7595-20261221.md | 236 +++++++++++++++++++++++++++++
+ 1 file changed, 236 insertions(+)
+236
+marker_count=2
+sections:
+1:# Audit sample 7578 / 7593 / 7595 (2026-12-21)
+12:## Gate0（正面核对）
+28:## 目标映射与远端头核对（ls-remote）
+60:## 7578 — `newapi-baseline-red2` @ `ddc5b11` — 退回（UNKNOWN，不洗白）
+81:## 7593 — `okx-crawl32` @ `27e22db2` — 退回（UNKNOWN，不洗白）
+105:## 7595 — `oa-beta-verify46` @ `c75eeeb` — B-（部分独立核对；完整复跑 UNKNOWN）
+136:## 新问题节
+157:## 退回点名修复
+166:## 全流程节（资源 / 缺失处理 / 欠账入 PLAN）
+168:### 碰过的资源
+180:### 资源/输入不存在或失败时怎么办
+193:### PLAN 欠账
+204:## 验证/冒烟声明（本审计支）
+215:## 自核（推支后实测）
+234:## Marker
+== 7600 head/unique/marker/diffstat ==
+637966a7f1b53e2c336db8e05bad9facccdf60b9
+unique_vs_beta_402346e6=2 unique_vs_main_53f7c50=2393 ancestor_beta_rc=1
+ docs/wip/audit-sample-7587-7592-20261221.md |  19 +++
+ reports/audit-sample-7587-7592-20261221.md  | 175 ++++++++++++++++++++++++++++
+ 2 files changed, 194 insertions(+)
+175
+marker_count=2
+sections:
+1:# Audit sample 7587 / 7592 / 7590 (independent re-check, 2026-12-21)
+11:## Gate0 (positive checks)
+26:## Mapping and remote-head check (`git ls-remote`)
+44:## Per-lane verdicts
+46:### 7587 `newapi-gap86` @ `subq@0f68cb8` - **D (UNKNOWN)**
+62:### 7592 `okx-complete134` @ `subq@fd3c3403` - **D (UNKNOWN)**
+74:### 7590 `audit-sample-7571-7574` @ `993ff885` - **PASS**
+97:## Smoke evidence (module + exact command + raw rc)
+123:## New issues
+141:## Full-process section
+143:### Resources touched
+153:### What if absent
+166:### PLAN debts
+== 7590/7571/7573 refs & counts ==
+993ff885328c0e013ce62f413c58e3512cfab603
+8c9cd79c84aff37eaaaad2b28de4324e2773d05d
+60f5be5ab536ae8fab91d8ec751282579476152b
+993ff885 vs beta 402346e6=3 vs main 53f7c50=2 ancestor_beta_rc=1
+8c9cd79c vs main 53f7c50=2 vs beta 402346e6=3
+ scripts/reconciler-owner-coldstart-smoke.sh    | 130 +++++++++
+ 19 files changed, 1478 insertions(+), 10 deletions(-)
+60f5be5a vs main 53f7c50=2 vs beta 402346e6=3
+ scripts/settlement-gate.py              | 555 ++++++++++++++++++++++++++++++++
+ 5 files changed, 856 insertions(+)
+7590 report marker count=2
+7573 report marker count=1
+7571 report marker count=1
+== cross-repo local object checks ==
+newapi ddc5b11: fatal: Not a valid object name ddc5b11
+okx 27e22db2: fatal: Not a valid object name 27e22db2
+okx d8a4b0b: fatal: Not a valid object name d8a4b0b
+one-agent c75eeeb: fatal: Not a valid object name c75eeeb
+colab-lab 23f988f754439e70972e6dc838be39b7f71bdf6b: fatal: git cat-file: could not get object info
+colab-lab 1a6b887d2c50af8bf39800a87bc9176b0a876fae: fatal: git cat-file: could not get object info
+colab-lab 9af8612: commit
+== cross-repo ls-remote rc ==
+newapi rc=128: fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 403
+okx rc=128: fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/okx.git/': The requested URL returned error: 403
+one-agent rc=128: fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/one-agent.git/': The requested URL returned error: 403
+colab-lab rc=128: fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/colab-lab.git/': The requested URL returned error: 403
