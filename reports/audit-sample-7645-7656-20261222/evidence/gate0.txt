@@ -1,0 +1,28 @@
+2026-12-21T16:52:41Z
+hostname=bc69f98ffcbe
+pwd=/tmp/audit-sample-7645-7656-wt
+control_host_metadata=hcss-ecs-47d5 (from workspace_info; current hostname differs)
+/work exists=YES
+bridge_inside_git=true
+bridge_worktree_status_count=25
+origin_url=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+insteadOf_rules:
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+credential_env_names_only:
+BRIDGE_CRED_EXPIRES=<redacted>
+BRIDGE_CRED_ID=<redacted>
+BRIDGE_CRED_LANE=<redacted>
+BRIDGE_CRED_LEASE=<redacted>
+BRIDGE_CRED_MAX_EXPIRES=<redacted>
+BRIDGE_CRED_TOKEN=<redacted>
+BRIDGE_CRED_URL=<redacted>
+df_work:
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  4.5G  104G   5% /
+docker_cli:
+ABSENT
+go_version:
+go version go1.27.5 linux/amd64

@@ -1,0 +1,15 @@
+Remote heads snapshot (git ls-remote --heads origin), 2026-12-21T16:55Z:
+77e0890eb6fdac014be4b4c01e546ce9ca2fe1a2	refs/heads/beta
+bbd77e3aaa080107a4a9e2547fc9c4dc8462a16d	refs/heads/fix/audit-sample-7642-7653-20261222
+d81c654cb9681b6614fa90e06da90f1d38c64613	refs/heads/fix/migration-exhausted-terminal4-20261221
+8c4708c45a3536e275a90869baad358699227ae0	refs/heads/fix/owner-entrypoint-race-b-20261221
+6e16c990f561f366b89eff60513c6ed94fa47a55	refs/heads/main
+refs/heads/fix/owner-entrypoint-race-a-20261221 ABSENT from remote; commit 6217a43651b6ec111157cd331bb8c9f041b3ae41 is an ancestor of remote beta 77e0890.
+
+Target commit checks (local full audit mirror /tmp/audit-bridge.git):
+- 7645: 6217a43651b6ec111157cd331bb8c9f041b3ae41; merge-base(origin/main,6217a43)=6e16c99; main..6217a43=2; ancestor of beta 77e0890=YES; diff=13 files, 1006 ins/5 del.
+- 7646: 8c4708c45a3536e275a90869baad358699227ae0; merge-base(origin/main,8c4708c)=6e16c99; main..8c4708c=9; diff=11 files, 1160 ins/3 del.
+- 7650: gap93 commit claimed 1face39295831d9590880e7badfc271edfbead90; cross-repo /work/newapi ls-remote HTTP 403 at audit time; commit absent from local shallow /work/newapi.
+- 7652: colab-promote-check commit claimed 8d151b6; cross-repo /work/colab-lab ls-remote HTTP 403 at audit time; commit absent from local /work/colab-lab.
+- 7656: bbd77e3aaa080107a4a9e2547fc9c4dc8462a16d; merge-base(origin/main,bbd77e3)=6e16c99; main..bbd77e3=3; diff=13 files, 797 ins.
+- 7625: d81c654cb9681b6614fa90e06da90f1d38c64613; baseline a03f6ba2 is ancestor (rc=0); a03f6ba..d81c654=5; diff=20 files, 1411 ins/114 del.
