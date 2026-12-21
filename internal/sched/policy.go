@@ -61,6 +61,9 @@ type LocalPolicy struct {
 	// 所以只看 CLI 增量；用内存而不是名额约束，避免 codeg 反复重试排队。
 	ResumeCostMB   int64 `json:"resume_cost_mb"`
 	ResumeSafetyMB int64 `json:"resume_safety_mb"`
+	// CPUBudgetCores 是本地加权 CPU 核预算（0=不限）。按 agent 类 × lane 类
+	// 的画像权重累计在途会话核数，不再用会话个数做上限。
+	CPUBudgetCores float64 `json:"cpu_budget_cores"`
 	// OverflowNoExecutor：没有任何执行端挂载时，允许超过本地名额回落本地。
 	// 这是 P2“空载即失效”的兜底；默认 true。
 	OverflowNoExecutor *bool `json:"overflow_no_executor"`

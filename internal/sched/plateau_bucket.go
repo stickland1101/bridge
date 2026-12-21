@@ -32,8 +32,9 @@ type reservation struct {
 	// BaseAdapters 是写入预留时实时扫描到的 adapter 数。之后 /proc 里每
 	// 多出一个 adapter，就按 FIFO 抵消一条最老的预留，避免“进程已可见 +
 	// 预留未过期”被重复计费。
-	BaseAdapters int  `json:"base_adapters,omitempty"`
-	Plateau      bool `json:"plateau,omitempty"`
+	BaseAdapters int     `json:"base_adapters,omitempty"`
+	Plateau      bool    `json:"plateau,omitempty"`
+	CPUCost      float64 `json:"cpu_cost,omitempty"`
 }
 
 type ledgerFile struct {
@@ -170,6 +171,14 @@ func (l *AdmissionLedger) readState() ledgerFile {
 // 令牌）。返回拒绝原因 / 本次之前的在途合计 / 本次之前的平台期数。
 func (l *AdmissionLedger) reserveAndConsume(req AdmitRequest, liveMB int64, livePlateau, liveAdapters int,
 	baseMB, costMB int64, now time.Time) (reason, msg string, ledgerMB int64, plateauN, adapterN int, tok tokenConsume, resID string) {
+	reason, msg, ledgerMB, plateauN, adapterN, tok, resID, _ = l.reserveAndConsumeUsage(
+		req, LocalUsage{}, liveMB, livePlateau, liveAdapters, baseMB, costMB, now)
+	return
+}
+
+func (l *AdmissionLedger) reserveAndConsumeUsage(req AdmitRequest, usage LocalUsage, liveMB int64, livePlateau, liveAdapters int,
+	baseMB, costMB int64, now time.Time) (reason, msg string, ledgerMB int64, plateauN, adapterN int, tok tokenConsume, resID string, br WeightedBudgetResult) {
+	bpol := l.budgetPolicy()
 	p := l.currentPolicy()
 	burst := p.wakeBurst()
 	rate := p.wakeRate()
@@ -183,6 +192,18 @@ func (l *AdmissionLedger) reserveAndConsume(req AdmitRequest, liveMB int64, live
 		ledgerMB = liveMB + resMB
 		plateauN = livePlateau + resPlateau
 		adapterN = liveAdapters + resN
+		var resCPU float64
+		for _, r := range f.Reservations {
+			resCPU += r.CPUCost
+		}
+		if bpol.Local.CPUBudgetCores > 0 {
+			br = bpol.CheckWeightedBudget(usage, resCPU, req.Agent, req.Lane, costMB)
+			if !br.Allowed && br.Reason == BudgetRejectCPU {
+				reason = AdmitReasonCPUBudget
+				msg = br.Message
+				return
+			}
+		}
 		if baseMB-(liveMB+resMB)-costMB < gate {
 			reason = AdmitReasonPlateauBudget
 			msg = fmt.Sprintf("投影可用 %dMB（在途 %dMB）− 本次 %dMB < 门 %dMB",
@@ -211,7 +232,7 @@ func (l *AdmissionLedger) reserveAndConsume(req AdmitRequest, liveMB int64, live
 		}
 		id := fmt.Sprintf("%d-%d", now.UnixNano(), reservationSeq.Add(1))
 		f.Reservations = append(f.Reservations, reservation{
-			ID: id, Kind: req.Kind, CostMB: costMB,
+			ID: id, Kind: req.Kind, CostMB: costMB, CPUCost: req.CPUCost,
 			CreatedMS: now.UnixMilli(), ExpiresMS: now.Add(l.reservationTTL()).UnixMilli(),
 			BaseAdapters: liveAdapters,
 			Plateau:      p.plateauMB() > 0 && costMB >= p.plateauMB(),
@@ -222,12 +243,15 @@ func (l *AdmissionLedger) reserveAndConsume(req AdmitRequest, liveMB int64, live
 	if err != nil {
 		l.logger().Warn("sched admission state unavailable, failing open",
 			"event", "sched_admission_state", "path", l.Path, "err", err.Error())
-		return "", "", liveMB, livePlateau, liveAdapters, tokenConsume{ok: true, tokens: float64(burst)}, ""
+		l.logger().Warn("sched admission fail-open",
+			"event", "sched_admission_fail_open", "reason", "state_unavailable",
+			"kind", req.Kind, "id", req.ID, "path", l.Path, "err", err.Error())
+		return "", "", liveMB, livePlateau, liveAdapters, tokenConsume{ok: true, tokens: float64(burst)}, "", WeightedBudgetResult{FailOpen: true, FailOpenReasons: []string{"state_unavailable"}}
 	}
 	if reason != "" {
-		return reason, msg, ledgerMB, plateauN, adapterN, tok, ""
+		return reason, msg, ledgerMB, plateauN, adapterN, tok, "", br
 	}
-	return "", "", ledgerMB, plateauN, adapterN, tok, resID
+	return "", "", ledgerMB, plateauN, adapterN, tok, resID, br
 }
 
 // ReleaseReservation 删除一条在途预留。Decide 在“准入通过、但最终决定排队/

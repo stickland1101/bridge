@@ -66,6 +66,38 @@ func seedLaneFactor(lane string) float64 {
 type MemProfilePolicy struct {
 	// Lanes 覆盖 lane → agent 类 → 峰值 RSS p90（MB）；缺失条目回落播种值。
 	Lanes map[string]map[string]int64 `json:"lanes,omitempty"`
+	// CPU 覆盖 lane → agent 类 → 加权 CPU 核需求；缺失条目回落播种值。
+	CPU map[string]map[string]float64 `json:"cpu,omitempty"`
+}
+
+var seedAgentCPUCores = map[string]float64{
+	"pi": 0.5, "claude": 1.0, "qoder": 1.0, "codex": 0.5, "default": 0.5,
+}
+
+func seedCPUCores(cls, lane string) float64 {
+	v, ok := seedAgentCPUCores[cls]
+	if !ok {
+		v = seedAgentCPUCores["default"]
+	}
+	return v * seedLaneFactor(lane)
+}
+
+// CPUCores 返回 (agent 类, lane 类) 的加权 CPU 核需求；配置覆盖优先，
+// 缺失条目回落播种值，build/test lane 乘保守系数。
+func (p Policy) CPUCores(agent, lane string) float64 {
+	cls := Class(agent)
+	l := normalizeLane(lane)
+	if p.MemProfile != nil && l != "" {
+		if perAgent, ok := p.MemProfile.CPU[l]; ok && perAgent != nil {
+			if v, ok := perAgent[cls]; ok && v > 0 {
+				return v
+			}
+			if v, ok := perAgent["default"]; ok && v > 0 {
+				return v
+			}
+		}
+	}
+	return seedCPUCores(cls, l)
 }
 
 // laneProfile 取画像 (agent 类, lane 类) 的 p90：

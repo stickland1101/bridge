@@ -315,6 +315,7 @@ func RuntimeTierRank(tier string) int {
 type Request struct {
 	Key   string // sid:<id> 或 cwd:<path>
 	Agent string
+	Lane  string // lane 类（空=按 agent 默认画像）
 	Cwd   string
 	Pin   string // "" | "local" | 后端名（来自 placement.json）
 	// RemoteCapable 表示当前 agent 是否具备远端运行能力（例如 claude 需要
@@ -667,6 +668,7 @@ func newDecideState(m *Manager, lf *leasesFile, req Request, usage LocalUsage, a
 		}
 		ar := m.AdmissionLedger().Admit(AdmitRequest{
 			Kind: AdmissionKindDispatch, ID: req.Key, CostMB: cost,
+			Agent: req.Agent, Lane: req.Lane,
 			ReserveMB: pol.Local.MemReserveMB, QueueWait: m.QueueWait(), Now: now,
 		}, usage)
 		if !ar.Admitted {

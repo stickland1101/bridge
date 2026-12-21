@@ -44,6 +44,7 @@ const (
 	AdmitReasonPlateauBudget = "plateau_budget"
 	AdmitReasonTokenBucket   = "token_bucket"
 	AdmitReasonHeadroomGate  = "headroom_gate"
+	AdmitReasonCPUBudget     = "cpu_budget"
 )
 
 // 准入类别：派发不受令牌桶限制，唤醒受限；两者共用同一账本。
@@ -203,7 +204,11 @@ type AdmitRequest struct {
 	Kind string // dispatch | wake
 	ID   string // trace/sid，仅用于日志
 	// CostMB 为 0 时按「新 adapter」取平台期成本；恢复会话可显式传 S。
-	CostMB    int64
+	CostMB int64
+	// Agent/Lane 非空时按画像计算加权 MB/CPU 成本。
+	Agent     string
+	Lane      string
+	CPUCost   float64
 	ReserveMB int64
 	QueueWait time.Duration
 	Now       time.Time
@@ -231,6 +236,11 @@ type AdmitResult struct {
 	// ReservationID 是本次准入写入的在途预留；调用方最终没有派发时应
 	// 调 ReleaseReservation，避免幽灵预留占账本。
 	ReservationID string
+	// WeightedMB 是本次采用的加权 MB 成本；FailOpen 记录未知输入放行。
+	WeightedMB  int64
+	CPUCost     float64
+	FailOpen    bool
+	FailOpenWhy string
 }
 
 // AdmissionLedger 是平台期账本。一个进程通常只用一个实例；跨进程共享的
@@ -238,6 +248,9 @@ type AdmitResult struct {
 type AdmissionLedger struct {
 	Path   string // 令牌桶状态路径；空表示不持久化
 	Policy PlateauPolicy
+	// Budget 是加权 MB/CPU 核预算策略（SetBudgetPolicy 更新）。
+	budgetMu sync.RWMutex
+	Budget   Policy
 	// Now/Logger 可注入（测试用）；nil 时分别用 time.Now/logx.Default()。
 	Now    func() time.Time
 	Logger *slog.Logger
@@ -279,6 +292,19 @@ func (l *AdmissionLedger) logger() *slog.Logger {
 		return l.Logger
 	}
 	return logx.Default()
+}
+
+func (l *AdmissionLedger) SetBudgetPolicy(p Policy) {
+	l.budgetMu.Lock()
+	l.Budget = p
+	l.budgetMu.Unlock()
+}
+
+func (l *AdmissionLedger) budgetPolicy() Policy {
+	l.budgetMu.RLock()
+	p := l.Budget
+	l.budgetMu.RUnlock()
+	return p
 }
 
 func (l *AdmissionLedger) currentPolicy() PlateauPolicy {
@@ -544,8 +570,21 @@ func (l *AdmissionLedger) Admit(req AdmitRequest, usage LocalUsage) AdmitResult 
 	if cost <= 0 {
 		cost = p.plateauMB()
 	}
+	bpol := l.budgetPolicy()
+	if req.Agent != "" {
+		wd := bpol.WeightedDemand(req.Agent, req.Lane, req.CostMB)
+		// 未显式给成本时用画像 p90；显式成本（平台期成本/声明值）保留，
+		// 不与平台期窗口口径混算。
+		if req.CostMB <= 0 {
+			cost = wd.MemMB
+		}
+		if req.CPUCost <= 0 {
+			req.CPUCost = wd.CPUCores
+		}
+	}
 	res := AdmitResult{
-		Kind: req.Kind, ID: req.ID, CostMB: cost, LedgerMB: snap.TotalMB,
+		Kind: req.Kind, ID: req.ID, CostMB: cost, WeightedMB: cost, CPUCost: req.CPUCost,
+		LedgerMB: snap.TotalMB,
 		PlateauN: snap.PlateauN, Adapters: snap.Adapters + snap.Shims,
 		MemAvailMB: usage.MemAvailMB, ReserveMB: req.ReserveMB,
 		GateMB: p.gateMB(),
@@ -555,8 +594,14 @@ func (l *AdmissionLedger) Admit(req AdmitRequest, usage LocalUsage) AdmitResult 
 		return res
 	}
 	if usage.MemAvailMB <= 0 {
-		// 没有实时内存遥测时不凭预设成本自设准入上限。
+		// 没有实时内存遥测时不凭预设成本自设准入上限，但必须记账。
 		res.Admitted = true
+		res.FailOpen = true
+		res.FailOpenWhy = "mem_unknown"
+		l.logger().Warn("sched admission fail-open",
+			"event", "sched_admission_fail_open", "reason", "mem_unknown",
+			"kind", req.Kind, "id", req.ID, "agent", req.Agent,
+			"weighted_mb", cost, "cpu_cost", req.CPUCost, "at", now.Unix())
 		return res
 	}
 	base := usage.MemAvailMB - req.ReserveMB
@@ -567,8 +612,17 @@ func (l *AdmissionLedger) Admit(req AdmitRequest, usage LocalUsage) AdmitResult 
 		res.Message = fmt.Sprintf("headroom %dMB − 本次 %dMB < 门 %dMB", base, cost, res.GateMB)
 		return l.reject(res, req, now)
 	}
-	reason, msg, ledgerMB, plateauN, adapterN, tok, resID := l.reserveAndConsume(
-		req, snap.TotalMB, snap.PlateauN, snap.Adapters, base, cost, now)
+	reason, msg, ledgerMB, plateauN, adapterN, tok, resID, br := l.reserveAndConsumeUsage(
+		req, usage, snap.TotalMB, snap.PlateauN, snap.Adapters, base, cost, now)
+	if br.FailOpen {
+		res.FailOpen = true
+		res.FailOpenWhy = joinFailOpenReasons(br.FailOpenReasons)
+		l.logger().Warn("sched admission fail-open",
+			"event", "sched_admission_fail_open", "reason", res.FailOpenWhy,
+			"kind", req.Kind, "id", req.ID, "agent", req.Agent,
+			"weighted_mb", cost, "cpu_cost", req.CPUCost,
+			"cpu_used", br.CPUUsed, "cpu_limit", br.CPULimit, "at", now.Unix())
+	}
 	res.LedgerMB, res.PlateauN, res.Adapters = ledgerMB, plateauN, adapterN+snap.Shims
 	res.ProjectedMB = base - ledgerMB
 	if reason != "" {
@@ -679,6 +733,7 @@ func (m *Manager) AdmissionLedger() *AdmissionLedger {
 	}
 	if m.Admission != nil {
 		m.Admission.SetPolicy(m.Policy.plateau())
+		m.Admission.SetBudgetPolicy(m.Policy)
 		return m.Admission
 	}
 	m.admissionOnce.Do(func() {
@@ -686,6 +741,7 @@ func (m *Manager) AdmissionLedger() *AdmissionLedger {
 		m.admission = NewAdmissionLedger(path, m.Policy.plateau())
 	})
 	m.admission.SetPolicy(m.Policy.plateau())
+	m.admission.SetBudgetPolicy(m.Policy)
 	return m.admission
 }
 
