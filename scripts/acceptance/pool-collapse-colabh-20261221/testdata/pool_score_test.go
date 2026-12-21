@@ -14,10 +14,7 @@ package sched
 // able to outrank an older busy lease (stability preference must not overpower
 // free capacity enough to starve/overpack).
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
 func TestAcceptanceFreshIdleLeaseNotStarvedByStableBusyPreference(t *testing.T) {
 	const now = int64(1_800_000_000)
