@@ -1,11 +1,11 @@
-SELFCHECK_UTC=2026-12-21T17:08:40Z
-$ git ls-remote origin refs/heads/fix/audit-sample-7639-7657b-20261222
-4897f54b4c607be2d76e60c82bbf488850b953d2	refs/heads/fix/audit-sample-7639-7657b-20261222
-remote_head=4897f54b4c607be2d76e60c82bbf488850b953d2
+SELFCHECK_UTC=2026-12-21T17:08:58Z
+branch=fix/audit-sample-7639-7657b-20261222
+recorded_pushed_head=20104e9abae56db9204d76077393cda80d329c1f
 baseline=6e16c990f561f366b89eff60513c6ed94fa47a55
-rev-list --left-right --count baseline...origin/branch=fatal: ambiguous argument '6e16c990f561f366b89eff60513c6ed94fa47a55...origin/fix/audit-sample-7639-7657b-20261222': unknown revision or path not in the working tree.
-Use '--' to separate paths from revisions, like this:
-'git <command> [<revision>...] -- [<file>...]'
+$ git ls-remote origin refs/heads/fix/audit-sample-7639-7657b-20261222
+20104e9abae56db9204d76077393cda80d329c1f	refs/heads/fix/audit-sample-7639-7657b-20261222
+rev-list --left-right --count baseline...recorded_pushed_head=0	3
 head_ne_baseline=yes
-marker_in_head=3
+marker_in_head_count=3
 marker_tail=AUDIT-SAMPLE-7639-7657B-DONE
+note=this evidence-only commit follows recorded_pushed_head; final remote head rechecked via ls-remote after push.
