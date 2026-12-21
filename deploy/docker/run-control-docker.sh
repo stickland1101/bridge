@@ -108,9 +108,11 @@ $SUDO docker run -d --name bridge-dash \
   --pid=host --cgroupns=host \
   --user 1000:1000 -e HOME=/home/bridge \
   -e BRIDGE_OS_RELEASE=/host-os-release \
+  -e BRIDGE_DASH_OWNER=${BRIDGE_DASH_OWNER:-on} \
   -v /etc/os-release:/host-os-release:ro \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge \
+  -v /home/collin/.local/share/codeg:/home/bridge/.local/share/codeg:ro \
   -v /home/collin/.config/bridge:/home/bridge/.config/bridge:rw \
   ${DASH_LOG_MOUNTS[@]+"${DASH_LOG_MOUNTS[@]}"} \
   --read-only --tmpfs /tmp \

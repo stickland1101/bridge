@@ -172,6 +172,7 @@ services:
     volumes:
       - /home/collin/.config/bridge:/home/bridge/.config/bridge:rw
       - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      - /home/collin/.local/share/codeg:/home/bridge/.local/share/codeg:ro
       - /home/collin/.unified-agent:/home/bridge/.unified-agent:ro
       - /home/collin/bridge-deploy:/home/bridge/bridge-deploy:ro
       - /home/collin/.local/state/bridge-dash-live:/home/bridge/.local/state/bridge-dash-live:ro
@@ -181,6 +182,8 @@ services:
       HOME: /home/bridge
       BRIDGE_CONFIG: /home/bridge/.config/bridge/backends.json
       BRIDGE_OS_RELEASE: /host-os-release
+      # dash 内嵌 reconciler-owner 默认开启；off 为逃生开关（日志明示不启动）。
+      BRIDGE_DASH_OWNER: "${BRIDGE_DASH_OWNER:-on}"
     tmpfs:
       - /tmp
     mem_limit: "${BRIDGE_DASH_MEM_LIMIT:-0}"
