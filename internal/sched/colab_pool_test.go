@@ -750,15 +750,14 @@ func TestPoolScorePrefersStableAndBusyLeases(t *testing.T) {
 
 	unknown := base // 旧租约文件没有 started
 
-	if got, want := poolScoreAt(fresh, 0, now), poolScoreAt(base, 0, now)*0.8; !almostEqual(got, want) {
-		t.Fatalf("fresh idle lease should be down-weighted: got %v want %v", got, want)
+	if got, want := poolScoreAt(fresh, 0, now), poolScoreAt(base, 0, now); !almostEqual(got, want) {
+		t.Fatalf("fresh idle lease must not be down-weighted: got %v want %v", got, want)
 	}
-	if poolScoreAt(old, 0, now) <= poolScoreAt(fresh, 0, now) {
-		t.Fatalf("stable lease must outrank fresh idle lease: old=%v fresh=%v",
-			poolScoreAt(old, 0, now), poolScoreAt(fresh, 0, now))
+	if got, want := poolScoreAt(old, 0, now), poolScoreAt(fresh, 0, now); !almostEqual(got, want) {
+		t.Fatalf("lease age must not add a stability bonus: old=%v fresh=%v", got, want)
 	}
 	if poolScoreAt(busy, 0, now) <= poolScoreAt(old, 0, now) {
-		t.Fatalf("busy lease must outrank idle lease: busy=%v idle=%v",
+		t.Fatalf("busy lease with equal free capacity must slightly outrank idle lease: busy=%v idle=%v",
 			poolScoreAt(busy, 0, now), poolScoreAt(old, 0, now))
 	}
 	if got, want := poolScoreAt(unknown, 0, now), poolScoreAt(base, 0, now); !almostEqual(got, want) {

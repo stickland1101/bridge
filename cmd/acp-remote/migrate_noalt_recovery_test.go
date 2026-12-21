@@ -157,6 +157,7 @@ func TestMigrationNoAltWaitsForReplacementAndResumes(t *testing.T) {
 // 不得伪装 auth_required，也不再标 recoverable 被下游当成可重试终局。
 func TestMigrationNoAltBudgetExhaustedWritesStructuredBlocked(t *testing.T) {
 	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "180ms")
+	t.Setenv("BRIDGE_SESSION_NOALT_SUSPEND", "off")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "10ms")
 	t.Setenv("BRIDGE_LANE_ID", "lane-noalt-fixture")
 	state := t.TempDir()

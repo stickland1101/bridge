@@ -108,6 +108,7 @@ func migrationPoolSource(t *testing.T, r *acpRunner, want string) preflight.Targ
 
 func TestMigrationPoolWS1006TargetsHealthyPeer(t *testing.T) {
 	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "3s")
+	t.Setenv("BRIDGE_SESSION_NOALT_SUSPEND", "off")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "5s")
 	r, tasks, _ := migrationPoolRunner(t, "colab", time.Now(), "colab-c", "colab-d")
 	source := migrationPoolSource(t, r, "colab-c")

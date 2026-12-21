@@ -115,6 +115,7 @@ func migrateResult() sessionclient.Result {
 // （而不是一次 start 都没有就 exhausted）。
 func TestMigrateSessionStartsOnSecondTargetWhenFirstDead(t *testing.T) {
 	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "500ms")
+	t.Setenv("BRIDGE_SESSION_NOALT_SUSPEND", "off")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "10ms")
 	r, tasksFile := testRunner(t, nil)
 	r.cfg.localCwd = t.TempDir()
@@ -161,6 +162,7 @@ func TestMigrateSessionStartsOnSecondTargetWhenFirstDead(t *testing.T) {
 // F2：一条健康候选都没有 -> 不写 to=<死租约>，exhausted 带明确原因。
 func TestMigrateSessionAllDeadExhaustedWithReason(t *testing.T) {
 	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "250ms")
+	t.Setenv("BRIDGE_SESSION_NOALT_SUSPEND", "off")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "10ms")
 	r, tasksFile := testRunner(t, nil)
 	r.cfg.localCwd = t.TempDir()
@@ -204,6 +206,7 @@ func TestMigrateSessionAllDeadExhaustedWithReason(t *testing.T) {
 
 func TestMigrateExhaustionSurfacesACPFrames(t *testing.T) {
 	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "150ms")
+	t.Setenv("BRIDGE_SESSION_NOALT_SUSPEND", "off")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "10ms")
 	r, _ := testRunner(t, nil)
 	r.ctx = context.Background()

@@ -71,6 +71,11 @@ const inflightFileVersion = 2
 type inflightFile struct {
 	Version      int                      `json:"version"`
 	Reservations map[string]inflightEntry `json:"reservations"`
+	// LastSelected 记录各后端最近一次被池准入选中的时间（unix 秒），与预留
+	// 共用同一份文件与同一把 flock 事务。同一进程/并发进程在释放预留后的
+	// 短窗口内再次 Choose 时，刚被选过的租约打折，避免会话反复落回同一台
+	// （POOL-COLLAPSE-COLABH F2P-3）。窗口外的旧条目读取与写入时清理。
+	LastSelected map[string]int64 `json:"last_selected,omitempty"`
 }
 
 // reservationsOf 双读一条预留清单：v2 有 Reservations 直接用；v1 只有 Expires
@@ -137,6 +142,77 @@ func (s *ColabRuntimeState) InflightReservedMB(now time.Time) map[string]int64 {
 		}
 	}
 	return out
+}
+
+// LastSelected 返回最近被池选择过的后端时间表（只含轮转窗口内的条目）。
+// 文件缺失/损坏按空处理。
+func (s *ColabRuntimeState) LastSelected(now time.Time) map[string]int64 {
+	out := map[string]int64{}
+	p := s.inflightPath()
+	if p == "" {
+		return out
+	}
+	var f inflightFile
+	if readJSON(p, &f) != nil {
+		return out
+	}
+	cutoff := now.Unix() - leaseRecentPickWindowS
+	for name, ts := range f.LastSelected {
+		if ts > cutoff {
+			out[name] = ts
+		}
+	}
+	return out
+}
+
+// recordPoolPick 在非原子准入路径上记录一次选择（与预留写同一份文件，
+// 单独的 flock 事务）。写失败不影响准入，只损失一次轮转提示。
+func (s *ColabRuntimeState) recordPoolPick(backend string, now time.Time) error {
+	p := s.inflightPath()
+	if p == "" || backend == "" {
+		return nil
+	}
+	cutoff := now.Unix() - leaseRecentPickWindowS
+	err := updateJSON(p, &inflightFile{Version: inflightFileVersion, Reservations: map[string]inflightEntry{}},
+		func(v any) error {
+			f := v.(*inflightFile)
+			f.Version = inflightFileVersion
+			if f.Reservations == nil {
+				f.Reservations = map[string]inflightEntry{}
+			}
+			if f.LastSelected == nil {
+				f.LastSelected = map[string]int64{}
+			}
+			for name, ts := range f.LastSelected {
+				if ts <= cutoff {
+					delete(f.LastSelected, name)
+				}
+			}
+			f.LastSelected[backend] = now.Unix()
+			return nil
+		})
+	if err == errNoWrite {
+		return nil
+	}
+	return err
+}
+
+// leaseRecentPickWindowS 是轮转惩罚窗口（秒）：刚被选中的租约在窗口内
+// 再次参与排序时乘 leaseRecentPickPenalty，让并发的顺序派发摊到不同租约。
+const leaseRecentPickWindowS = int64(300)
+
+// leaseRecentPickPenalty 是刚被选中租约的得分折扣。
+const leaseRecentPickPenalty = 0.9
+
+// applyRecentPickPenalty 对窗口内刚被选中的租约打折（不改变准入阈值）。
+func applyRecentPickPenalty(score float64, name string, recent map[string]int64, nowUnix int64) float64 {
+	if len(recent) == 0 {
+		return score
+	}
+	if ts, ok := recent[name]; ok && ts > nowUnix-leaseRecentPickWindowS {
+		return score * leaseRecentPickPenalty
+	}
+	return score
 }
 
 // countUnexpiredRes 数出未过期的预留条数（每条预留独立到期，不过期的不算）。
@@ -589,11 +665,13 @@ func (m *Manager) ColabAdmissionForPoolReservedPinMem(cands []Candidate, now tim
 	}
 	var inflight map[string]int
 	var reservedMB map[string]int64
+	var recent map[string]int64
 	if m.Colab != nil {
 		inflight = m.Colab.InflightCounts(now)
 		reservedMB = m.Colab.InflightReservedMB(now)
+		recent = m.Colab.LastSelected(now)
 	}
-	res := m.poolDecidePinMem(cands, inflight, reservedMB, estMB, now, sessionSlots, pin, pinMode, pinAffinity)
+	res := m.poolDecidePinMemRecent(cands, inflight, reservedMB, estMB, now, sessionSlots, pin, pinMode, pinAffinity, recent)
 	if len(res.admitted) == 0 {
 		return res.rejection(len(cands)), ""
 	}
@@ -605,6 +683,7 @@ func (m *Manager) ColabAdmissionForPoolReservedPinMem(cands []Candidate, now tim
 		if err := m.Colab.ReserveInflightMB(best.cand.Name, InflightTTL, now, estMB); err == nil {
 			reserved = best.cand.Name
 		}
+		_ = m.Colab.recordPoolPick(best.cand.Name, now)
 	}
 	adm := best.adm
 	adm.Reason = poolBestReason(adm.Reason, len(res.admitted), best.score)
@@ -674,6 +753,15 @@ func (m *Manager) ColabAdmissionForPoolClaimPinMem(cands []Candidate, now time.T
 			if f.Reservations == nil {
 				f.Reservations = map[string]inflightEntry{}
 			}
+			if f.LastSelected == nil {
+				f.LastSelected = map[string]int64{}
+			}
+			pickCutoff := now.Unix() - leaseRecentPickWindowS
+			for name, ts := range f.LastSelected {
+				if ts <= pickCutoff {
+					delete(f.LastSelected, name)
+				}
+			}
 			// 顺手清过期条目，让「看见的在途」与真实持有对齐。
 			counts := make(map[string]int, len(f.Reservations))
 			reservedMB := make(map[string]int64, len(f.Reservations))
@@ -693,7 +781,7 @@ func (m *Manager) ColabAdmissionForPoolClaimPinMem(cands []Candidate, now time.T
 				counts[name] = len(rs)
 				reservedMB[name] = sum
 			}
-			res := m.poolDecidePinMem(cands, counts, reservedMB, estMB, now, sessionSlots, pin, pinMode, pinAffinity)
+			res := m.poolDecidePinMemRecent(cands, counts, reservedMB, estMB, now, sessionSlots, pin, pinMode, pinAffinity, f.LastSelected)
 			if len(res.admitted) == 0 {
 				adm = res.rejection(len(cands))
 				// 拒绝不记账（没有中标租约，也就没有要交还的东西）。
@@ -711,6 +799,7 @@ func (m *Manager) ColabAdmissionForPoolClaimPinMem(cands []Candidate, now time.T
 				adm.Reason = res.pinNote + "；" + adm.Reason
 			}
 			reserved = best.cand.Name
+			f.LastSelected[best.cand.Name] = now.Unix()
 			return nil
 		})
 	if err != nil {
@@ -817,6 +906,13 @@ func (m *Manager) poolDecideMem(cands []Candidate, inflight map[string]int, rese
 // （colabAdmissionMem，est/reserved 为 0 时不触发，与旧行为一致）。
 func (m *Manager) poolDecidePinMem(cands []Candidate, inflight map[string]int, reservedMB map[string]int64, estMB int64, now time.Time,
 	sessionSlots bool, pin *PinLease, pinMode string, pinAffinity float64) poolOutcome {
+	return m.poolDecidePinMemRecent(cands, inflight, reservedMB, estMB, now, sessionSlots, pin, pinMode, pinAffinity, nil)
+}
+
+// poolDecidePinMemRecent 在 poolDecidePinMem 之上接收最近选择时间表 recent
+// （unix 秒），对窗口内刚被选中的租约应用轮转折扣。纯函数，不写文件。
+func (m *Manager) poolDecidePinMemRecent(cands []Candidate, inflight map[string]int, reservedMB map[string]int64, estMB int64, now time.Time,
+	sessionSlots bool, pin *PinLease, pinMode string, pinAffinity float64, recent map[string]int64) poolOutcome {
 	out := poolOutcome{label: poolLabel(cands)}
 	// pinCode 是 strict 候选过滤（pin 面）产生的原因码，与逐台硬门的候选级
 	// 原因码（out.rejectCode）分开收集，只在没有任何候选级码时才回退使用。
@@ -920,6 +1016,7 @@ func (m *Manager) poolDecidePinMem(cands []Candidate, inflight map[string]int, r
 			// 保证 prefer 模式在影子关时也生效（量级同样可配、默认保守）。
 			ps.score += c.PinAffinity
 		}
+		ps.score = applyRecentPickPenalty(ps.score, c.Name, recent, now.Unix())
 		out.admitted = append(out.admitted, ps)
 	}
 	sort.SliceStable(out.admitted, func(i, j int) bool {
@@ -955,21 +1052,13 @@ func poolBestReason(reason string, n int, score float64) string {
 // 那样在途预留就完全不参与决策，一批同时到达的派发会全落负载最低的那台
 // （L5R3 的 DIST {"colab-e":5}）。这里把在途数乘进分母，保底让「刚被占的
 // 租约」分数下降，burst 因此能摊开。
-// leasePreferredAgeS：Colab 租约“已证明稳定”的年龄门槛（秒）。
-// 与 colab-lab 侧 SHORT_LIVED_S / sync_min_age_s 同口径：Google 约 300s
-// 回收空闲 runtime，<900s 的租约仍处在高回收风险窗口。
-const leasePreferredAgeS = 900
-
-// leasePreference 是 P0-5 的打分修正系数：把「已跑稳的租约」排在
-// 「刚建好还没接过会话的租约」前面，避免调度器把新任务派给随时会被
-// 回收的空闲新租约、触发又一轮 bootstrap/churn。
+// leasePreference 是池排序的轻度在用加权：已有会话（Sessions>0）的租约
+// ×1.05，其余一律 ×1.0。
 //
-//   - 已有会话（Sessions>0）：×1.05 —— 在用的租约证明 serve 正常；
-//   - 年龄 ≥900s：×1.15 —— 已度过 Google 的高回收风险窗口；
-//   - 年龄 <900s 且没有会话：×0.8 —— 空闲新租约降权；
-//   - 年龄未知（LeaseStarted=0，旧租约文件/健康自报）：不调整（×1.0），
-//     不能让缺字段把老租约误判成“新租约”。
-//
+// POOL-COLLAPSE-COLABH（F2P-2）修复：旧实现还给老租约 ×1.15（年龄≥900s）、
+// 给空闲新租约 ×0.8，叠加后一台老忙租约（×1.15×1.05）比一台更多空闲槽位的
+// 新租约高 1.51x，所有会话持续塌到 colab-h。年龄不代表当前可服务性，且会
+// 让新上线租约永远拿不到会话；租约年龄与空闲新租约都不得再调整得分。
 // 该系数只影响候选排序，准入阈值（colabPoolPolicy）完全不变。
 func leasePreference(c Candidate, now int64) float64 {
 	kind := c.Kind
@@ -979,18 +1068,10 @@ func leasePreference(c Candidate, now int64) float64 {
 	if kind != LeaseKindColab {
 		return 1.0
 	}
-	w := 1.0
 	if c.Sessions > 0 {
-		w *= 1.05
+		return 1.05
 	}
-	if c.LeaseStarted > 0 && now > 0 {
-		if now-c.LeaseStarted >= leasePreferredAgeS {
-			w *= 1.15
-		} else if c.Sessions == 0 {
-			w *= 0.8
-		}
-	}
-	return w
+	return 1.0
 }
 
 func poolScore(c Candidate, inflight int) float64 {

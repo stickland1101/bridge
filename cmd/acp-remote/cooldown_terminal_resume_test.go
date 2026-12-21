@@ -22,6 +22,8 @@ import (
 
 func TestMigrationTerminalCooldownBacksOffAndResumes(t *testing.T) {
 	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "300ms")
+	// 旧夹具验证终局退避后仍能解冻选路；显式关闭无替代挂起（默认 2h）。
+	t.Setenv("BRIDGE_SESSION_NOALT_SUSPEND", "off")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "20ms")
 
 	// coolingRunner truncates the absolute deadline to whole seconds. With a

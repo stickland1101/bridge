@@ -188,10 +188,11 @@ func migrationConfigFromEnv() migrationConfig {
 		c.loadBudget = c.total
 	}
 	c.suspendCap = noAltSuspendTTL()
-	if noAltSuspendDisabled() || c.suspendCap <= 0 {
+	if noAltSuspendDisabled() {
+		// 显式关闭挂起：退回旧总预算语义（suspendDeadline == attemptDeadline）。
 		c.suspendCap = c.total
-	}
-	if c.suspendCap < c.total {
+	} else if c.suspendCap > 0 && c.suspendCap < c.total {
+		// 挂起窗口不得短于尝试预算；0 表示不限（不设上限）。
 		c.suspendCap = c.total
 	}
 	return c
@@ -922,7 +923,15 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 	cfg := migrationConfigFromEnv()
 	start := r.migrationNow()
 	attemptDeadline := start.Add(cfg.total)
-	suspendDeadline := start.Add(cfg.suspendCap)
+	// suspendCap=0 表示不限：给一个远大于任何实际运行窗口的绝对上限，
+	// 仍然只有一个墙钟锚点（start），不会因 terminal-backoff 重置。
+	const unlimitedSuspendWindow = 100 * 365 * 24 * time.Hour
+	suspendDeadline := attemptDeadline
+	if cfg.suspendCap > 0 {
+		suspendDeadline = start.Add(cfg.suspendCap)
+	} else if !noAltSuspendDisabled() {
+		suspendDeadline = start.Add(unlimitedSuspendWindow)
+	}
 	if !suspendDeadline.After(attemptDeadline) {
 		suspendDeadline = attemptDeadline
 	}
@@ -1009,16 +1018,47 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		}
 	}
 	terminalBackoffs := 0
+	allowExpiredOnce := false
+	// enterSuspend 在尝试预算耗尽 / 无可替代 / 瞬时探针耗尽时进入有界挂起：
+	// 把 deadline 固定放宽到 start+suspendCap（单一墙钟锚点，不按 now 滚动
+	// 重置），重置本轮租约名额以便租约恢复后继续接棒。只对可恢复（transient）
+	// 原因开放；deterministic 失败在调用前已直接终局。
+	enterSuspend := func(why string) bool {
+		now := r.migrationNow()
+		if noAltSuspendDisabled() || !suspendDeadline.After(now) {
+			return false
+		}
+		if suspendDeadline.After(deadline) {
+			deadline = suspendDeadline
+			ledger.rearm(deadline)
+		}
+		if !ledger.slotsLeft() {
+			ledger.resetRound()
+		}
+		if !suspendActive {
+			suspendActive = true
+			remaining := suspendDeadline.Sub(now)
+			r.logf("MIGRATE-EXHAUSTED-SUSPEND trace=%s from=%s elapsed=%s remaining=%s reason=%s ledger=%s",
+				r.cfg.trace, srcName, now.Sub(start).Round(time.Millisecond),
+				remaining.Round(time.Millisecond), exhaustedReason(why), ledger.textAt(now))
+		}
+		if !suspendRegistered {
+			releaseSuspend = registerNoAltSuspend(r.cfg.trace, why)
+			suspendRegistered = true
+			lastHB = now
+		}
+		return true
+	}
 	// tryTerminalResume waits out a pool-wide cooldown whose thaw is past the
-	// budget, then re-arms the round and resumes the same session. It returns
-	// true when the caller should continue the loop. Bounded so a rolling
-	// cooldown cannot keep the process alive forever. Crossing out of a
-	// no-alt suspend releases its registration first: the terminal backoff is
-	// an active bounded resume, not the long suspend wait.
+	// attempt budget and resumes the same session inside the fixed suspend
+	// window. It never rolls the total wall clock forward (the 2h ceiling is
+	// anchored at start); only round counters/tried/thaw are reset. Bounded so
+	// a rolling cooldown cannot keep the process alive forever.
 	tryTerminalResume := func(why string) bool {
 		if r.ctx.Err() != nil || terminalBackoffs >= maxMigrationTerminalBackoffs || ledger.thaw.IsZero() {
 			return false
 		}
+		now := r.migrationNow()
 		if suspendRegistered {
 			releaseSuspend()
 			releaseSuspend = func() {}
@@ -1027,18 +1067,31 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		suspendActive = false
 		lastHB = time.Time{}
 		terminalBackoffs++
-		wait := max(0, ledger.thaw.Sub(r.migrationNow()))
+		wait := max(0, ledger.thaw.Sub(now))
+		if wait > 0 {
+			// 健康账本 CooldownUntil 是整秒截断值；在解冻点后再多等一小段，
+			// 保证重新选路时冷却确实已过期（避免边界秒内被当成仍冷却/半开竞态）。
+			wait += 100 * time.Millisecond
+		}
 		r.logf("MIGRATE-TERMINAL-BACKOFF trace=%s wait=%s thaw=%s n=%d reason=%s",
 			r.cfg.trace, wait.Round(time.Millisecond), ledger.thaw.Format(time.RFC3339), terminalBackoffs, why)
 		r.migrateEvent("terminal-backoff", srcName, "-", wait, why, false)
 		if wait > 0 && !r.migrationSleep(wait) {
 			return false
 		}
-		deadline = r.migrationNow().Add(cfg.total)
+		// 墙钟锚点保持 start：只把 deadline 放到固定的 suspendDeadline（不按
+		// now+total 重算），并清掉本轮尝试计数/冷却解冻点。
+		if suspendDeadline.After(deadline) {
+			deadline = suspendDeadline
+		}
 		ledger.rearm(deadline)
+		ledger.resetRound()
 		tried = newMigrationTried(source)
 		noAlt, noAltWait = "", 0
 		ledger.thaw = time.Time{}
+		// 允许解冻后做一次选路/尝试，即使原尝试预算墙钟已经走完；只放行
+		// 这一次，绝不把总预算墙钟重置成 now+total。
+		allowExpiredOnce = true
 		return true
 	}
 	var probeRetryPending *preflight.Target
@@ -1054,10 +1107,16 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 				r.migrateEvent("redrive", srcName, "-", ledger.wall(), "exhausted: re-drive pending prompt once", false)
 				continue
 			}
+			if enterSuspend(noAlt) {
+				continue
+			}
 			break
 		}
-		if r.ctx.Err() != nil || !r.migrationNow().Before(deadline) {
+		if r.ctx.Err() != nil || (!r.migrationNow().Before(deadline) && !allowExpiredOnce) {
 			if tryTerminalResume(noAlt) {
+				continue
+			}
+			if r.ctx.Err() == nil && enterSuspend(noAlt) {
 				continue
 			}
 			break
@@ -1088,7 +1147,14 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			}
 			probeRetryPending = nil
 		} else {
-			target, ok, why = r.migrationTargetLedgerHB(deadline, tried, cfg.recheck, ledger, onWait)
+			selDeadline := deadline
+			if allowExpiredOnce {
+				// 终局退避解冻后的那一次选路：给选路一个最小宽限，但不改
+				// 账本墙钟（ledger.deadline 保持 start 锚点）。
+				selDeadline = r.migrationNow().Add(cfg.minLoadTimeout)
+				allowExpiredOnce = false
+			}
+			target, ok, why = r.migrationTargetLedgerHB(selDeadline, tried, cfg.recheck, ledger, onWait)
 		}
 		if !ok {
 			// A recheck can cross the deadline at the ledger boundary and return
@@ -1102,24 +1168,19 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			if r.ctx.Err() != nil {
 				break
 			}
-			// 冷却等不起/滚动冷却不进入 2h 无替代挂起（保持 FI/migcool 终局
-			// 语义）；但若选路器给出了池级降温解冻点，先走有界的终局退避等
-			// 到解冻并重开一轮（6090），而不是直接按 auth_required 终局杀掉。
+			// 冷却等不起/滚动冷却不再是终局：先尝试有界终局退避等到解冻点；
+			// 没有解冻点或退避次数用尽则继续走无替代挂起（不再直接 break 成
+			// cancelled/auth_required）。只有显式关闭挂起或挂起窗口耗尽才终局。
 			if noAltCooldownUnwaitable(why) {
 				if tryTerminalResume(why) {
 					continue
 				}
-				break
 			}
-			// 没有一条可换的租约（全死/预检空）时，选路器可能立即返回。
-			// 迁移不是终局：把等待上限从旧迁移预算放宽到挂起上限继续有界
-			// 退避；替代租约出现就重新进入选路并 resume 原会话；只有耗尽才
-			// surface blocked。
-			// “无租约可试”不烧租约名额：真正尝试租约的墙钟仍由
-			// attemptDeadline 约束；这里只处理选路器一条都没选中的情况。
-			if !suspendActive && ledger.slotsLeft() && suspendDeadline.After(deadline) && !noAltSuspendDisabled() {
-				deadline = suspendDeadline
-				suspendActive = true
+			// 没有一条可换的租约（全死/预检空）或名额耗尽时，进入有界挂起：
+			// 替代租约出现就重新选路并 resume；只有挂起上限耗尽才 structured
+			// blocked。
+			if !suspendActive && enterSuspend(why) {
+				now = r.migrationNow()
 			}
 			remaining := deadline.Sub(now)
 			if remaining <= 0 {
@@ -1127,11 +1188,6 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 					continue
 				}
 				break
-			}
-			if suspendActive && !suspendRegistered {
-				releaseSuspend = registerNoAltSuspend(r.cfg.trace, why)
-				suspendRegistered = true
-				lastHB = now
 			}
 			hbEvery := noAltHeartbeatEvery()
 			if suspendActive && hbEvery > 0 {
@@ -1406,18 +1462,13 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 				r.resetRepoProbeRetryBudget()
 				noAlt = "repo_probe_transient"
 				now := r.migrationNow()
-				if !suspendActive && ledger.slotsLeft() && suspendDeadline.After(deadline) {
-					deadline = suspendDeadline
-					suspendActive = true
+				if !suspendActive {
+					enterSuspend(noAlt)
+					now = r.migrationNow()
 				}
 				remaining := deadline.Sub(now)
 				if remaining <= 0 {
 					break
-				}
-				if !suspendRegistered {
-					releaseSuspend = registerNoAltSuspend(r.cfg.trace, noAlt)
-					suspendRegistered = true
-					lastHB = now
 				}
 				suspendWait := migrationNoAltBackoff(cfg.recheck, probeSuspendWait)
 				if suspendWait > remaining {

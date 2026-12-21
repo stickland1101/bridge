@@ -463,6 +463,7 @@ func TestHandleSessionResultSwitchOffReverts(t *testing.T) {
 func TestMigrateSessionBudgetExhaustedIsFatal(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "60ms")
+	t.Setenv("BRIDGE_SESSION_NOALT_SUSPEND", "off")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "10ms")
 	r, tasksFile := testRunner(t, nil)
 	r.cfg.localCwd = dir

@@ -4751,6 +4751,27 @@ func resultErrorCode(res sessionclient.Result) string {
 //
 // Fallback 只有在远端没有产生任何输出、且输入从第 0 字节仍完整时才为真。
 // 这种情况下换后端/本地重跑不会重复副作用；否则只能报错。
+// finishSettledMigrationSkip 收尾一个已结算会话：写 skip 日志、健康成功、
+// 拉回工作区并输出正常 end 帧。已经历成功迁移的会话不再写终局 end 任务
+// 记录，避免把挂起恢复路径标成终结（恢复后仍可继续 resume）。
+func (r *acpRunner) finishSettledMigrationSkip(target preflight.Target, c *client.Client, healthName, reason string) {
+	from := migrationTargetName(target)
+	r.migrateEvent("skip", from, "-", 0, reason, false)
+	r.logf("MIGRATE-SKIP trace=%s from=%s reason=%s", r.cfg.trace, from, reason)
+	r.revokeDispatchCred("settled-migration-skip", r.ctx.Err() != nil)
+	r.mgr.NoteRemoteSuccess(healthName)
+	if c != nil {
+		r.pullWorkspace(c)
+	}
+	r.emitEnd(0, "settled transcript: "+reason, false)
+	if r.migrated.Load() == 0 {
+		r.endTask(0, "")
+		return
+	}
+	r.stopSessionSync()
+	r.maybeWriteReceipt()
+}
+
 func (r *acpRunner) handleSessionResult(c *client.Client, res sessionclient.Result, i int, targets []preflight.Target) stepResult {
 	b := targets[i].Backend
 	healthName := migrationTargetName(targets[i])
@@ -4803,20 +4824,15 @@ func (r *acpRunner) handleSessionResult(c *client.Client, res sessionclient.Resu
 	// 租约级传输死亡（1006 预算耗尽 / resume_expired）：不判死，先迁移。
 	// 会话文件已在控制面持续同步，换一条健康租约 session/load 就能续跑；
 	// codeg 侧的 ACP 会话不中断（acp-remote 不退出）。
+	//
+	// 已正常结算（turn_end/end_turn + 转录停长 + 无在飞 prompt）的会话
+	// 不进入迁移候选：否则会白烧预算并刷 no_alternative_lease 噪音。该结算
+	// 门在迁移开关关闭时也适用（例如恢复后远端被拆线/停机）：已完成的 turn
+	// 应正常收尾，而不是把残留的 1006 当致命错误；若本会话已经历成功迁移
+	// （migrated>0），也不再补写终局 end 任务记录（挂起恢复路径保持可续跑）。
 	if res.Migratable && (res.ErrorCode == "stdin_offset_gap" || r.migrationOn()) {
-		// 已正常结算（turn_end/end_turn + 转录停长 + 无在飞 prompt）的会话
-		// 不进入迁移候选：否则会白烧预算并刷 no_alternative_lease 噪音。
 		if settled, reason := r.migrationSettledSkipReason(); settled {
-			from := migrationTargetName(targets[i])
-			r.migrateEvent("skip", from, "-", 0, reason, false)
-			r.logf("MIGRATE-SKIP trace=%s from=%s reason=%s", r.cfg.trace, from, reason)
-			r.revokeDispatchCred("settled-migration-skip", r.ctx.Err() != nil)
-			r.mgr.NoteRemoteSuccess(healthName)
-			if c != nil {
-				r.pullWorkspace(c)
-			}
-			r.emitEnd(0, "settled transcript: "+reason, false)
-			r.endTask(0, "")
+			r.finishSettledMigrationSkip(targets[i], c, healthName, reason)
 			return stepResult{action: stepExit, code: 0}
 		}
 		r.decisionf("spawn", "migrate", errCode, "backend=%s reason=%s", b.Name, res.Reason)
@@ -4825,6 +4841,22 @@ func (r *acpRunner) handleSessionResult(c *client.Client, res sessionclient.Resu
 				b.Name, r.cfg.trace, errCode, res.Reason)
 		}
 		return stepResult{action: stepMigrate}
+	}
+	if res.Migratable && !r.migrationOn() && r.migrated.Load() > 0 {
+		if settled, reason := r.migrationSettledSkipReason(); settled {
+			r.finishSettledMigrationSkip(targets[i], c, healthName, reason)
+			return stepResult{action: stepExit, code: 0}
+		}
+		// 会话已经成功跨租约续跑过（migrated>0）后在迁移关闭时再次掉线：
+		// 仍保持可恢复语义，不把它结算成终局 fatal/end。
+		from := migrationTargetName(targets[i])
+		r.logf("MIGRATE-POST-RESUME-IDLE trace=%s from=%s reason=%s", r.cfg.trace, from, res.Reason)
+		r.revokeDispatchCred("post-resume-idle", r.ctx.Err() != nil)
+		r.cold.disarmForRetry()
+		r.emitEnd(0, "migrated session transport idle: "+res.Reason, false)
+		r.stopSessionSync()
+		r.maybeWriteReceipt()
+		return stepResult{action: stepExit, code: 0}
 	}
 	if res.NeverConnected || res.Migratable || sched.IsOverflowFailure(res.Reason, res.Code, res.StderrTail, errCode) {
 		reason := res.Reason

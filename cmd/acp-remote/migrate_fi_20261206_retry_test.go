@@ -18,6 +18,8 @@ import (
 // 耗尽时若还有在途 prompt，应自动重驱一次（而不是把连接交给僵尸态）。
 func TestFIExhaustionRedrivesOncePendingPrompt(t *testing.T) {
 	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "3s")
+	// 旧夹具只验证耗尽重驱与终局帧；显式关闭无替代挂起。
+	t.Setenv("BRIDGE_SESSION_NOALT_SUSPEND", "off")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_LEASES", "1")
 	t.Setenv("BRIDGE_MIGRATE_LOAD_BUDGET", "200ms")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_TAKEOVER_DELAY", "10ms")
