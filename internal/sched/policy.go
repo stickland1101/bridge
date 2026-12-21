@@ -250,7 +250,7 @@ type RoutingPolicy struct {
 	// Dynamic 打开动态执行端路由（默认 false，行为与旧逻辑逐字一致）：
 	// Order/Priority 只作打分权重，候选集来自当前真实接入的执行端。
 	// 环境变量 BRIDGE_ROUTING_DYNAMIC=1/0 可显式覆盖（灰度/逃生）。
-	Dynamic *bool `json:"dynamic"`
+	Dynamic *bool `json:"dynamic,omitempty"`
 }
 
 // IsBalance 报告是否为负载均衡模式。
