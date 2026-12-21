@@ -134,6 +134,16 @@ func reconcilerOwnerServe(args []string) {
 	if f.interval <= 0 {
 		f.interval = lanelledger.DefaultReconcileInterval
 	}
+	// 与 dash 内嵌 owner 共用同一把 leader 锁，避免 CLI 与内嵌同时双写。
+	lock, err := waitReconcilerOwnerLeader(ctx, f)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "bridge reconciler-owner serve: %v\n", err)
+		os.Exit(1)
+	}
+	defer lock.Close()
 	if err := runOnce(); err != nil {
 		fmt.Fprintf(os.Stderr, "bridge reconciler-owner serve: %v\n", err)
 		os.Exit(1)
@@ -147,6 +157,37 @@ func reconcilerOwnerServe(args []string) {
 		case <-t.C:
 			if err := runOnce(); err != nil {
 				fmt.Fprintf(os.Stderr, "bridge reconciler-owner serve: tick error: %v\n", err)
+			}
+		}
+	}
+}
+
+func waitReconcilerOwnerLeader(ctx context.Context, f *reconcilerOwnerFlags) (*ownerLeaderLock, error) {
+	lock, err := tryAcquireOwnerLeader(f.db, "reconciler-owner-cli")
+	if err == nil {
+		return lock, nil
+	}
+	if !errors.Is(err, errOwnerLeaderBusy) {
+		return nil, err
+	}
+	if f.once {
+		return nil, fmt.Errorf("leader lock busy: another owner is active: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "reconciler-owner: follower: %v; waiting for leader lock\n", err)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+			lock, err = tryAcquireOwnerLeader(f.db, "reconciler-owner-cli")
+			if err == nil {
+				fmt.Fprintf(os.Stderr, "reconciler-owner: leader acquired; starting owner loop\n")
+				return lock, nil
+			}
+			if !errors.Is(err, errOwnerLeaderBusy) {
+				return nil, err
 			}
 		}
 	}

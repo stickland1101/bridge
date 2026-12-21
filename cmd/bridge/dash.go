@@ -326,6 +326,14 @@ func cmdDash(args []string) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	// 默认把 reconciler-owner 嵌入 dash 常驻进程：dash 是随部署必起且已持有
+	// 统一 DB 写权限的进程，不再依赖额外容器或手装 cron。BRIDGE_DASH_OWNER=off
+	// 可关闭；启动首 tick 失败直接显形失败，不静默留 0 行。
+	owner, err := startEmbeddedDashOwner(ctx, *bridgeDBFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dash: embedded reconciler-owner startup failed: %v\n", err)
+		os.Exit(1)
+	}
 	go col.Run(ctx, opts.Interval)
 	if *collectInterval > 0 {
 		// 宿主机手装的每分钟 collect cron 在 cron 重建时会丢；dash 常驻进程
@@ -385,6 +393,10 @@ func cmdDash(args []string) {
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(os.Stderr, "服务退出: %v\n", err)
 		os.Exit(1)
+	}
+	if owner != nil {
+		owner.Stop()
+		owner.Wait(5 * time.Second)
 	}
 }
 
