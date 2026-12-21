@@ -14,7 +14,8 @@
 - `pwd=/work/bridge`、`uid=0`；`/work` 存在且 `/work/bridge` 为 git 仓；隔离 clone `/work/bridge-schemarb-1133` HEAD 起始于 `fc3d00a5`。
 - 磁盘：overlay 总 108G、可用约 106G（≥20G）。
 - remote：`credential.helper=!cred-git-helper`；`insteadOf` 将 `https://github.com/`、`git@github.com:` 重写到 broker `https://code.stickland.top/v1/cred/v1/git/git/github/`；未匿名直连 GitHub 私仓；凭据值未入日志/报告。
-- `ls-remote` 复核源码支头：`beta=fc3d00a57b5a718309681c3d25dc4727112b8afa`、`main=f3d96344f2c4161f9efa5454f066d4bbc948657c`；旧决策/预检支头 `fix/bridge-beta-promote-decision-20261221=3d9473a`、`precheck=7b11584`。
+- `ls-remote` 复核源码支头：开工时 `beta=fc3d00a57b5a718309681c3d25dc4727112b8afa`、`main=f3d96344f2c4161f9efa5454f066d4bbc948657c`；旧决策/预检支头 `fix/bridge-beta-promote-decision-20261221=3d9473a`、`precheck=7b11584`。
+- 并行进展说明：本支提交推送时 `ls-remote` 观测到 beta 已前进到 `f821718ad6425071b312e941acb3a5929064dd3c`（含 dynconc schema v11 合并）；本支仍以开工基线 `fc3d00a5` 为父，`git merge-tree --write-tree origin/beta HEAD` rc=0（无冲突）；快照 schema 版本取自 `MAX(schema_migrations)`，不硬编码 v10，因此同样覆盖 v11。原任务复现的失败原文基于 `fc3d00a5`（v10）实测，未把 v11 冒充已实测。
 - 只使用隔离目录和 `/tmp/lane-1133-schemarb` 下的合成 SQLite 库；未打开线上数据库文件。
 
 ## 1. 失败用例原文（先复现）
@@ -238,7 +239,7 @@ diff_check_rc=0
 
 ## 4. 判定（整提 GO ≠ 部署 GO）
 
-- **修复分支合并候选：GO。** 本支基于 beta 头 `fc3d00a5`，改动限于 `deploy/` 与报告/测试，未改 Go schema/二进制；可按主会话流程作为修复 PR 合并（本 lane 未推 `main`、未合 beta）。
+- **修复分支合并候选：GO。** 本支基于 `fc3d00a5`（推送时 beta 已并行前进到 `f821718a`，merge-tree 对本支无冲突），改动限于 `deploy/` 与报告/测试，未改 Go schema/二进制；可按主会话流程作为修复 PR 合并（本 lane 未推 `main`、未合 beta）。
 - **部署执行：NO-GO / 未执行（本轮禁止部署）。** 本轮只做合成库全链路冒烟，未部署、未重启、未改生产配置、未打开生产 DB。原 7422 对 beta→main 的整提预检结论不变；7422 的部署 HOLD 中“schema forward-only 无 DB 回滚保护”缺口已由本支补齐，但实际提升部署仍需运维在合并后按新链路执行预部署快照并另批放行。
 - `UNKNOWN` 均未冒充 PASS：五件套生产制品/manifest 中的 `UNKNOWN` 不在本轮被改写。
 
