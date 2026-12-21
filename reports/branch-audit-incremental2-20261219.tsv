@@ -1,0 +1,11 @@
+class	branch	baseline_tip	current_tip	detail
+保护在飞	fix/merge-bridge-batch-ax-20261219	-	a07f9d8467488ad94a9996737fcb01e36e929ec7	merge 批在飞；不删；任务声明 merge-AY 在飞但当前无该 ref
+保护在飞	fix/bridge-beta-promote-refresh-20261219	-	ae4d14e5a3fc785f6e298cb7b78b7681f8323a70	beta 提升/刷新在飞；不删
+保护在飞	fix/bridge-promote-manifest-20261219	-	f0e7881236bee210d530637a587599dcebca89f3	beta 提升 manifest 在飞；不删
+保护在飞	fix/p0-integrate-quarantine-refresh-20261219	-	4e5356c019c90ce22365b83bf0de4a8bdf1a79f3	P0 集成/隔离刷新在飞；不删
+报告已入账	fix/branch-audit-incremental-20261219	-	e76266b222508ed66a6b268b3d5fb4e7b68d65dc	6357 审计报告支；tip=docs(report)；报告已在树中；不删
+未明保留	fix/cred-delete-stale-rebase-20261219	-	faffc669e19f556675c691a70af9b839ee130018	无本地对象；禁懒取回；祖先不明，不删不合并
+未明保留	fix/dash-session-count-verify-20261219	-	3059c480c99bd2c9f765764fd5b3a82b1524c244	无本地对象；禁懒取回；祖先不明，不删不合并
+未明保留	fix/relay-detach-backend-stream-20261219	-	28865652552a8a7a9d128b2aede4da7967abd740	无本地对象；禁懒取回；祖先不明，不删不合并
+未明保留	fix/relay-detach-rebase-beta-20261219	-	434bc7af8e26dd72b86503b8f947ac13af81282c	无本地对象；禁懒取回；祖先不明，不删不合并
+保护(tip变化)	beta	386e417df37fcc33963c5a8ef20610584a6f6cc7	4ae72f727e115fff59851bcf926a9890d3ada18a	长期分支；ls-remote 自核 4ae72f7；任务提示 97257ca 未出现；不删

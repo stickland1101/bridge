@@ -1,0 +1,22 @@
+[Unit]
+Description=bridge ACP transcript retention (gzip settled, list expired archives)
+Documentation=https://github.com/stickland1101/bridge
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# 转录保留治理（docs/transcript-retention.md）。默认 dry-run：只报
+# would-compress / delete-candidate 候选清单，零写入。
+# 启用压缩须人工审过至少一轮 dry-run 输出后，在此 ExecStart 尾部
+# 追加 --apply；删除须再观察一段后追加 --apply-delete（二者是独立
+# 开关，不要一次全开）。保留期改参用 drop-in Environment 覆盖：
+#   BRIDGE_TRANSCRIPT_COMPRESS_DAYS / BRIDGE_TRANSCRIPT_DELETE_DAYS
+#   非法值不会使本服务失败，工具会警告并回退默认 7/30 天。
+ExecStart=/usr/bin/python3 %h/bridge/deploy/transcript-retention.py --root %h/.local/share/codeg/acp-transcripts
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

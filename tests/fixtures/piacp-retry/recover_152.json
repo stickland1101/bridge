@@ -1,0 +1,24 @@
+{
+  "_comment": "pi 1.5.2 shape, retry recovery. Same lifecycle as 1.8.0 (verified by capture ev-152-recover); the differences covered here are 1.5.2's extra `entry_appended` notifications around auto_retry_start and `turn_end.toolResults` bookkeeping.",
+  "prompts": [
+    {
+      "events": [
+        { "at": 0, "event": { "type": "agent_start" } },
+        { "at": 5, "event": { "type": "turn_start" } },
+        { "at": 20, "event": { "type": "message_end", "message": { "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "503: upstream overloaded (stub): model is at capacity" } } },
+        { "at": 30, "event": { "type": "turn_end", "message": { "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "503: upstream overloaded (stub): model is at capacity" }, "toolResults": [] } },
+        { "at": 45, "event": { "type": "agent_end", "messages": [], "willRetry": true } },
+        { "at": 60, "event": { "type": "auto_retry_start", "attempt": 1, "maxAttempts": 8, "delayMs": 10000, "errorMessage": "503: upstream overloaded (stub): model is at capacity" } },
+        { "at": 65, "event": { "type": "entry_appended", "entry": { "id": "e1", "type": "message" } } },
+        { "at": 3060, "event": { "type": "agent_start" } },
+        { "at": 3065, "event": { "type": "turn_start" } },
+        { "at": 3100, "event": { "type": "message_update", "assistantMessageEvent": { "type": "text_delta", "delta": "STUB-OK-RECOVERED-152" } } },
+        { "at": 3110, "event": { "type": "message_end", "message": { "role": "assistant", "content": [{ "type": "text", "text": "STUB-OK-RECOVERED-152" }], "stopReason": "stop" } } },
+        { "at": 3120, "event": { "type": "auto_retry_end", "success": true, "attempt": 1 } },
+        { "at": 3130, "event": { "type": "turn_end", "message": { "role": "assistant", "content": [{ "type": "text", "text": "STUB-OK-RECOVERED-152" }], "stopReason": "stop" }, "toolResults": [] } },
+        { "at": 3140, "event": { "type": "agent_end", "messages": [], "willRetry": false } },
+        { "at": 3200, "event": { "type": "agent_settled", "aborted": false } }
+      ]
+    }
+  ]
+}

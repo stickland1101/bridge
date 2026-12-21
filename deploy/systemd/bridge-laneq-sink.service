@@ -1,0 +1,23 @@
+[Unit]
+Description=bridge laneq loopback dispatch sink (shadow accounting)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=collin
+Group=collin
+Environment=HOME=/home/collin
+Environment=BRIDGE_LANE_SINK_LISTEN=127.0.0.1:8791
+EnvironmentFile=/etc/bridge/laneq.env
+# Explicit flags win over env; shadow is the resident default. Switch to real
+# only via a reviewed drop-in that changes -sink-mode and supplies CODEG_TOKEN.
+ExecStart=/usr/local/bin/bridge laneq sink -sink-listen 127.0.0.1:8791 -sink-mode shadow
+Restart=always
+RestartSec=3
+MemoryAccounting=yes
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

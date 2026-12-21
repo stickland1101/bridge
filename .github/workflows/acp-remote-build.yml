@@ -1,0 +1,39 @@
+# acp-remote binary build (manual dispatch only).
+#
+# Builds cmd/acp-remote for linux/amd64 and uploads acp-remote.tar.gz +
+# acp-remote.sha256 as a workflow artifact. Used for pre-merge verification
+# builds (e.g. PIN V3) so no binary is ever compiled on the control plane.
+name: acp-remote build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build acp-remote
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          go build -trimpath -ldflags "-s -w" -o acp-remote ./cmd/acp-remote
+          ./acp-remote -h >/dev/null 2>&1 || true
+          tar -czf acp-remote.tar.gz acp-remote
+          sha256sum acp-remote.tar.gz | tee acp-remote.sha256
+          sha256sum acp-remote
+      - uses: actions/upload-artifact@v4
+        with:
+          name: acp-remote-${{ github.sha }}
+          path: |
+            acp-remote.tar.gz
+            acp-remote.sha256
+          retention-days: 7

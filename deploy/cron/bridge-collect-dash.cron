@@ -1,0 +1,35 @@
+# /etc/cron.d/bridge-collect-dash
+#
+# Collect the dash unified-DB domains (components/leases/sessions/events) once
+# a minute so a host rebuild cannot silently drop the wiring. dash reads the
+# same bridge.db on its read side; missing source files stay no_data instead of
+# becoming a fake observed zero.
+#
+# Install idempotently (one managed file, never appends a second line):
+#   sudo bash deploy/collect-dash-cron/install.sh --enable
+# Dry-run / alternate temp crontab target:
+#   bash deploy/collect-dash-cron/install.sh --enable --dry-run
+#   bash deploy/collect-dash-cron/install.sh --enable --cron-file FILE --log FILE
+# Status / remove:
+#   sudo bash deploy/collect-dash-cron/install.sh --status
+#   sudo bash deploy/collect-dash-cron/install.sh --disable
+#   sudo bash deploy/collect-dash-cron/install.sh --uninstall
+#
+# Why docker exec: the dash container already has HOME=/home/bridge and the
+# state volume mounted at /home/bridge/.local/state/bridge, so collection sees
+# exactly the paths dash sees. A host binary or one-shot container without
+# those mounts would collect a different (or empty) view.
+#
+# flock -n: if last minute's pass is still running, skip this minute instead of
+# stacking writers. If a db serve owner is enabled, add its socket to the
+# command (-socket /home/bridge/.local/state/bridge/<owner>.sock or
+# BRIDGE_DB_SOCKET in the container env); do not let collect-dash and owner
+# compete for the SQLite writer lock.
+#
+# Non-container fallback: replace the command after flock with e.g.
+#   HOME=/home/bridge /home/collin/.local/bin/bridge db collect-dash -once
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+* * * * * root /usr/bin/flock -n /tmp/bridge-collect-dash.lock /usr/bin/docker exec bridge-dash /usr/local/bin/bridge db collect-dash -once >> /home/collin/.local/state/bridge/collect-dash.cron.log 2>&1

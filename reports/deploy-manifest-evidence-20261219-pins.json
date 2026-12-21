@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "components": {
+    "local_bin": {
+      "probe": "file",
+      "source": "/usr/local/bin/bridge",
+      "version": "bridge 4c29f40",
+      "sha256": "141b2fd0bce2d9fd5bca7d3352e8cb112e4aea1871409835dab886fed1112420"
+    },
+    "colab_harness": {
+      "probe": "file",
+      "source": "/work/colab-lab/harness",
+      "sha256": "5dd381b389f8e522f71cc26eec51e4230b8530704bd2eeb32779bc6c3f43ede7"
+    }
+  }
+}

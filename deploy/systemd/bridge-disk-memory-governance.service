@@ -1,0 +1,21 @@
+[Unit]
+Description=bridge control-plane disk / memory governance check
+Documentation=https://github.com/stickland1101/bridge
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# 默认 dry-run：只输出 disk/mem level 与 trigger，不写文件。
+# 确认状态线与候选后，在 ExecStart 尾部加 --apply 才会执行固定两个
+# 低风险保留脚本（transcript gzip、provider-status 历史清理）。
+# 阈值改参用 drop-in Environment= 覆盖（非法值回退默认 12/8 GiB、512/256 MiB）：
+#   BRIDGE_GOVERNANCE_DISK_WARN_GIB / BRIDGE_GOVERNANCE_DISK_CRITICAL_GIB
+#   BRIDGE_GOVERNANCE_MEM_WARN_MIB / BRIDGE_GOVERNANCE_MEM_CRITICAL_MIB
+ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-memory-governance.py
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

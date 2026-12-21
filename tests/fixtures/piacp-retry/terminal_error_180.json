@@ -1,0 +1,16 @@
+{
+  "_comment": "Terminal pi error (provider 403 inference_blocked). pi's turn_end carries stopReason=error + errorMessage; the adapter must NOT return a result frame with stopReason=error (codeg's ACP deserializer rejects it). It must reject session/prompt with a JSON-RPC error (code -32603) whose message carries the provider error原文, while the error text chunk stays visible in the transcript.",
+  "prompts": [
+    {
+      "events": [
+        { "at": 0, "event": { "type": "agent_start" } },
+        { "at": 5, "event": { "type": "turn_start" } },
+        { "at": 10, "event": { "type": "message_start", "message": { "role": "assistant", "content": [] } } },
+        { "at": 30, "event": { "type": "message_end", "message": { "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "403: inference_blocked (stub): provider refused the request" } } },
+        { "at": 40, "event": { "type": "turn_end", "message": { "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "403: inference_blocked (stub): provider refused the request" }, "toolResults": [] } },
+        { "at": 60, "event": { "type": "agent_end", "messages": [], "willRetry": false } },
+        { "at": 120, "event": { "type": "agent_settled", "aborted": false } }
+      ]
+    }
+  ]
+}

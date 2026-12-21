@@ -1,0 +1,13 @@
+{
+  "step": "import before any save (fresh empty config dir, second dash instance on :18766)",
+  "request": {
+    "kind": "skills",
+    "url": "https://raw.githubusercontent.com/anthropics/skills/main/skills/pdf/SKILL.md",
+    "profile": "default"
+  },
+  "http": 409,
+  "response": {
+    "error": "运行时配置尚未创建：请先在执行端安装页保存 profile，再导入单元",
+    "ok": false
+  }
+}

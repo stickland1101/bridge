@@ -1,0 +1,16 @@
+class	branch	baseline_tip	current_tip	detail
+新支	fix/branch-cleanup-verify-20261219	-	4f2fee3f5946c21792964fa6388d815b7ec5b456	报告已入账；非 main/beta 祖先；merge-tree(beta) rc=0；diff 仅 reports/branch-cleanup-verify-20261219.md/.tsv；ahead/behind beta=68/1
+新支	fix/dash-calibrated-recheck-20261219	-	98dfc03c3625e5e3317a4624245771d49619f851	已合未删；beta 祖先
+新支	fix/executor-checkout-missing-verify-20261219	-	0ca12eeb7cfd1d2053630d6e0aa7cd90cdeca067	已合未删；beta 祖先
+新支	fix/merge-bridge-batch-au-20261219	-	368f025a836605d66a39eff71138533ba590d0ff	已合未删；beta 祖先（旧 beta 头，已被 fa2078e 快进包含）
+新支	fix/relay-streamdrop-kerneldead-investigate-20261219	-	28c24112b1e01f116440de08390de4dd7230225f	报告已入账；非 main/beta 祖先；merge-tree(beta) rc=0；diff 仅 reports/relay-streamdrop-kerneldead-investigate-20261219.md；ahead/behind beta=68/1
+新支	fix/transcript-archive-rebase2-20261219	-	df42a69b30dc2d33582c066ca492327656b55313	已合未删；beta 祖先
+tip变化	fix/merge-bridge-batch-ar-20261219	fe63d8c40e7d263dfc47ef184448254fc94babb5	be3fa80d8bd410bc3c05abdd82df0094cd5e174c	基线不明保留；旧 tip 是新 tip 祖先（快进）rc=0；现为 beta 祖先 -> 已合未删
+已消失	fix/laneq-deploy-owner-20261219	daf2a571ce5d2c31120d11a9fdf85cd138db812c	-	基线不明保留；当前无此 ref；tip 未被其他 ref 复用
+已消失	fix/relay-entrypoint-root-test-20261219	70f0a591cf1d8fd5e19fafc0205eb2e717e02c59	-	基线不明保留；当前无此 ref；tip 未被其他 ref 复用
+基线不明→已合	fix/canary-3300bdc2-20261219	3300bdce6889d77d0024065ecf69e089a75a8996	3300bdce6889d77d0024065ecf69e089a75a8996	tip 未变；因 beta 前进而可证为 beta 祖先
+基线不明→已合	fix/canary-7d80b3e-20261219	7d80b3e09d0cbaac732ce4af0a2f5d51ea41911a	7d80b3e09d0cbaac732ce4af0a2f5d51ea41911a	tip 未变；因 beta 前进而可证为 beta 祖先
+基线不明→已合	fix/cred-install-rewrite-20261218	d0f032158c15bbd77d0ae9bdceec2e5a6fa88b08	d0f032158c15bbd77d0ae9bdceec2e5a6fa88b08	tip 未变；因 beta 前进而可证为 beta 祖先
+基线不明→已合	fix/quarantine-cooldown-autoclear-20261218	e76a7879afa450776f9d769b700aef77cb0e1db4	e76a7879afa450776f9d769b700aef77cb0e1db4	tip 未变；因 beta 前进而可证为 beta 祖先
+基线不明→已合	fix/quarantine-integrate-pr-20261218	0e34d79b8d06fe5aff0a4c0ea8bb9d39edbacf58	0e34d79b8d06fe5aff0a4c0ea8bb9d39edbacf58	tip 未变；因 beta 前进而可证为 beta 祖先
+基线不明→已合	fix/zombie-session-close-rebase-20261218	4ff07443251779cd561ce89831d97f484fc9bb41	4ff07443251779cd561ce89831d97f484fc9bb41	tip 未变；因 beta 前进而可证为 beta 祖先

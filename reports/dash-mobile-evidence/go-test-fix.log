@@ -1,0 +1,54 @@
+ok  	github.com/stickland1101/bridge/cmd/a2a-server	0.042s
+ok  	github.com/stickland1101/bridge/cmd/acp-remote	61.785s
+ok  	github.com/stickland1101/bridge/cmd/bridge	24.723s
+ok  	github.com/stickland1101/bridge/cmd/wscheck	0.015s
+ok  	github.com/stickland1101/bridge/internal/a2a	0.030s
+ok  	github.com/stickland1101/bridge/internal/a2aacp	0.016s
+ok  	github.com/stickland1101/bridge/internal/a2aserver	0.117s
+ok  	github.com/stickland1101/bridge/internal/agentenv	0.002s
+ok  	github.com/stickland1101/bridge/internal/agents	0.031s
+ok  	github.com/stickland1101/bridge/internal/archive	0.018s
+ok  	github.com/stickland1101/bridge/internal/artifact	0.155s
+ok  	github.com/stickland1101/bridge/internal/auth	0.002s
+ok  	github.com/stickland1101/bridge/internal/client	3.465s
+ok  	github.com/stickland1101/bridge/internal/config	0.003s
+ok  	github.com/stickland1101/bridge/internal/dash	6.305s
+ok  	github.com/stickland1101/bridge/internal/dispatch	0.014s
+ok  	github.com/stickland1101/bridge/internal/execstate	0.838s
+ok  	github.com/stickland1101/bridge/internal/executor	0.018s
+ok  	github.com/stickland1101/bridge/internal/logx	0.002s
+ok  	github.com/stickland1101/bridge/internal/mcpbridge	0.054s
+ok  	github.com/stickland1101/bridge/internal/mcpregistry	0.004s
+ok  	github.com/stickland1101/bridge/internal/metrics	0.003s
+ok  	github.com/stickland1101/bridge/internal/mode	0.003s
+ok  	github.com/stickland1101/bridge/internal/pathmap	0.002s
+ok  	github.com/stickland1101/bridge/internal/pathrewrite	0.003s
+ok  	github.com/stickland1101/bridge/internal/piauth	0.033s
+ok  	github.com/stickland1101/bridge/internal/placement	0.157s
+ok  	github.com/stickland1101/bridge/internal/preflight	9.735s
+ok  	github.com/stickland1101/bridge/internal/procsample	0.003s
+ok  	github.com/stickland1101/bridge/internal/procutil	0.024s
+ok  	github.com/stickland1101/bridge/internal/proto	0.002s
+ok  	github.com/stickland1101/bridge/internal/relay	0.195s
+ok  	github.com/stickland1101/bridge/internal/relayctl	0.013s
+ok  	github.com/stickland1101/bridge/internal/router	7.575s
+ok  	github.com/stickland1101/bridge/internal/sched	1.969s
+ok  	github.com/stickland1101/bridge/internal/server	27.059s
+ok  	github.com/stickland1101/bridge/internal/session	0.002s
+ok  	github.com/stickland1101/bridge/internal/sessionclient	8.314s
+ok  	github.com/stickland1101/bridge/internal/sessionfile	0.009s
+ok  	github.com/stickland1101/bridge/internal/sessionlog	0.054s
+ok  	github.com/stickland1101/bridge/internal/skills	0.017s
+ok  	github.com/stickland1101/bridge/internal/sysprobe	0.011s
+ok  	github.com/stickland1101/bridge/internal/tasklog	0.006s
+ok  	github.com/stickland1101/bridge/internal/taskqueue	0.102s
+ok  	github.com/stickland1101/bridge/internal/tunnel	2.992s
+ok  	github.com/stickland1101/bridge/internal/v1ref	0.190s
+ok  	github.com/stickland1101/bridge/test/a2a	4.306s
+?   	github.com/stickland1101/bridge/test/a2a/cmd/golden	[no test files]
+?   	github.com/stickland1101/bridge/test/a2a/harness	[no test files]
+?   	github.com/stickland1101/bridge/test/a2a/stub	[no test files]
+?   	github.com/stickland1101/bridge/test/a2a/stubserver	[no test files]
+EXIT=0
+GOCACHE=/tmp/gocache-fix (isolated)
+SPARSE=cmd internal test deploy reports go.mod go.sum

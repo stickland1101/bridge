@@ -1,0 +1,24 @@
+[Unit]
+Description=bridge docker image retention (keep live + 2 rollbacks; dry-run by default)
+Documentation=https://github.com/stickland1101/bridge
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# 只交付文件，不自动安装（与其它 retention unit 一致）。
+# 推荐装成运行用户的 user unit（该用户须能访问 docker），例如：
+#   cp deploy/systemd/bridge-image-retention.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now bridge-image-retention.timer
+# 若装成 system unit，必须显式 User=/Group=，否则 %h 会解析成 root 的 /root。
+#
+# 默认 dry-run：先看 keep-live / keep-rollback / would-delete 清单，确认后
+# 再给 ExecStart 追加 --apply（真实删除；线上镜像与最新 2 个回滚始终保留）。
+# 逃生开关：Environment=BRIDGE_IMAGE_RETENTION_DISABLED=1。
+ExecStart=/usr/bin/python3 %h/bridge/deploy/image-retention.py
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

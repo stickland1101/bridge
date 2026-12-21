@@ -1,0 +1,470 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/credgate"
+	"github.com/stickland1101/bridge/internal/credtools"
+	"github.com/stickland1101/bridge/internal/pathrewrite"
+	"github.com/stickland1101/bridge/internal/preflight"
+)
+
+// This file is injected by
+// scripts/acceptance-spawn-cancelled-recurrence-20261219.sh via `go test -overlay`.
+// It stays outside cmd/acp-remote so the same fixture can run against both the
+// pre-fix production shape (main) and the fix branch without changing the
+// acceptance criterion.
+
+func accProbeAdapterScript(t *testing.T, dir string) string {
+	t.Helper()
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$HOME/received.log"
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' ;;
+    *'"session/new"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"turn_end"}}}'
+      printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sid-int"}}\n' ;;
+  esac
+done
+`
+	path := filepath.Join(dir, "acc-probe-adapter.sh")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+type accProbeFixture struct {
+	root         string
+	home         string
+	workdir      string
+	remote       string
+	leases       []*fakeLease
+	targets      []preflight.Target
+	cfg          *acpConfig
+	r            *acpRunner
+	out          *streamSink
+	inW          *io.PipeWriter
+	logs         *logRecorder
+	probeSeq     func(n int) (int, string)
+	probeTimeout time.Duration
+	mu           sync.Mutex
+	count        int
+}
+
+func newAccProbeFixture(t *testing.T, leaseCount int, seq func(n int) (int, string), probeTimeout time.Duration) *accProbeFixture {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(home, "sessions"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
+	t.Setenv("BRIDGE_ABNORMAL_CLOSE_RETRIES", "0")
+	t.Setenv("BRIDGE_DISPATCH_DEFER", "off")
+	t.Setenv("BRIDGE_COLDSTART", "on")
+	t.Setenv("BRIDGE_LANE_ID", "lane-spawn-cancelled-acceptance")
+	t.Setenv("BRIDGE_SESSION_MIGRATE_TAKEOVER_DELAY", "5ms")
+
+	const repo = "stickland1101/colab-lab.git"
+	root := t.TempDir()
+	workdir := filepath.Join(root, "colab-lab")
+	initGitRepoWithOrigin(t, workdir, "https://github.com/"+repo)
+	remote := filepath.Join(root, "remote-work")
+	readyCheckout(t, remote)
+	adapter := accProbeAdapterScript(t, root)
+
+	fx := &accProbeFixture{
+		root: root, home: home, workdir: workdir, remote: remote,
+		logs: &logRecorder{}, probeSeq: seq, probeTimeout: probeTimeout,
+	}
+	names := []string{"lease-acc-a", "lease-acc-b", "lease-acc-c", "lease-acc-d"}
+	for i := 0; i < leaseCount; i++ {
+		l := newFakeLease(t, names[i], root)
+		target := l.target
+		target.Lease.ID = "sched-" + names[i]
+		target.Lease.Backend = l.name
+		target.Health = client.Health{
+			Name: l.name, BridgeVersion: testLaneVersion,
+			CredPlane: credtools.Features(), CredHelper: true, CredLease: true,
+		}
+		fx.leases = append(fx.leases, l)
+		fx.targets = append(fx.targets, target)
+	}
+
+	_, sock, lc := stage7Broker(t)
+	parentSpec := stage7LeaseSpec()
+	parentSpec.Trace = "tr-acc-probe"
+	parentSpec.Session = "sess-acc-probe"
+	parentSpec.Lane = "lane-acc-probe"
+	parentSpec.Backend = "backend-acc"
+	parentSpec.Lease = "lease-acc"
+	parentSpec.Repo = repo
+	parent, err := lc.Bootstrap(context.Background(), parentSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := writeLeaseTokenFile(t, parent.Token)
+	mapBody, err := json.Marshal(map[string]any{
+		"version": 1,
+		"tokens":  map[string]string{repo: tokenFile},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenMap := writeLeaseTokenMap(t, string(mapBody), 0o600)
+
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		fx.mu.Lock()
+		fx.count++
+		n := fx.count
+		fx.mu.Unlock()
+		if req.URL.Path != "/v1/git/git/github/"+repo+"/info/refs" ||
+			req.URL.Query().Get("service") != "git-upload-pack" ||
+			!strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") {
+			http.Error(w, "bad probe request", http.StatusBadRequest)
+			return
+		}
+		status, body := fx.probeSeq(n)
+		if status == 0 {
+			<-req.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if status == http.StatusOK {
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(probeSrv.Close)
+
+	report, err := json.Marshal(credRefreshReport{
+		OK: boolPtr(true), Result: "ok", DiskVersion: testLaneVersion,
+		ShimsOK: true, StagedClean: true, GitConfigOK: true,
+		GitRemoteRewriteOK: true, GitRemoteRewrite: 1,
+		GitRewriteProof: credgate.BrokerRewriteProof(probeSrv.URL),
+		UpdateMode:      "none", ServeRestart: "skipped",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeBridge := filepath.Join(root, "fake-bridge")
+	fakeScript := "#!/bin/sh\ncase \"$*\" in\n  --version) echo \"bridge " + testLaneVersion + "\" ;;\n  \"cred refresh-lane -h\") exit 0 ;;\n  *) printf '%s\\n' '" + string(report) + "' ;;\nesac\n"
+	if err := os.WriteFile(fakeBridge, []byte(fakeScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envFile := map[string]string{
+		envCredDispatch:        "on",
+		envCredAdminSocket:     sock,
+		envCredBrokerURL:       probeSrv.URL,
+		envCredDispatchMode:    credDispatchModeLease,
+		envCredCapabilityOnly:  "on",
+		envCredDeclaration:     `{"repo":"stickland1101/bridge.git"}`,
+		envCredLeaseTokenMap:   tokenMap,
+		envCredLaneVersion:     testLaneVersion,
+		envCredRefresh:         "on",
+		credgate.EnvBridgePath: fakeBridge,
+		credgate.EnvInstallDir: filepath.Join(root, "bin"),
+	}
+	pathMap := map[string]string{workdir: remote}
+	fx.cfg = &acpConfig{
+		trace: "trace-acc-probe", tasksPath: filepath.Join(root, "tasks.jsonl"),
+		agent: "pi", remoteCwd: remote, localCwd: "/tmp", estMB: 200,
+		fwd: pathrewrite.New(pathMap, false), rev: pathrewrite.New(pathMap, true),
+	}
+	f := &acpFlags{
+		adapter: adapter, syncMode: "none", envFile: true, fileEnv: envFile,
+		verbose: false, ensure: false, mcpTunnel: false, pathRewrite: true,
+	}
+	fx.r = newAcpRunner(f, fx.cfg, nil, nil, time.Time{}, nil)
+	fx.r.logf = fx.logs.logf
+	if fx.r.credDispatch == nil {
+		t.Fatalf("cred dispatch issuer not built")
+	}
+	fx.r.credDispatch.logf = fx.logs.logf
+	fx.r.enableColdStart()
+	fx.out = &streamSink{}
+	inR, inW := io.Pipe()
+	fx.inW = inW
+	fx.r.setupIO(inR, fx.out)
+	if probeTimeout > 0 {
+		fx.r.repoProbeFn = func(ctx context.Context, brokerURL, token, repo string) credRepoProbeResult {
+			pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+			defer cancel()
+			return probeDispatchRepoInfoRefs(pctx, brokerURL, token, repo)
+		}
+	}
+	return fx
+}
+
+func (fx *accProbeFixture) start(t *testing.T) (done <-chan struct{}, code *int, fatal *string) {
+	t.Helper()
+	d := make(chan struct{})
+	c, f := new(int), new(string)
+	go func() {
+		defer close(d)
+		*c, *f = fx.r.runTargets(fx.targets, "")
+	}()
+	return d, c, f
+}
+
+func (fx *accProbeFixture) sendSetup(t *testing.T) {
+	t.Helper()
+	write := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(fx.inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	if !fx.out.waitFor(t, `"id":1`, 5*time.Second) {
+		t.Fatalf("initialize not answered: %s", fx.out.String())
+	}
+	write(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, fx.workdir))
+}
+
+func (fx *accProbeFixture) probeCount() int {
+	fx.mu.Lock()
+	defer fx.mu.Unlock()
+	return fx.count
+}
+
+func (fx *accProbeFixture) waitForSessionOrTerminal(t *testing.T, done <-chan struct{}, timeout time.Duration) {
+	t.Helper()
+	deadline := time.After(timeout)
+	for {
+		if strings.Contains(fx.out.String(), `"sessionId":"sid-int"`) {
+			return
+		}
+		select {
+		case <-done:
+			if !strings.Contains(fx.out.String(), `"sessionId":"sid-int"`) {
+				t.Fatalf("transient probe failure terminated the spawn instead of retrying to a session: out=%s logs=%s",
+					fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+			}
+			return
+		case <-deadline:
+			for _, l := range fx.leases {
+				l.kill()
+			}
+			t.Fatalf("spawn did not establish a session within %s: out=%s logs=%s",
+				timeout, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func (fx *accProbeFixture) finish(t *testing.T, done <-chan struct{}, code *int, fatal *string) {
+	t.Helper()
+	_ = fx.inW.Close()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		for _, l := range fx.leases {
+			l.kill()
+		}
+		t.Fatalf("runTargets did not finish: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if *code != 0 && *fatal == "" {
+		t.Fatalf("nonzero exit without fatal message: code=%d", *code)
+	}
+}
+
+func (fx *accProbeFixture) leaseSessionNewCount(t *testing.T, leaseIndex int) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(fx.leases[leaseIndex].home, "received.log"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), `"session/new"`)
+}
+
+func (fx *accProbeFixture) leaseInitializeCount(t *testing.T, leaseIndex int) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(fx.leases[leaseIndex].home, "received.log"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), `"initialize"`)
+}
+
+// F2P 1: four-candidate exhaustion reproduction — upstream transport times out
+// on every candidate once (.4s*4 in old code) then succeeds; bounded wall-clock
+// budget must reuse candidates and establish the session.
+func TestAcceptanceProbeTransientTimeoutReusesCandidatesWithinBudget(t *testing.T) {
+	fx := newAccProbeFixture(t, 4, func(n int) (int, string) {
+		if n <= 4 {
+			return 0, ""
+		}
+		return http.StatusOK, "001e# service=git-upload-pack\n0000"
+	}, 80*time.Millisecond)
+	t.Setenv("BRIDGE_REPO_PROBE_RETRY_BUDGET", "5s")
+	done, code, fatal := fx.start(t)
+	fx.sendSetup(t)
+	fx.waitForSessionOrTerminal(t, done, 10*time.Second)
+	fx.finish(t, done, code, fatal)
+	out := fx.out.String()
+	if *code != 0 || *fatal != "" {
+		t.Fatalf("transient timeout probe did not recover to a clean session: code=%d fatal=%q out=%s logs=%s",
+			*code, *fatal, out, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if strings.Contains(out, "dispatch_repo_probe_failed") || strings.Contains(out, "auth_required") {
+		t.Fatalf("transient timeout surfaced terminal/denied: %s", out)
+	}
+	if got := fx.probeCount(); got != 5 {
+		t.Fatalf("want 5 probes (4 candidate timeouts + reused candidate success), got %d logs=%s",
+			got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	for _, want := range []string{
+		"CRED-DISPATCH-PROBE-TRANSIENT",
+		"CRED-DISPATCH-PROBE-RETRY",
+		"CRED-DISPATCH-PROBE-SWITCH",
+		"attempt=5/32",
+		"class=transient",
+		"ok=true status=200",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("missing log %q: %s", want, logs)
+		}
+	}
+	if got := fx.leaseSessionNewCount(t, 0); got != 1 {
+		t.Fatalf("reused candidate lease received session/new %d times, want 1", got)
+	}
+}
+
+// F2P 2: persistent transient probe failure is bounded by the wall-clock
+// budget and still ends in structured blocked, never forwarding session/new.
+func TestAcceptanceProbeTransientBudgetBounded(t *testing.T) {
+	fx := newAccProbeFixture(t, 4, func(n int) (int, string) {
+		return 0, ""
+	}, 80*time.Millisecond)
+	t.Setenv("BRIDGE_REPO_PROBE_RETRY_BUDGET", "220ms")
+	done, code, fatal := fx.start(t)
+	fx.sendSetup(t)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		for _, l := range fx.leases {
+			l.kill()
+		}
+		t.Fatalf("bounded transient probe retry did not terminate: logs=%s", strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	_ = fx.inW.Close()
+	if *code == 0 || !strings.Contains(*fatal, "repo probe failed") {
+		t.Fatalf("want blocked failure after retry budget, code=%d fatal=%q", *code, *fatal)
+	}
+	if got := fx.probeCount(); got < 2 || got > 8 {
+		t.Fatalf("probe count %d outside bounded range 2..8 logs=%s", got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if !strings.Contains(logs, "CRED-DISPATCH-PROBE-EXHAUSTED") || !strings.Contains(logs, "budget=220ms") {
+		t.Fatalf("missing bounded exhaustion log with budget=220ms: %s", logs)
+	}
+	out := fx.out.String()
+	if !strings.Contains(out, `"error_code":"dispatch_repo_probe_failed"`) ||
+		!strings.Contains(out, `"stop_reason":"dispatch_repo_probe_failed_blocked"`) {
+		t.Fatalf("missing structured blocked frame: %s", out)
+	}
+	for i := range fx.leases {
+		if got := fx.leaseSessionNewCount(t, i); got != 0 {
+			t.Fatalf("lease %d received session/new %d times despite failed probes", i, got)
+		}
+	}
+}
+
+// P2P 1: deterministic 401 denial must still short-circuit fast with no retry
+// and no failover to other candidates.
+func TestAcceptanceProbeDeterministic401FastNoRetry(t *testing.T) {
+	fx := newAccProbeFixture(t, 4, func(n int) (int, string) {
+		return http.StatusUnauthorized, `{"code":"capability-revoked","hint":"token revoked"}`
+	}, 0)
+	t.Setenv("BRIDGE_REPO_PROBE_RETRY_BUDGET", "5s")
+	done, code, fatal := fx.start(t)
+	fx.sendSetup(t)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		for _, l := range fx.leases {
+			l.kill()
+		}
+		t.Fatalf("deterministic 401 probe did not fail fast: logs=%s", strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	_ = fx.inW.Close()
+	if *code == 0 || !strings.Contains(*fatal, "repo probe failed") {
+		t.Fatalf("want deterministic blocked failure, code=%d fatal=%q", *code, *fatal)
+	}
+	if got := fx.probeCount(); got != 1 {
+		t.Fatalf("deterministic 401 must probe exactly once (no retry/failover), got %d logs=%s",
+			got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if !strings.Contains(logs, "class=denied") || !strings.Contains(logs, "CRED-DISPATCH-PROBE-BLOCKED") {
+		t.Fatalf("deterministic 401 not classified blocked: %s", logs)
+	}
+	for _, forbidden := range []string{"CRED-DISPATCH-PROBE-RETRY", "CRED-DISPATCH-PROBE-SWITCH", "CRED-DISPATCH-PROBE-EXHAUSTED", "SPAWN-BREAKER-OPEN"} {
+		if strings.Contains(logs, forbidden) {
+			t.Fatalf("deterministic 401 unexpectedly logged %q: %s", forbidden, logs)
+		}
+	}
+	out := fx.out.String()
+	if !strings.Contains(out, `"error_code":"dispatch_repo_probe_failed"`) ||
+		!strings.Contains(out, `"stop_reason":"dispatch_repo_probe_failed_blocked"`) {
+		t.Fatalf("missing structured blocked frame: %s", out)
+	}
+	if strings.Contains(out, "auth_required") {
+		t.Fatalf("probe failure surfaced as auth_required: %s", out)
+	}
+}
+
+// P2P 2: healthy 200 probe spawn has no regression and does not retry/switch.
+func TestAcceptanceProbeNormal200NoRegression(t *testing.T) {
+	fx := newAccProbeFixture(t, 1, func(n int) (int, string) {
+		return http.StatusOK, "001e# service=git-upload-pack\n0000"
+	}, 0)
+	done, code, fatal := fx.start(t)
+	fx.sendSetup(t)
+	fx.waitForSessionOrTerminal(t, done, 10*time.Second)
+	fx.finish(t, done, code, fatal)
+	if *code != 0 || *fatal != "" {
+		t.Fatalf("normal spawn failed: code=%d fatal=%q out=%s logs=%s",
+			*code, *fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if got := fx.probeCount(); got != 1 {
+		t.Fatalf("normal spawn should probe once, got %d", got)
+	}
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if !strings.Contains(logs, "ok=true status=200") {
+		t.Fatalf("missing success probe log: %s", logs)
+	}
+	for _, forbidden := range []string{"CRED-DISPATCH-PROBE-RETRY", "CRED-DISPATCH-PROBE-SWITCH", "CRED-DISPATCH-PROBE-EXHAUSTED"} {
+		if strings.Contains(logs, forbidden) {
+			t.Fatalf("normal spawn unexpectedly logged %q: %s", forbidden, logs)
+		}
+	}
+	if got := fx.leaseSessionNewCount(t, 0); got != 1 {
+		t.Fatalf("normal spawn session/new=%d, want 1", got)
+	}
+	if got := fx.leaseInitializeCount(t, 0); got != 1 {
+		t.Fatalf("normal spawn initialize=%d, want 1", got)
+	}
+}

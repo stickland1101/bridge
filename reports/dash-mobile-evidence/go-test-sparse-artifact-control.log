@@ -1,0 +1,17 @@
+# 负对照：sparse 未取 deploy/ 时的失败形态（证明此前 14 项失败为取用假象，非代码回归）
+# sparse: cmd internal reports go.mod go.sum ；deploy 缺失
+=== RUN   TestDashTasksEntrypointPassesAuthFileOnly
+--- FAIL: TestDashTasksEntrypointPassesAuthFileOnly (0.00s)
+=== RUN   TestDashTasksEntrypointWarnsOnWidePermissions
+--- FAIL: TestDashTasksEntrypointWarnsOnWidePermissions (0.00s)
+=== RUN   TestDashTasksEntrypointMissingFileStartsWithoutAuth
+--- FAIL: TestDashTasksEntrypointMissingFileStartsWithoutAuth (0.00s)
+=== RUN   TestDashDeployScriptsDoNotInlineCredential
+    dash_deploy_test.go:165: read ../../deploy/docker/entrypoint-dash-tasks.sh: open ../../deploy/docker/entrypoint-dash-tasks.sh: no such file or directory
+--- FAIL: TestDashDeployScriptsDoNotInlineCredential (0.00s)
+=== RUN   TestControlComposeDashTasksUsesEntrypoint
+    dash_deploy_test.go:189: read ../../deploy/docker/compose.control.yml: open ../../deploy/docker/compose.control.yml: no such file or directory
+--- FAIL: TestControlComposeDashTasksUsesEntrypoint (0.00s)
+FAIL
+FAIL	github.com/stickland1101/bridge/cmd/bridge	0.013s
+FAIL

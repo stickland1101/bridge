@@ -1,0 +1,9 @@
+# Ready-ticket seed for the isolated laneq shadow owner.
+# Install as /etc/cron.d/bridge-laneq-shadow-seed (0644, root-owned).
+# Enqueue only: this never starts serve/sink and never dispatches a ticket.
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+BRIDGE_LANEQ_SHADOW_ROOT=/home/collin/.local/state
+BRIDGE_PLAN_PATH=/home/collin/.config/bridge/PLAN.md
+BRIDGE_LANE_CANDIDATE_LEDGER=/home/collin/.local/state/laneq-shadow/candidates.jsonl
+*/10 * * * * collin /usr/local/bin/laneq-shadow-seed -root "$BRIDGE_LANEQ_SHADOW_ROOT" -plan "$BRIDGE_PLAN_PATH" -ledger "$BRIDGE_LANE_CANDIDATE_LEDGER" -min 6 -max 6 -workdir /work/bridge >> /home/collin/.local/state/laneq-shadow/seed.log 2>&1

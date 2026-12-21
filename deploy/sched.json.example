@@ -1,0 +1,80 @@
+{
+  "mode": "observe",
+  "local": {
+    "cgroup": "",
+    "mem_reserve_mb": 0,
+    "safety_mb": 0,
+    "max_local_cli": 0,
+    "max_local_adapters": 0,
+    "agent_cost_mb": {
+      "claude": 450,
+      "pi": 80,
+      "codex": 120,
+      "default": 300
+    },
+    "adapter_cost_mb": {
+      "claude": 120,
+      "pi": 60,
+      "codex": 64,
+      "default": 100
+    },
+    "pressure_full_limit": 0,
+    "overflow_no_executor": true,
+    "resume_cost_mb": 0,
+    "resume_safety_mb": 0
+  },
+  "remote": {
+    "mem_reserve_mb": 0,
+    "safety": 1.0,
+    "max_load_per_cpu": 0,
+    "queue_wait_s": 30,
+    "est_mb": {
+      "claude": 300,
+      "pi": 200,
+      "codex": 120,
+      "default": 300
+    }
+  },
+  "affinity": {
+    "enabled": true,
+    "ttl_hours": 0,
+    "max_entries": 0,
+    "wait_s": 0,
+    "strict": false
+  },
+  "colab": {
+    "enabled": true,
+    "require_lease": true,
+    "drain_before_s": 600,
+    "min_remaining_s": 900,
+    "reserve_slots": 0,
+    "max_load_per_cpu": 0,
+    "max_mem_used_pct": 0,
+    "failure_threshold": 2,
+    "failure_cooldown_s": 300,
+    "affinity_scope": "lease",
+    "prefer_stable": true
+  },
+  "agents": {
+    "claude": {
+      "home": "local",
+      "spill": "remote",
+      "remote_mode": "transparent"
+    },
+    "pi": {
+      "home": "remote",
+      "spill": "local",
+      "remote_mode": "transparent"
+    },
+    "codex": {
+      "home": "remote",
+      "spill": "local",
+      "remote_mode": "transparent"
+    },
+    "default": {
+      "home": "local",
+      "spill": "none",
+      "remote_mode": "none"
+    }
+  }
+}

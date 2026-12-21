@@ -1,0 +1,285 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stickland1101/bridge/internal/preflight"
+	"github.com/stickland1101/bridge/internal/router"
+	"github.com/stickland1101/bridge/internal/sched"
+)
+
+// Injected by scripts/acceptance-dispatch-probe-failed-rootcause-20261219.sh.
+// Production shape: resident unicom adapter artifact download returns HTTP 403.
+// Pre-fix this ends in fatal error_code=artifact_failed without switching backend.
+type accArtifactFixture struct {
+	root     string
+	home     string
+	adapter  string
+	remote   string
+	unicorn  *fakeLease
+	fallback *fakeLease
+	proxy    *httptest.Server
+	artifact *httptest.Server
+	cfgPath  string
+	manifest string
+	cfg      *acpConfig
+	f        *acpFlags
+	r        *acpRunner
+	out      *streamSink
+	inW      *io.PipeWriter
+	logs     *logRecorder
+	mu       sync.Mutex
+	hits     int
+}
+
+func accArtifactAdapterScript(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$HOME/received.log"
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' ;;
+    *'"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sid-acc-403"}}\n' ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newAccArtifactFixture(t *testing.T) *accArtifactFixture {
+	t.Helper()
+	isolateColabState(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BRIDGE_ARTIFACT_BREAKER", filepath.Join(home, "artifact-breaker.json"))
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(home, "sessions"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
+	t.Setenv("BRIDGE_ABNORMAL_CLOSE_RETRIES", "0")
+	t.Setenv("BRIDGE_DISPATCH_DEFER", "off")
+	t.Setenv("BRIDGE_COLDSTART", "on")
+	t.Setenv("BRIDGE_LANE_ID", "lane-artifact-403-acceptance")
+
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote-work")
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	adapter := filepath.Join(root, "bin", "acc-artifact-adapter.sh")
+	accArtifactAdapterScript(t, adapter)
+
+	unicorn := newFakeLease(t, "unicorn", root)
+	fallback := newFakeLease(t, "fallback", root)
+
+	fx := &accArtifactFixture{
+		root: root, home: home, adapter: adapter, remote: remote,
+		unicorn: unicorn, fallback: fallback, logs: &logRecorder{},
+	}
+	artifactSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fx.mu.Lock()
+		fx.hits++
+		fx.mu.Unlock()
+		http.Error(w, "artifact bucket denied", http.StatusForbidden)
+	}))
+	t.Cleanup(artifactSrv.Close)
+	fx.artifact = artifactSrv
+
+	// Production shape: unicorn's fs/stat does not have the declared adapter,
+	// forcing artifact.Ensure; its download URL returns 403.
+	// The fallback server shares the fixture filesystem and sees the adapter.
+	targetURL := unicorn.ts.URL
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/fs/stat" && r.URL.Query().Get("path") == adapter {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"exists":false,"path":%q}`, adapter)
+			return
+		}
+		rp := httputil.NewSingleHostReverseProxy(mustParseURL(t, targetURL))
+		rp.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	fx.proxy = proxy
+
+	cfgPath := writeBackends(t, []map[string]any{
+		{"name": "unicorn", "url": proxy.URL, "kind": "resident", "token": "tok", "priority": 100, "session": true, "exec": true, "max_concurrent": 4},
+		{"name": "fallback", "url": fallback.ts.URL, "kind": "resident", "token": "tok", "priority": 50, "session": true, "exec": true, "max_concurrent": 4},
+	})
+	fx.cfgPath = cfgPath
+
+	manifestPath := filepath.Join(root, "artifacts.json")
+	manifest := map[string]any{
+		"version": 1, "cache_dir": filepath.Join(root, "artifact-cache"),
+		"artifacts": []map[string]any{{
+			"name": "acc-artifact-adapter", "url": artifactSrv.URL + "/adapter", "sha256": strings.Repeat("a", 64),
+			"dest": adapter, "kind": "file", "mode": "0755", "provides": []string{adapter},
+		}},
+	}
+	rawManifest, _ := json.Marshal(manifest)
+	if err := os.WriteFile(manifestPath, rawManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fx.manifest = manifestPath
+
+	rt, err := router.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &acpConfig{
+		rt: rt, trace: "trace-acc-artifact-403", tasksPath: filepath.Join(root, "tasks.jsonl"),
+		agent: "pi", remoteCwd: remote, localCwd: remote, policy: acpPolicy(),
+	}
+	f := &acpFlags{
+		backend: "unicorn", cfgPath: cfgPath, adapter: adapter, syncMode: "none",
+		ensure: true, artifactsPath: manifestPath, verbose: false,
+	}
+	fx.cfg, fx.f = cfg, f
+	mgr := sched.NewManager(cfg.policy, sched.OpenStore(""))
+	r := newAcpRunner(f, cfg, mgr, nil, time.Time{}, nil)
+	r.logf = fx.logs.logf
+	fx.r = r
+	r.opts = preflight.Options{Want: "unicorn", NeedSession: true, Agent: "pi", EstMB: 200, RemoteOnly: true}
+	fx.out = &streamSink{}
+	inR, inW := io.Pipe()
+	fx.inW = inW
+	r.setupIO(inR, fx.out)
+	return fx
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// run executes one synthetic dispatch with the production explicit-backend
+// shape (-backend unicorn). On fixed code the artifact 403 writes a short
+// breaker and runTargets reselects + completes on fallback.
+func (fx *accArtifactFixture) run(t *testing.T) (code int, fatal string) {
+	t.Helper()
+	plan, err := preflight.PreflightOne(context.Background(), fx.cfg.rt, fx.r.mgr, "unicorn", fx.r.opts)
+	if err != nil || !plan.OK() {
+		t.Fatalf("initial unicorn preflight not OK: err=%v rejected=%s", err, plan.RejectedText())
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		code, fatal = fx.r.runTargets([]preflight.Target{plan.Target}, "")
+	}()
+	write := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(fx.inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	if !fx.out.waitFor(t, `"id":1`, 5*time.Second) {
+		t.Fatalf("initialize not answered: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	write(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, fx.remote))
+	deadline := time.After(15 * time.Second)
+	for !strings.Contains(fx.out.String(), `"sessionId":"sid-acc-403"`) {
+		select {
+		case <-done:
+			if !strings.Contains(fx.out.String(), `"sessionId":"sid-acc-403"`) {
+				return code, fatal
+			}
+			_ = fx.inW.Close()
+			<-done
+			return code, fatal
+		case <-deadline:
+			fx.unicorn.kill()
+			fx.fallback.kill()
+			t.Fatalf("dispatch did not complete on fallback: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	_ = fx.inW.Close()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		fx.unicorn.kill()
+		fx.fallback.kill()
+		t.Fatalf("runTargets did not finish: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	return code, fatal
+}
+
+func (fx *accArtifactFixture) artifactHits() int {
+	fx.mu.Lock()
+	defer fx.mu.Unlock()
+	return fx.hits
+}
+
+func leaseSessionNew(t *testing.T, l *fakeLease) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(l.home, "received.log"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), `"session/new"`)
+}
+
+func assertArtifact403Recovered(t *testing.T, fx *accArtifactFixture, code int, fatal string) {
+	t.Helper()
+	if code != 0 || fatal != "" {
+		t.Fatalf("artifact 403 did not switch backend cleanly: code=%d fatal=%q out=%s logs=%s",
+			code, fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if fx.artifactHits() == 0 {
+		t.Fatalf("fixture never hit artifact 403 URL: logs=%s", strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if got := leaseSessionNew(t, fx.unicorn); got != 0 {
+		t.Fatalf("artifact-broken unicorn received session/new %d times, want 0", got)
+	}
+	if got := leaseSessionNew(t, fx.fallback); got != 1 {
+		t.Fatalf("fallback received session/new %d times, want 1; logs=%s",
+			got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	outLogs := fx.out.String() + "\n" + strings.Join(fx.logs.snapshot(), "\n")
+	if strings.Contains(outLogs, "cancelled") {
+		t.Fatalf("external cancelled observed: %s", outLogs)
+	}
+	if !strings.Contains(strings.Join(fx.logs.snapshot(), "\n"), "ARTIFACT-BREAKER") {
+		t.Fatalf("missing short breaker / switch evidence: %s", strings.Join(fx.logs.snapshot(), "\n"))
+	}
+}
+
+func TestAcceptanceArtifact403SwitchesResidentBackend(t *testing.T) {
+	fx := newAccArtifactFixture(t)
+	code, fatal := fx.run(t)
+	assertArtifact403Recovered(t, fx, code, fatal)
+}
+
+func TestAcceptanceArtifact403TwentyConsecutive(t *testing.T) {
+	for i := 1; i <= 20; i++ {
+		fx := newAccArtifactFixture(t)
+		code, fatal := fx.run(t)
+		assertArtifact403Recovered(t, fx, code, fatal)
+		t.Logf("ARTIFACT403-ROUND %d/20 backend=fallback external_cancelled=0", i)
+	}
+}

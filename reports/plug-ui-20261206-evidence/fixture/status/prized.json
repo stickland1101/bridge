@@ -1,0 +1,35 @@
+{
+ "provider": "prized",
+ "kind": "resident",
+ "updated_at": 1796497955,
+ "backends": [
+  {
+   "name": "prized-a",
+   "state": "healthy",
+   "health_ok": true,
+   "load": 0.31,
+   "mem_pct": 44.0,
+   "sessions": {
+    "active": 1,
+    "max": 6
+   },
+   "lease": null,
+   "balance": {
+    "amount": 88.5,
+    "currency": "USD",
+    "runway_h": 210
+   },
+   "region": "cn-shanghai",
+   "size": "4c8g",
+   "instance_id": "i-prized-001"
+  }
+ ],
+ "events": [
+  {
+   "ts": 1796497655,
+   "event": "onboard",
+   "backend": "prized-a",
+   "detail": "prized onboarded (fixture)"
+  }
+ ]
+}

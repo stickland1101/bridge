@@ -1,0 +1,33 @@
+[Unit]
+Description=bridge G-path self-check probe (dispatch/cred/insteadOf/four-repo read)
+Documentation=https://github.com/stickland1101/bridge
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# 定时 G 通路轻探针（deploy/path-selfcheck.py v2，schema path-selfcheck/v2）：
+#   - 只读核 insteadOf rewrite、credential.helper 可执行、7 把 BRIDGE_CRED_*
+#     的名称/长度/有效期（绝不输出值）；spawn 证据要求外部 dispatches.jsonl
+#     started 条目足够新（仅 env 不够）；四仓 ls-remote（bridge / colab-lab /
+#     one-agent / newapi）只读；转录增长靠探针自有 snapshot 小文件。
+#   - 三态 PASS/FAIL/UNKNOWN：UNKNOWN 不推进；非主仓精确 scope 401/403 记
+#     UNKNOWN。任何 FAIL 时 exit 1，并调用 P0 lane_notify 桥入账。
+#   - 凭据由 capability broker/派发注入；本 unit 仅交付，不在本分支安装/启用。
+#   - 安装/回滚（主会话执行，见 deploy/path-selfcheck-timer.sh）：
+#       sudo bash deploy/path-selfcheck-timer.sh install
+#       sudo bash deploy/path-selfcheck-timer.sh rollback
+#     安装脚本会把 ExecStart 的 %h/bridge 渲染为实际 checkout 路径并先跑
+#     systemd-analyze verify；验收见 deploy/path-selfcheck-timer-accept.sh。
+#   - P0 出口：在 /etc/bridge/path-selfcheck.env 配置
+#       PATH_SELFCHECK_P0_NOTIFY_CMD=<lane_notify bridge command>
+#     （等价于 --p0-notify-cmd）；未配置时报告 p0_notify=UNKNOWN，不伪报入账。
+#   - 可选转录根/状态覆盖：PATH_SELFCHECK_TRANSCRIPT_ROOT /
+#     PATH_SELFCHECK_TRANSCRIPT_STATE（默认见脚本头注释）。
+EnvironmentFile=-/etc/bridge/path-selfcheck.env
+ExecStart=/usr/bin/python3 %h/bridge/deploy/path-selfcheck.py --broker-url https://code.stickland.top/v1/cred --timeout 15
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,383 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/preflight"
+	"github.com/stickland1101/bridge/internal/router"
+	"github.com/stickland1101/bridge/internal/sched"
+)
+
+// Injected by scripts/acceptance-spawn-probe-failed-failover-20261220.sh.
+// Synthetic production shape: resident unicom artifact fetch returns HTTP 403,
+// colab is healthy. Old code fails artifact_failed without switching candidate
+// (codeg surfaces cancelled); fixed code opens the short artifact breaker,
+// switches to colab and establishes the session there.
+type accFailoverFixture struct {
+	root         string
+	home         string
+	adapter      string
+	remote       string
+	unicom       *fakeLease
+	colab        *fakeLease
+	unicomProxy  *httptest.Server
+	colabProxy   *httptest.Server
+	artifact     *httptest.Server
+	backendCfg   string
+	artifactMan  string
+	colabMissing atomic.Bool
+	cfg          *acpConfig
+	f            *acpFlags
+	r            *acpRunner
+	out          *streamSink
+	inW          *io.PipeWriter
+	logs         *logRecorder
+	mu           sync.Mutex
+	artifactHits int
+}
+
+func accFailoverAdapterScript(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$HOME/received.log"
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' ;;
+    *'"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sid-acc-failover-colab"}}\n' ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func accFailoverColabHealth() client.Health {
+	return client.Health{
+		OK: true, Name: "colab", Session: true,
+		Active: 0, MaxJobs: 4, Sessions: 0, MaxSessions: 4,
+		MemTotalMB: 12000, MemAvailMB: 10000, Load1: 0.1, CPU: 2,
+		RuntimeKind: "colab", RuntimeID: "lease-acc-colab",
+		LeaseStatus: "active", LeaseExpiresAt: time.Now().Add(3 * time.Hour).Unix(),
+	}
+}
+
+func newAccFailoverFixture(t *testing.T) *accFailoverFixture {
+	t.Helper()
+	isolateColabState(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BRIDGE_ARTIFACT_BREAKER", filepath.Join(home, "artifact-breaker.json"))
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(home, "sessions"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
+	t.Setenv("BRIDGE_ABNORMAL_CLOSE_RETRIES", "0")
+	t.Setenv("BRIDGE_DISPATCH_DEFER", "off")
+	t.Setenv("BRIDGE_COLDSTART", "on")
+	t.Setenv("BRIDGE_LANE_ID", "lane-spawn-failover-acceptance")
+
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote-work")
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	adapter := filepath.Join(root, "bin", "acc-failover-adapter.sh")
+	accFailoverAdapterScript(t, adapter)
+
+	unicom := newFakeLease(t, "unicom", root)
+	colab := newFakeLease(t, "colab", root)
+	fx := &accFailoverFixture{
+		root: root, home: home, adapter: adapter, remote: remote,
+		unicom: unicom, colab: colab, logs: &logRecorder{},
+	}
+
+	artifactSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fx.mu.Lock()
+		fx.artifactHits++
+		fx.mu.Unlock()
+		http.Error(w, "artifact bucket denied", http.StatusForbidden)
+	}))
+	t.Cleanup(artifactSrv.Close)
+	fx.artifact = artifactSrv
+
+	// unicom cannot see the declared adapter, forcing artifact ensure -> 403.
+	unicomURL := mustAccParseURL(t, unicom.ts.URL)
+	unicomProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/fs/stat" && r.URL.Query().Get("path") == adapter {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"exists":false,"path":%q}`, adapter)
+			return
+		}
+		httputil.NewSingleHostReverseProxy(unicomURL).ServeHTTP(w, r)
+	}))
+	t.Cleanup(unicomProxy.Close)
+	fx.unicomProxy = unicomProxy
+
+	// colab healthy; optionally force its artifact stat missing for all-fail.
+	colabURL := mustAccParseURL(t, colab.ts.URL)
+	colabMode := filepath.Join(root, "colab-health.json")
+	colabHealthRaw, _ := json.Marshal(accFailoverColabHealth())
+	colabProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(colabHealthRaw)
+			return
+		}
+		if r.URL.Path == "/v1/fs/stat" && r.URL.Query().Get("path") == adapter && fx.colabMissing.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"exists":false,"path":%q}`, adapter)
+			return
+		}
+		httputil.NewSingleHostReverseProxy(colabURL).ServeHTTP(w, r)
+	}))
+	t.Cleanup(colabProxy.Close)
+	fx.colabProxy = colabProxy
+
+	cfgPath := writeBackends(t, []map[string]any{
+		{"name": "unicom", "url": unicomProxy.URL, "kind": "resident", "token": "tok", "priority": 100, "session": true, "exec": true, "max_concurrent": 4},
+		{"name": "colab", "url": colabProxy.URL, "kind": "colab", "token": "tok", "priority": 50, "session": true, "exec": true, "max_concurrent": 4},
+	})
+	_ = colabMode
+	fx.backendCfg = cfgPath
+
+	manifestPath := filepath.Join(root, "artifacts.json")
+	manifest := map[string]any{
+		"version": 1, "cache_dir": filepath.Join(root, "artifact-cache"),
+		"artifacts": []map[string]any{{
+			"name": "acc-failover-adapter", "url": artifactSrv.URL + "/adapter", "sha256": strings.Repeat("c", 64),
+			"dest": adapter, "kind": "file", "mode": "0755", "provides": []string{adapter},
+		}},
+	}
+	rawManifest, _ := json.Marshal(manifest)
+	if err := os.WriteFile(manifestPath, rawManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fx.artifactMan = manifestPath
+
+	rt, err := router.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &acpConfig{
+		rt: rt, trace: "trace-acc-spawn-failover", tasksPath: filepath.Join(root, "tasks.jsonl"),
+		agent: "pi", remoteCwd: remote, localCwd: remote, policy: acpPolicy(),
+	}
+	f := &acpFlags{
+		backend: "unicom", cfgPath: cfgPath, adapter: adapter, syncMode: "none",
+		ensure: true, artifactsPath: manifestPath, verbose: false,
+	}
+	fx.cfg, fx.f = cfg, f
+	mgr := sched.NewManager(cfg.policy, sched.OpenStore(""))
+	r := newAcpRunner(f, cfg, mgr, nil, time.Time{}, nil)
+	r.logf = fx.logs.logf
+	fx.r = r
+	r.opts = preflight.Options{Want: "unicom", NeedSession: true, Agent: "pi", EstMB: 200, RemoteOnly: true}
+	fx.out = &streamSink{}
+	inR, inW := io.Pipe()
+	fx.inW = inW
+	r.setupIO(inR, fx.out)
+	return fx
+}
+
+func mustAccParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// dispatch runs one synthetic explicit -backend unicom spawn. If expectSession
+// is false it only waits for initialize and runTargets termination.
+func (fx *accFailoverFixture) dispatch(t *testing.T, expectSession bool) (code int, fatal string) {
+	t.Helper()
+	plan, err := preflight.PreflightOne(context.Background(), fx.cfg.rt, fx.r.mgr, "unicom", fx.r.opts)
+	if err != nil || !plan.OK() {
+		t.Fatalf("initial unicom preflight not OK: err=%v rejected=%s", err, plan.RejectedText())
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		code, fatal = fx.r.runTargets([]preflight.Target{plan.Target}, "")
+	}()
+	write := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(fx.inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	if !expectSession {
+		write(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, fx.remote))
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			fx.unicom.kill()
+			fx.colab.kill()
+			t.Fatalf("runTargets did not finish: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		}
+		_ = fx.inW.Close()
+		return code, fatal
+	}
+	if !fx.out.waitFor(t, `"id":1`, 5*time.Second) {
+		t.Fatalf("initialize not answered: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	write(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, fx.remote))
+	deadline := time.After(15 * time.Second)
+	for !strings.Contains(fx.out.String(), `"sessionId":"sid-acc-failover-colab"`) {
+		select {
+		case <-done:
+			if !strings.Contains(fx.out.String(), `"sessionId":"sid-acc-failover-colab"`) {
+				_ = fx.inW.Close()
+				return code, fatal
+			}
+			_ = fx.inW.Close()
+			<-done
+			return code, fatal
+		case <-deadline:
+			fx.unicom.kill()
+			fx.colab.kill()
+			t.Fatalf("dispatch did not complete on colab: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	_ = fx.inW.Close()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		fx.unicom.kill()
+		fx.colab.kill()
+		t.Fatalf("runTargets did not finish: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	return code, fatal
+}
+
+func (fx *accFailoverFixture) artifactHitCount() int {
+	fx.mu.Lock()
+	defer fx.mu.Unlock()
+	return fx.artifactHits
+}
+
+func accLeaseSessionNew(t *testing.T, l *fakeLease) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(l.home, "received.log"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), `"session/new"`)
+}
+
+func accAssertResident403LandedOnColab(t *testing.T, fx *accFailoverFixture, code int, fatal string) {
+	t.Helper()
+	if code != 0 || fatal != "" {
+		t.Fatalf("resident 403 did not fail over to colab: code=%d fatal=%q out=%s logs=%s",
+			code, fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if fx.artifactHitCount() == 0 {
+		t.Fatalf("synthetic resident artifact 403 endpoint never hit")
+	}
+	if got := accLeaseSessionNew(t, fx.unicom); got != 0 {
+		t.Fatalf("artifact-broken unicom received session/new %d times, want 0", got)
+	}
+	if got := accLeaseSessionNew(t, fx.colab); got != 1 {
+		t.Fatalf("healthy colab received session/new %d times, want 1; logs=%s",
+			got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	outLogs := fx.out.String() + "\n" + strings.Join(fx.logs.snapshot(), "\n")
+	if strings.Contains(outLogs, "cancelled") {
+		t.Fatalf("unexpected external cancelled: %s", outLogs)
+	}
+	if !strings.Contains(strings.Join(fx.logs.snapshot(), "\n"), "ARTIFACT-BREAKER-SWITCH") ||
+		!strings.Contains(strings.Join(fx.logs.snapshot(), "\n"), "from=unicom to=colab") {
+		t.Fatalf("missing breaker switch evidence: %s", strings.Join(fx.logs.snapshot(), "\n"))
+	}
+}
+
+func TestAcceptanceSpawnResident403FailsOverToColab(t *testing.T) {
+	fx := newAccFailoverFixture(t)
+	code, fatal := fx.dispatch(t, true)
+	accAssertResident403LandedOnColab(t, fx, code, fatal)
+	raw, err := os.ReadFile(filepath.Join(fx.home, "artifact-breaker.json"))
+	if err != nil {
+		t.Fatalf("read artifact breaker: %v", err)
+	}
+	var st struct {
+		Backends map[string]struct {
+			TTLSeconds int `json:"ttl_s"`
+		} `json:"backends"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("parse artifact breaker: %v (%s)", err, raw)
+	}
+	got := st.Backends["unicom"].TTLSeconds
+	if got < 60 || got > 180 {
+		t.Fatalf("artifact breaker ttl_s=%d, want minute-level short breaker (60..180), not 300s slot cap", got)
+	}
+}
+
+func TestAcceptanceSpawnResident403BreakerSkipsSecondSpawn(t *testing.T) {
+	fx := newAccFailoverFixture(t)
+	code, fatal := fx.dispatch(t, true)
+	accAssertResident403LandedOnColab(t, fx, code, fatal)
+	before := fx.artifactHitCount()
+	targets, rejected := remoteTargets(fx.cfg.rt, context.Background(), "unicom", fx.r.opts, false, "trace-acc-breaker-second")
+	if len(targets) != 1 || targets[0].Backend.Name != "colab" {
+		t.Fatalf("second spawn selection targets=%v, want only colab; rejected=%s", targets, rejected)
+	}
+	if !strings.Contains(rejected, "artifact_breaker_open backend=unicom") {
+		t.Fatalf("second spawn rejected missing breaker reason: %s", rejected)
+	}
+	if fx.artifactHitCount() != before {
+		t.Fatalf("second spawn selection re-hit broken artifact: before=%d after=%d", before, fx.artifactHitCount())
+	}
+}
+
+func TestAcceptanceAllCandidates403FatalAfterTryingAll(t *testing.T) {
+	fx := newAccFailoverFixture(t)
+	fx.colabMissing.Store(true)
+	code, fatal := fx.dispatch(t, false)
+	if code == 0 || fatal == "" {
+		t.Fatalf("all candidates 403 must be fatal, got code=%d fatal=%q out=%s logs=%s",
+			code, fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if fx.artifactHitCount() < 2 {
+		t.Fatalf("all candidates 403 artifact hit=%d, want >=2 (unicom then colab)", fx.artifactHitCount())
+	}
+	if got := accLeaseSessionNew(t, fx.unicom); got != 0 {
+		t.Fatalf("unicom session/new=%d, want 0", got)
+	}
+	if got := accLeaseSessionNew(t, fx.colab); got != 0 {
+		t.Fatalf("colab session/new=%d, want 0", got)
+	}
+	if !strings.Contains(fatal, "工件准备失败") && !strings.Contains(fatal, "artifact") {
+		t.Fatalf("fatal lacks artifact failure detail: %q", fatal)
+	}
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if !strings.Contains(logs, "ARTIFACT-BREAKER-OPEN trace=trace-acc-spawn-failover backend=unicom") ||
+		!strings.Contains(logs, "ARTIFACT-BREAKER-OPEN trace=trace-acc-spawn-failover backend=colab") {
+		t.Fatalf("both backends should open short breaker before fatal: %s", logs)
+	}
+}

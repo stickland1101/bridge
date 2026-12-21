@@ -1,0 +1,317 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stickland1101/bridge/internal/preflight"
+	"github.com/stickland1101/bridge/internal/sched"
+	"github.com/stickland1101/bridge/internal/server"
+)
+
+// Injected by scripts/acceptance-spawn-fatal-failover-all-20261220.sh.
+// Synthetic executor returns the production 503 busy shape during MCP tunnel
+// prepare. Single candidate must backoff+retry (not fatal/cancel); two
+// candidates must switch to the second candidate on the first transient 503.
+type acc503Lease struct {
+	lease    *fakeLease
+	failLeft atomic.Int32
+	always   atomic.Bool
+	hits     atomic.Int32
+}
+
+func newAcc503Lease(t *testing.T, name, root string, fail int32, always bool) *acc503Lease {
+	t.Helper()
+	home := filepath.Join(root, "home-"+name)
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := server.Config{
+		Name: name, Token: "tok", AllowedRoots: []string{root, "/tmp"},
+		MaxJobs: 4, MaxSessions: 4, AllowSession: true,
+		SessionDetachGrace: 30 * time.Second,
+		OrphanScanInterval: -1,
+		ChildHome:          home,
+	}
+	srv := server.New(cfg)
+	orig := srv.Handler()
+	al := &acc503Lease{lease: &fakeLease{name: name, srv: srv, home: home}}
+	al.failLeft.Store(fail)
+	al.always.Store(always)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		al.hits.Add(1)
+		// The production failure is the MCP tunnel secret upload 503 busy;
+		// scope the synthetic executor busy response to that PUT so unrelated
+		// probes/checkout operations cannot consume the fault budget.
+		isTunnelOp := r.URL.Path == "/v1/fs/put"
+		busy := isTunnelOp && al.always.Load()
+		if isTunnelOp && !busy && al.failLeft.Add(-1) >= 0 {
+			busy = true
+		}
+		if busy {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		orig.ServeHTTP(w, r)
+	}))
+	al.lease.ts = ts
+	al.lease.backend.URL = ts.URL
+	al.lease.backend.Token = "tok"
+	al.lease.backend.Name = name
+	al.lease.target = preflight.Target{
+		Backend: al.lease.backend,
+		Lease:   sched.ColabLease{Backend: name},
+		Reason:  name + " ok",
+	}
+	t.Cleanup(func() {
+		srv.Close()
+		ts.CloseClientConnections()
+		ts.Close()
+	})
+	return al
+}
+
+type acc503Fixture struct {
+	root   string
+	home   string
+	remote string
+	cfg    *acpConfig
+	f      *acpFlags
+	r      *acpRunner
+	out    *streamSink
+	inR    *io.PipeReader
+	inW    *io.PipeWriter
+	logs   *logRecorder
+	mu     sync.Mutex
+}
+
+func acc503AdapterScript(t *testing.T, path string, sid string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$HOME/received.log"
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' ;;
+    *'"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"` + sid + `"}}\n' ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newAcc503Fixture(t *testing.T, sid string) *acc503Fixture {
+	t.Helper()
+	isolateColabState(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BRIDGE_ARTIFACT_BREAKER", filepath.Join(home, "artifact-breaker.json"))
+	t.Setenv("BRIDGE_SPAWN_BREAKER", filepath.Join(home, "spawn-breaker.json"))
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(home, "sessions"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
+	t.Setenv("BRIDGE_ABNORMAL_CLOSE_RETRIES", "0")
+	t.Setenv("BRIDGE_DISPATCH_DEFER", "off")
+	t.Setenv("BRIDGE_DISPATCH_RECHECK", "50ms")
+	t.Setenv("BRIDGE_DISPATCH_WAIT", "4s")
+	t.Setenv("BRIDGE_COLDSTART", "on")
+	t.Setenv("BRIDGE_LANE_ID", "lane-spawn-503-acceptance")
+
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote-work")
+	readyCheckout(t, remote)
+	adapter := filepath.Join(root, "bin", "acc-503-adapter.sh")
+	acc503AdapterScript(t, adapter, sid)
+	secret := filepath.Join(root, "mcp-secret")
+	if err := os.WriteFile(secret, []byte("0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fx := &acc503Fixture{
+		root: root, home: home, remote: remote, logs: &logRecorder{},
+	}
+	cfg := &acpConfig{
+		trace: "trace-acc-spawn-503", tasksPath: filepath.Join(root, "tasks.jsonl"),
+		agent: "pi", remoteCwd: remote, localCwd: remote, policy: acpPolicy(),
+	}
+	f := &acpFlags{
+		adapter: adapter, syncMode: "none", mcpTunnel: true,
+		mcpURL: "wss://example.test/v1/mcp", mcpSecret: secret,
+		mcpWrapper: "/usr/local/bin/codeg-mcp", verbose: false,
+	}
+	fx.cfg, fx.f = cfg, f
+	mgr := sched.NewManager(cfg.policy, sched.OpenStore(""))
+	fx.r = newAcpRunner(f, cfg, mgr, nil, time.Time{}, nil)
+	fx.r.logf = fx.logs.logf
+	fx.r.opts = preflight.Options{NeedSession: true, Agent: "pi", EstMB: 200, RemoteOnly: true}
+	fx.out = &streamSink{}
+	fx.inR, fx.inW = io.Pipe()
+	fx.r.setupIO(fx.inR, fx.out)
+	return fx
+}
+
+func (fx *acc503Fixture) dispatch(t *testing.T, targets []preflight.Target) (int, string) {
+	t.Helper()
+	done := make(chan struct{})
+	var code int
+	var fatal string
+	go func() {
+		defer close(done)
+		code, fatal = fx.r.runTargets(targets, "")
+	}()
+	write := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(fx.inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	write(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[{"name":"codeg-mcp","command":"/usr/local/bin/codeg-mcp"}]}}`, fx.remote))
+	deadline := time.After(15 * time.Second)
+	for !strings.Contains(fx.out.String(), `"sessionId"`) {
+		select {
+		case <-done:
+			_ = fx.inW.Close()
+			return code, fatal
+		case <-deadline:
+			_ = fx.inW.Close()
+			t.Fatalf("runTargets did not answer session/new: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	_ = fx.inW.Close()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("runTargets did not finish after session start: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	return code, fatal
+}
+
+func acc503SessionNew(t *testing.T, l *fakeLease) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(l.home, "received.log"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), `"session/new"`)
+}
+
+func acc503DecisionLog(t *testing.T, fx *acc503Fixture) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(fx.cfg.tasksPath), "dispatch-decision.log"))
+	if err != nil {
+		t.Fatalf("read dispatch decision log: %v", err)
+	}
+	return string(raw)
+}
+
+func TestAcceptanceSpawnSingleCandidate503BusyBacksOffAndRetries(t *testing.T) {
+	fx := newAcc503Fixture(t, "sid-acc-single-503")
+	single := newAcc503Lease(t, "unicom", fx.root, 1, false)
+	code, fatal := fx.dispatch(t, []preflight.Target{single.lease.target})
+	if code != 0 || fatal != "" {
+		t.Fatalf("single candidate 503 busy must backoff/retry, not fatal: code=%d fatal=%q out=%s logs=%s",
+			code, fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if !strings.Contains(fx.out.String(), `"sessionId":"sid-acc-single-503"`) {
+		t.Fatalf("session did not start after transient 503 recovery: out=%s", fx.out.String())
+	}
+	if got := acc503SessionNew(t, single.lease); got != 1 {
+		t.Fatalf("single candidate session/new=%d, want 1; logs=%s", got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if single.hits.Load() < 2 {
+		t.Fatalf("busy executor should be retried after backoff, hits=%d", single.hits.Load())
+	}
+	dec := acc503DecisionLog(t, fx)
+	if !strings.Contains(dec, "outcome=queue") || !strings.Contains(dec, "error_code=mcp_tunnel_failed") ||
+		!strings.Contains(dec, "reason=") || !strings.Contains(dec, "transient") {
+		t.Fatalf("dispatch-decision must record queue + reason for single-candidate transient failure: %s", dec)
+	}
+	outLogs := fx.out.String() + "\n" + dec + "\n" + strings.Join(fx.logs.snapshot(), "\n")
+	if strings.Contains(outLogs, "outcome=fatal") || strings.Contains(outLogs, "cancelled") {
+		t.Fatalf("transient 503 must not fatal/cancel session: %s", outLogs)
+	}
+	if !strings.Contains(outLogs, "SPAWN-BREAKER") && !strings.Contains(outLogs, "spawn_breaker") {
+		t.Fatalf("short breaker evidence missing: %s", outLogs)
+	}
+}
+
+func TestAcceptanceSpawnTwoCandidatesFirst503BusyLandsSecond(t *testing.T) {
+	fx := newAcc503Fixture(t, "sid-acc-second-503")
+	first := newAcc503Lease(t, "unicom", fx.root, 0, true)
+	second := newAcc503Lease(t, "colab", fx.root, 0, false)
+	code, fatal := fx.dispatch(t, []preflight.Target{first.lease.target, second.lease.target})
+	if code != 0 || fatal != "" {
+		t.Fatalf("two candidates with first 503 busy must land second: code=%d fatal=%q out=%s logs=%s",
+			code, fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if !strings.Contains(fx.out.String(), `"sessionId":"sid-acc-second-503"`) {
+		t.Fatalf("session did not land on second candidate: out=%s", fx.out.String())
+	}
+	if got := acc503SessionNew(t, first.lease); got != 0 {
+		t.Fatalf("busy first candidate session/new=%d, want 0", got)
+	}
+	if got := acc503SessionNew(t, second.lease); got != 1 {
+		t.Fatalf("healthy second candidate session/new=%d, want 1; logs=%s", got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	dec := acc503DecisionLog(t, fx)
+	if !strings.Contains(dec, "outcome=next") || !strings.Contains(dec, "error_code=mcp_tunnel_failed") ||
+		!strings.Contains(dec, "backend=unicom") || !strings.Contains(dec, "reason=") {
+		t.Fatalf("dispatch-decision must record next + reason for first candidate 503: %s", dec)
+	}
+	raw, err := os.ReadFile(filepath.Join(fx.home, "spawn-breaker.json"))
+	if err != nil {
+		t.Fatalf("short spawn breaker not persisted: %v", err)
+	}
+	if !strings.Contains(string(raw), "unicom") {
+		t.Fatalf("short spawn breaker missing failed backend: %s", raw)
+	}
+}
+
+func TestAcceptanceSpawn503BreakerSkipsSecondSpawn(t *testing.T) {
+	fx := newAcc503Fixture(t, "sid-acc-skip-503")
+	first := newAcc503Lease(t, "unicom", fx.root, 0, true)
+	second := newAcc503Lease(t, "colab", fx.root, 0, false)
+	code, fatal := fx.dispatch(t, []preflight.Target{first.lease.target, second.lease.target})
+	if code != 0 || fatal != "" {
+		t.Fatalf("first spawn failed: code=%d fatal=%q logs=%s", code, fatal, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	// Simulate another spawn selecting the same candidate list: the short
+	// breaker should skip the transiently failing first candidate.
+	firstHits := first.hits.Load()
+	fx2 := newAcc503Fixture(t, "sid-acc-skip-503-2")
+	// new fixture has a new HOME/breaker; carry breaker state into fx2 by
+	// copying the persisted file, then run targets with original URLs.
+	raw, err := os.ReadFile(filepath.Join(fx.home, "spawn-breaker.json"))
+	if err != nil {
+		t.Fatalf("read spawn breaker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fx2.home, "spawn-breaker.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code2, fatal2 := fx2.dispatch(t, []preflight.Target{first.lease.target, second.lease.target})
+	if code2 != 0 || fatal2 != "" {
+		t.Fatalf("second spawn failed: code=%d fatal=%q logs=%s", code2, fatal2, strings.Join(fx2.logs.snapshot(), "\n"))
+	}
+	if first.hits.Load() != firstHits && !strings.Contains(strings.Join(fx2.logs.snapshot(), "\n"), "SPAWN-BREAKER-SKIP") {
+		t.Fatalf("breaker should skip first candidate before dialing; hits before=%d after=%d logs=%s",
+			firstHits, first.hits.Load(), strings.Join(fx2.logs.snapshot(), "\n"))
+	}
+}

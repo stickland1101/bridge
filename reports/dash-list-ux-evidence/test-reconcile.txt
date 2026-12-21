@@ -1,0 +1,18 @@
+# 双侧 go test 对账（baseline main 2473104 vs 分支 feat/dash-list-ux-20261205）
+
+## baseline: /work/dash-base @ 2473104 docs(merge-2939): deploy car — GHCR digests, acp-remote sha f4440120, ACP smoke, blockers (PARTIAL)
+ok 包数: 47
+FAIL 行: 0
+
+## 分支: /work/dash-listux @ f161a42 test(dash): 固定列表体验锚点（折叠/分页/叠行/按需渲染）
+ok 包数: 47
+FAIL 行: 0
+
+## 失败集对称差
+base-fail: (空)
+branch-fail: (空)
+symdiff 行数: 0
+
+## 过程记录：一次内部 flake（非分支引入）
+--- FAIL: TestOrphanScanMaxKillsTruncates (0.01s)
+首轮全量跑出 internal/server/TestOrphanScanMaxKillsTruncates；该用例在 base 与分支单跑各 3 次均 ok，两包级重跑（27s）均 ok，随后分支全量重跑 0 FAIL。判定为全量并发下的已知 flake，与 page.go 改动无关。

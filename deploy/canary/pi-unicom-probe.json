@@ -1,0 +1,51 @@
+{
+  "schema": "bridge-canary-entry/v1",
+  "id": "pi-unicom-probe",
+  "production": false,
+  "purpose": "定点验证 pi-remote 在 unicom-win（原生 Windows，无 WSL2）上的 backend/path 准入；不是生产 agent，不并入 routing.order 或生产 backends.json。",
+  "codegAgent": {
+    "registryId": "pi-unicom-probe",
+    "name": "Pi Unicom Probe (canary)",
+    "description": "CANARY ONLY: pi-remote pinned to unicom-win with native Windows paths and no fallback.",
+    "distributionKind": "binary",
+    "source": "registry",
+    "supportsMcp": true,
+    "spec": {
+      "binary": {
+        "linux-x86_64": {
+          "archive": "http://127.0.0.1:18766/acp-remote.tar.gz",
+          "cmd": "./acp-remote",
+          "args": [
+            "-backend", "unicom-win",
+            "-cwd", "C:\\work",
+            "-adapter", "C:\\work\\pi-acp-pkg.cjs",
+            "-set", "HOME=C:\\work\\.home",
+            "-log"
+          ],
+          "env": {
+            "ACP_REMOTE_ENV_FILE": "/home/collin/.config/bridge/acp-remote.env",
+            "BRIDGE_CONFIG": "/home/collin/.config/bridge/canary/backends-unicom-win.json"
+          },
+          "sha256": "<acp-remote-tarball-sha256>"
+        }
+      }
+    }
+  },
+  "backendAlias": {
+    "comment": "CANARY ONLY: 写在 canary 的 BRIDGE_CONFIG 里，绝不写进生产 backends.json / sched.json routing.order。",
+    "name": "unicom-win",
+    "url": "http://127.0.0.1:19024",
+    "kind": "resident",
+    "token_file": "~/.config/bridge/unicom.token",
+    "priority": 200,
+    "session": true,
+    "exec": true,
+    "max_concurrent": 4,
+    "allowed_roots": {
+      "unicom-win": [
+        "C:\\work",
+        "C:\\Windows\\Temp"
+      ]
+    }
+  }
+}

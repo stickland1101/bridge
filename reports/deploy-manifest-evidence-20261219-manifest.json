@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "created_at": "2026-12-19T07:45:00Z",
+  "release_id": "integrate4-784c608-evidence-20261219",
+  "components": {
+    "bridge_image": {
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "acp_remote": {
+      "version": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "lease_bin": {
+      "version": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "local_bin": {
+      "version": "bridge 4c29f40",
+      "sha256": "141b2fd0bce2d9fd5bca7d3352e8cb112e4aea1871409835dab886fed1112420"
+    },
+    "colab_harness": {
+      "tag": "UNKNOWN",
+      "sha256": "5dd381b389f8e522f71cc26eec51e4230b8530704bd2eeb32779bc6c3f43ede7"
+    }
+  },
+  "config": {
+    "keys": []
+  },
+  "known_good": null,
+  "rollback": {},
+  "pins": {
+    "local_bin": {
+      "probe": "file",
+      "source": "/usr/local/bin/bridge"
+    },
+    "colab_harness": {
+      "probe": "file",
+      "source": "/work/colab-lab/harness"
+    }
+  }
+}

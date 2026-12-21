@@ -1,0 +1,32 @@
+=== BAD-SPEC INJECTION ===
+[PASS] candidate rejects missing_HOME :: baseline_rc=1 candidate_rc=1
+BILATERAL case=missing_HOME baseline_rc=1 candidate_rc=1
+[PASS] candidate rejects user_root :: baseline_rc=1 candidate_rc=1
+BILATERAL case=user_root baseline_rc=1 candidate_rc=1
+[PASS] candidate rejects compose_path :: baseline_rc=1 candidate_rc=1
+BILATERAL case=compose_path baseline_rc=1 candidate_rc=1
+=== DRIFT SELF-HEAL ===
+[PASS] drift guard self-heals :: rc=0 stderr=GUARD-ALERT: relay spec drift detected; self-healing from canonical spec
+GUARD-DRIFT
+  DIFF Config.User: want='1000:1000' got='root'
+  DIFF HostConfig.NetworkMo
+[PASS] old inspect snapshot retained :: snapshots=['20261211T173521+0800-bridge-relay-inspect.json']
+[PASS] canonical docker run issued once :: run_count=1
+[PASS] compose path absent from run args
+=== NO-DRIFT PATH ===
+[PASS] good container passes guard :: rc=0
+[PASS] good container not rebuilt :: run_count=0
+=== PROBE FAILURE (EACH PORT PROBED ONCE) ===
+[PASS] probe failure is fatal :: rc=1
+[PASS] health check probed once per port :: curl_calls=2
+=== MANUAL BYPASS MARKER ===
+[PASS] manual fallback rejected without marker :: rc=2
+[PASS] manual fallback accepted with explicit marker :: rc=0
+=== BILATERAL RECONCILIATION ===
+BILATERAL baseline_rc=1 candidate_rc=0
+BILATERAL baseline_failures=['compose_path', 'missing_HOME', 'user_root']
+BILATERAL candidate_failures=[]
+SYMMETRIC_DIFF baseline_only=['compose_path', 'missing_HOME', 'user_root'] candidate_only=[]
+[PASS] bilateral diff is baseline-only
+REGRESSION-ARTIFACTS tmp=/tmp/relay-spec-guard-regress-ugxak3ep
+REGRESSION-OK

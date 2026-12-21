@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "created_at": "2026-12-18T22:42:20Z",
+  "release_id": "refresh-beta-7f1bd8d",
+  "components": {
+    "bridge_image": {
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "acp_remote": {
+      "version": "refresh-7f1bd8d",
+      "sha256": "ba8f6a35180d05024548b0a23b7b2131b39babe4c4c9b52f0949501255ccfbaa"
+    },
+    "lease_bin": {
+      "version": "refresh-7f1bd8d",
+      "sha256": "f9bc6a2bae330e85f09f42e2af6e87ada5e3e4bda0ff8e2abbb6e23f1ed1b456"
+    },
+    "local_bin": {
+      "version": "refresh-7f1bd8d",
+      "sha256": "f9bc6a2bae330e85f09f42e2af6e87ada5e3e4bda0ff8e2abbb6e23f1ed1b456"
+    },
+    "colab_harness": {
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    }
+  },
+  "config": {
+    "keys": []
+  },
+  "known_good": null,
+  "rollback": {}
+}

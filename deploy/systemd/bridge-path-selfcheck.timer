@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic bridge G-path self-check probe (v2)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=4h
+RandomizedDelaySec=2min
+Unit=bridge-path-selfcheck.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

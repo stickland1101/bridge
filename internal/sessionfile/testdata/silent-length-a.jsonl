@@ -1,0 +1,5 @@
+{"type":"session","version":3,"id":"sess-1","timestamp":"2026-12-18T00:00:00.000Z","cwd":"/tmp"}
+{"type":"message","id":"u1","message":{"role":"user","content":[{"type":"text","text":"synthetic task: finish the small report"}]}}
+{"type":"message","id":"a1","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"sed -n '1,20p' small.txt"}}]}}
+{"type":"message","id":"r1","message":{"role":"toolResult","toolName":"bash","toolCallId":"t1","content":[{"type":"text","text":"ok"}]}}
+{"type":"message","id":"a2","message":{"role":"assistant","stopReason":"length","content":[{"type":"thinking","thinking":"synthetic short reasoning before truncation"}],"usage":{"input":151629,"output":1}}}

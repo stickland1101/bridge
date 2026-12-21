@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "backends": {
+    "colab-b": {
+      "consecutive_failures": 2,
+      "cooldown_until": 1800002400,
+      "last_error": "unknown_session",
+      "updated_at": 1799999500,
+      "checkout_quarantined": true,
+      "checkout_path": "/work/colab-lab",
+      "checkout_reason": "origin 不可达",
+      "checkout_since": 1799999500
+    },
+    "colab-d": {
+      "consecutive_failures": 2,
+      "cooldown_until": 1800002400,
+      "last_error": "unknown_session",
+      "updated_at": 1799999500,
+      "checkout_quarantined": true,
+      "checkout_path": "/work/colab-lab",
+      "checkout_reason": "origin 不可达",
+      "checkout_since": 1799999500
+    },
+    "colab-i": {
+      "consecutive_failures": 2,
+      "cooldown_until": 1800002400,
+      "last_error": "unknown_session",
+      "updated_at": 1799999500,
+      "checkout_quarantined": true,
+      "checkout_path": "/work/colab-lab",
+      "checkout_reason": "origin 不可达",
+      "checkout_since": 1799999500
+    }
+  }
+}

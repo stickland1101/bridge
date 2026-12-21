@@ -1,0 +1,21 @@
+[Unit]
+Description=bridge ACP transcripts + .pi sessions archive retention (gzip + index)
+Documentation=https://github.com/stickland1101/bridge
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# 旧转录/旧 .pi 会话自动归档（docs/session-archive-retention.md）。
+# 默认 --apply archive 模式：>14 天且已结算的 .jsonl 原子 gzip 为 .jsonl.gz，
+# 写索引 JSONL；最近 7 天、判不了结算/在飞、已有 .gz 兄弟的一律跳过。
+# 逃生开关（任一）：Environment=BRIDGE_SESSION_ARCHIVE_DISABLED=1
+# 阈值/模式可覆盖：BRIDGE_SESSION_ARCHIVE_DAYS=14 / --mode delete（慎用）；
+# 非法值会告警并回退默认，<7 天强制抬到 7 天。
+ExecStart=/usr/bin/python3 %h/bridge/deploy/session-archive-retention.py --apply
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

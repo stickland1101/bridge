@@ -1,0 +1,11 @@
+[Unit]
+Description=Run tunnel watchdog every 30s (agent execution host)
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=30s
+AccuracySec=10s
+Unit=tunnel-watchdog.service
+
+[Install]
+WantedBy=timers.target

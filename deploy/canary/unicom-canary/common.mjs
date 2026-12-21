@@ -1,0 +1,131 @@
+// Shared helpers for the unicom canary package.
+// No credential values are ever copied into reports; child output is scrubbed.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+
+export function parseArgs(argv = process.argv.slice(2), booleanFlags = new Set()) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--') || a === '--') {
+      out._.push(a);
+      continue;
+    }
+    const eq = a.indexOf('=');
+    if (eq > 0) {
+      out[a.slice(2, eq)] = a.slice(eq + 1);
+      continue;
+    }
+    const key = a.slice(2);
+    if (booleanFlags.has(key)) {
+      out[key] = true;
+      continue;
+    }
+    if (i + 1 < argv.length && (!argv[i + 1].startsWith('--') || argv[i + 1] === '--')) {
+      out[key] = argv[++i];
+    } else {
+      out[key] = true;
+    }
+  }
+  return out;
+}
+
+export function boolArg(v) {
+  return v === true || v === '1' || v === 'true' || v === 'yes';
+}
+
+export function sanitize(text) {
+  let s = String(text ?? '');
+  // Scrub the values of known secret environment variables if they ever leak
+  // into child output. Never print the values in the first place.
+  const names = [
+    'BRIDGE_CRED_TOKEN', 'CODEG_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN',
+    'GIT_TOKEN', 'GITLAB_TOKEN', 'CNB_TOKEN', 'GHCR_PAT',
+  ];
+  for (const name of names) {
+    const value = process.env[name];
+    if (value && value.length >= 6) s = s.split(value).join(`<redacted:${name}>`);
+  }
+  s = s.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@\s]+@/g, '$1<redacted>@');
+  s = s.replace(/\bcbt_[A-Za-z0-9_-]{8,}/g, '<redacted:cbt>');
+  s = s.replace(/\bgh[pousr]_[A-Za-z0-9]{8,}/g, '<redacted:gh>');
+  s = s.replace(/\bgithub_pat_[A-Za-z0-9_]{10,}/g, '<redacted:gh>');
+  s = s.replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '<redacted:key>');
+  s = s.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1<redacted>');
+  s = s.replace(/(--token(?:=|\s+))[^\s"']+/g, '$1<redacted>');
+  s = s.replace(/((?:token|secret|password|api[_-]?key)\s*[:=]\s*)[^\s"',;}]+/gi,
+    '$1<redacted>');
+  return s;
+}
+
+export function logLine(line) {
+  process.stdout.write(sanitize(line) + '\n');
+}
+
+export function run(cmd, args = [], opts = {}) {
+  const timeout = opts.timeoutMs ?? 120000;
+  const r = spawnSync(cmd, args, {
+    cwd: opts.cwd,
+    env: opts.env ? { ...process.env, ...opts.env } : process.env,
+    input: opts.input,
+    encoding: 'utf8',
+    timeout,
+    maxBuffer: 8 * 1024 * 1024,
+    shell: false,
+  });
+  return {
+    cmd,
+    args,
+    status: r.status,
+    signal: r.signal,
+    error: r.error,
+    stdout: r.stdout || '',
+    stderr: r.stderr || '',
+    ok: r.status === 0 && !r.error,
+  };
+}
+
+export function describeRun(r) {
+  const out = sanitize(r.stdout).trim();
+  const err = sanitize(r.stderr).trim();
+  const bits = [`rc=${r.status === null ? 'null' : r.status}`];
+  if (r.error) bits.push(`error=${r.error.code || r.error.message}`);
+  if (out) bits.push(`stdout=${out.slice(0, 400)}`);
+  if (err) bits.push(`stderr=${err.slice(0, 400)}`);
+  return bits.join(' ');
+}
+
+export function sha256FileSync(path) {
+  const fd = fs.openSync(path, 'r');
+  try {
+    const hash = crypto.createHash('sha256');
+    const buf = Buffer.allocUnsafe(1024 * 1024);
+    let n;
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      hash.update(buf.subarray(0, n));
+    }
+    return hash.digest('hex');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function isSha256(s) {
+  return /^[0-9a-fA-F]{64}$/.test(String(s || ''));
+}
+
+export function redactUrl(u) {
+  try {
+    const url = new URL(u);
+    url.username = '';
+    url.password = '';
+    return url.toString();
+  } catch {
+    return sanitize(u);
+  }
+}
+
+export function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

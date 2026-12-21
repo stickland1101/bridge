@@ -1,0 +1,25 @@
+# /etc/cron.d/bridge-transcript-retention
+#
+# ACP 转录保留治理的 cron 替代接线（systemd timer 见
+# deploy/systemd/bridge-transcript-retention.timer，二选一即可）。
+# 默认 dry-run，只打印候选清单与 summary，不写任何文件。
+#
+# 安装（仅交付文件，默认不安装、不启用）：
+#   sudo install -m 0644 deploy/cron/bridge-transcript-retention.cron \
+#        /etc/cron.d/bridge-transcript-retention
+#   sudo touch /var/log/bridge-transcript-retention.log
+# 停用：
+#   sudo rm -f /etc/cron.d/bridge-transcript-retention
+#
+# 启用压缩：审过 dry-run 日志确认候选无误后，把命令尾部的
+# --apply 加上（只压缩）；删除 30d+ 归档须再单独加 --apply-delete。
+# 保留天数可在此用环境变量覆盖（非法值回退默认 7/30，见工具头注释）：
+#   BRIDGE_TRANSCRIPT_COMPRESS_DAYS=7 BRIDGE_TRANSCRIPT_DELETE_DAYS=30
+# 路径里的运行用户须与写转录的 codeg 相同（默认 root 条目只是占位，
+# 实际以 collin 用户的 crontab 运行时改首列用户；详见
+# docs/transcript-retention.md「接线」一节）。
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+23 4 * * * root /usr/bin/python3 /home/collin/bridge/deploy/transcript-retention.py --root /home/collin/.local/share/codeg/acp-transcripts >> /var/log/bridge-transcript-retention.log 2>&1

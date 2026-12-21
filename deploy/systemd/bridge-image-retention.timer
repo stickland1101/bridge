@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily bridge docker image retention run (dry-run default)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=20min
+Persistent=true
+Unit=bridge-image-retention.service
+
+[Install]
+WantedBy=timers.target

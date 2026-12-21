@@ -1,0 +1,25 @@
+diff --git a/internal/dash/page.go b/internal/dash/page.go
+index 5ad739b..7467206 100644
+--- a/internal/dash/page.go
++++ b/internal/dash/page.go
+@@ -823,9 +823,7 @@ body.modal-open .content{overflow:hidden}
+   .place-target{min-height:44px;padding:10px 12px}
+   .menu button{min-height:44px;font-size:14px}
+ }
+-:root[data-device=mobile] .kill{width:36px;height:36px}
+ :root[data-device=mobile] .nav-link{min-height:44px}
+-:root[data-device=mobile] .menu button{min-height:40px}
+ 
+ @media (prefers-reduced-motion:reduce){
+   *,*::before,*::after{animation:none!important;transition:none!important}
+@@ -930,7 +928,9 @@ body.modal-open .content{overflow:hidden}
+ @media (max-width:640px){
+   .notice .btn,.btn,.btn.small,.btn.danger,.mini-btn{min-height:44px;min-width:44px;padding:8px 12px;font-size:14px}
+   .input{min-height:44px;padding:8px 10px;font-size:14px}
+-  .log-tools .chk,.sched-inline,.gate-row label,label:has(> input[type=checkbox]){min-height:44px;align-items:center}
++  .log-tools .chk,.sched-inline,.gate-row label,label:has(> input[type=checkbox]),label:has(> input[type=radio]){min-height:44px;align-items:center}
++  .kill{width:44px;height:44px}
++  .menu button{min-height:44px;font-size:14px}
+   .src-add .btn{width:100%}
+ }
+ </style>

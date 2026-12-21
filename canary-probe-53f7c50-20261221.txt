@@ -1,0 +1,6 @@
+canary probe for bridge main 53f7c50853d79db53b334b8c034315c16dfea26e
+frozen beta: 402346e627d1f36a06bb71e3b1a52b61c66a3d58
+branch: fix/canary-53f7c50-20261221
+host: 9eeab00b4166
+date: 2026-12-21
+CANARY-53F7C50-DONE

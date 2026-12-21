@@ -1,0 +1,256 @@
+{
+  "step": "checkbox semantics: agents toggle + required pi lock (POST /api/executor/config)",
+  "cases": {
+    "a_tick_claude": {
+      "request_default_agents": [
+        {
+          "key": "agents/pi.json",
+          "manifest": "agents/pi.json",
+          "dir": "",
+          "present": true,
+          "enabled": true
+        },
+        {
+          "key": "agents/claude.json",
+          "manifest": "agents/claude.json",
+          "dir": "",
+          "present": true,
+          "enabled": true
+        },
+        {
+          "key": "agents/qoder.json",
+          "manifest": "agents/qoder.json",
+          "dir": "",
+          "present": false,
+          "enabled": false
+        },
+        {
+          "key": "agents/codex.json",
+          "manifest": "agents/codex.json",
+          "dir": "",
+          "present": false,
+          "enabled": false
+        }
+      ],
+      "http": 200,
+      "response_ok": true,
+      "view_agents": [
+        [
+          "agents/pi.json",
+          true,
+          true,
+          true
+        ],
+        [
+          "agents/claude.json",
+          true,
+          true,
+          false
+        ],
+        [
+          "agents/qoder.json",
+          false,
+          false,
+          false
+        ],
+        [
+          "agents/codex.json",
+          false,
+          false,
+          false
+        ]
+      ],
+      "yaml_agents": [
+        {
+          "enabled": true,
+          "manifest": "agents/pi.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "agents/claude.json"
+        }
+      ]
+    },
+    "b_untick_claude": {
+      "request_default_agents": [
+        {
+          "key": "agents/pi.json",
+          "manifest": "agents/pi.json",
+          "dir": "",
+          "present": true,
+          "enabled": true
+        },
+        {
+          "key": "agents/claude.json",
+          "manifest": "agents/claude.json",
+          "dir": "",
+          "present": true,
+          "enabled": false
+        },
+        {
+          "key": "agents/qoder.json",
+          "manifest": "agents/qoder.json",
+          "dir": "",
+          "present": false,
+          "enabled": false
+        },
+        {
+          "key": "agents/codex.json",
+          "manifest": "agents/codex.json",
+          "dir": "",
+          "present": false,
+          "enabled": false
+        }
+      ],
+      "http": 200,
+      "response_ok": true,
+      "view_agents": [
+        [
+          "agents/pi.json",
+          true,
+          true,
+          true
+        ],
+        [
+          "agents/claude.json",
+          true,
+          false,
+          false
+        ],
+        [
+          "agents/qoder.json",
+          false,
+          false,
+          false
+        ],
+        [
+          "agents/codex.json",
+          false,
+          false,
+          false
+        ]
+      ],
+      "yaml_agents": [
+        {
+          "enabled": true,
+          "manifest": "agents/pi.json"
+        },
+        {
+          "enabled": false,
+          "manifest": "agents/claude.json"
+        }
+      ]
+    },
+    "c_untick_pi_required": {
+      "request_default_agents": [
+        {
+          "key": "agents/pi.json",
+          "manifest": "agents/pi.json",
+          "dir": "",
+          "present": true,
+          "enabled": false
+        },
+        {
+          "key": "agents/claude.json",
+          "manifest": "agents/claude.json",
+          "dir": "",
+          "present": true,
+          "enabled": false
+        },
+        {
+          "key": "agents/qoder.json",
+          "manifest": "agents/qoder.json",
+          "dir": "",
+          "present": false,
+          "enabled": false
+        },
+        {
+          "key": "agents/codex.json",
+          "manifest": "agents/codex.json",
+          "dir": "",
+          "present": false,
+          "enabled": false
+        }
+      ],
+      "http": 200,
+      "response_ok": true,
+      "view_agents": [
+        [
+          "agents/pi.json",
+          true,
+          true,
+          true
+        ],
+        [
+          "agents/claude.json",
+          true,
+          false,
+          false
+        ],
+        [
+          "agents/qoder.json",
+          false,
+          false,
+          false
+        ],
+        [
+          "agents/codex.json",
+          false,
+          false,
+          false
+        ]
+      ],
+      "yaml_agents": [
+        {
+          "enabled": true,
+          "manifest": "agents/pi.json"
+        },
+        {
+          "enabled": false,
+          "manifest": "agents/claude.json"
+        }
+      ]
+    },
+    "d_drop_pi_from_payload": {
+      "note": "pi omitted from agents[] of every profile in the request",
+      "http": 200,
+      "response_ok": true,
+      "view_agents": [
+        [
+          "agents/pi.json",
+          true,
+          true,
+          true
+        ],
+        [
+          "agents/claude.json",
+          true,
+          false,
+          false
+        ],
+        [
+          "agents/qoder.json",
+          false,
+          false,
+          false
+        ],
+        [
+          "agents/codex.json",
+          false,
+          false,
+          false
+        ]
+      ],
+      "yaml_agents": [
+        {
+          "enabled": false,
+          "manifest": "agents/claude.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "agents/pi.json"
+        }
+      ]
+    }
+  }
+}

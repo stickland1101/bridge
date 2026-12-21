@@ -1,0 +1,34 @@
+### main @ 24731042e1abe8365f58bc2fed6b527b94860ac3
+### go test ./internal/sessionclient -run '^TestPumpAbnormalCloseExhaustion$' -count=3 -v
+=== RUN   TestPumpAbnormalCloseExhaustion
+2026/12/05 06:50:52 session start backend=t pid=53241 id=2313bacfebdc2222 resumable=true cwd=/tmp/TestPumpAbnormalCloseExhaustion4069064141/001 trace=
+2026/12/05 06:50:52 session detached backend=t pid=53241 id=2313bacfebdc2222 reason=disconnect: websocket: close 1006 (abnormal closure): unexpected EOF grace=10s trace= last_active_ago=8ms
+2026/12/05 06:50:52 session destroy backend=t pid=53241 id=2313bacfebdc2222 reason=server shutdown
+2026/12/05 06:50:52 session end backend=t pid=53241 code=0 cwd=/tmp/TestPumpAbnormalCloseExhaustion4069064141/001 id=2313bacfebdc2222 reason="server shutdown" attaches=1 age=0s trace=
+2026/12/05 06:50:52 destroy cleanup backend=t id=2313bacfebdc2222 leader=53241 reason=server shutdown dry_run=true escaped_killed=0 escaped_skipped=0 truncated=false
+--- PASS: TestPumpAbnormalCloseExhaustion (0.04s)
+=== RUN   TestPumpAbnormalCloseExhaustion
+2026/12/05 06:50:52 session start backend=t pid=53244 id=148b5ea6fe9324ce resumable=true cwd=/tmp/TestPumpAbnormalCloseExhaustion2891213981/001 trace=
+2026/12/05 06:50:52 session detached backend=t pid=53244 id=148b5ea6fe9324ce reason=disconnect: websocket: close 1006 (abnormal closure): unexpected EOF grace=10s trace= last_active_ago=8ms
+2026/12/05 06:50:52 session destroy backend=t pid=53244 id=148b5ea6fe9324ce reason=server shutdown
+2026/12/05 06:50:52 session end backend=t pid=53244 code=0 cwd=/tmp/TestPumpAbnormalCloseExhaustion2891213981/001 id=148b5ea6fe9324ce reason="server shutdown" attaches=1 age=0s trace=
+2026/12/05 06:50:52 destroy cleanup backend=t id=148b5ea6fe9324ce leader=53244 reason=server shutdown dry_run=true escaped_killed=0 escaped_skipped=0 truncated=false
+--- PASS: TestPumpAbnormalCloseExhaustion (0.03s)
+=== RUN   TestPumpAbnormalCloseExhaustion
+2026/12/05 06:50:52 session start backend=t pid=53246 id=3914aff7fa05a1b6 resumable=true cwd=/tmp/TestPumpAbnormalCloseExhaustion2758198552/001 trace=
+2026/12/05 06:50:52 session detached backend=t pid=53246 id=3914aff7fa05a1b6 reason=disconnect: websocket: close 1006 (abnormal closure): unexpected EOF grace=10s trace= last_active_ago=8ms
+2026/12/05 06:50:52 session destroy backend=t pid=53246 id=3914aff7fa05a1b6 reason=server shutdown
+2026/12/05 06:50:52 session end backend=t pid=53246 code=0 cwd=/tmp/TestPumpAbnormalCloseExhaustion2758198552/001 id=3914aff7fa05a1b6 reason="server shutdown" attaches=1 age=0s trace=
+2026/12/05 06:50:52 destroy cleanup backend=t id=3914aff7fa05a1b6 leader=53246 reason=server shutdown dry_run=true escaped_killed=0 escaped_skipped=0 truncated=false
+--- PASS: TestPumpAbnormalCloseExhaustion (0.03s)
+PASS
+ok  	github.com/stickland1101/bridge/internal/sessionclient	0.107s
+### go test ./cmd/bridge -run '^TestControlComposeDashTasksUsesEntrypoint$' -count=3 -v
+=== RUN   TestControlComposeDashTasksUsesEntrypoint
+--- PASS: TestControlComposeDashTasksUsesEntrypoint (0.00s)
+=== RUN   TestControlComposeDashTasksUsesEntrypoint
+--- PASS: TestControlComposeDashTasksUsesEntrypoint (0.00s)
+=== RUN   TestControlComposeDashTasksUsesEntrypoint
+--- PASS: TestControlComposeDashTasksUsesEntrypoint (0.00s)
+PASS
+ok  	github.com/stickland1101/bridge/cmd/bridge	0.007s

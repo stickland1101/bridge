@@ -1,0 +1,11 @@
+[8451783B640AA8C06D38A10EE32DAC61] GET http://127.0.0.1:18765/ (Document) 200
+[48959.2] GET http://127.0.0.1:18765/api/state (Fetch) 200
+[48959.3] GET http://127.0.0.1:18765/api/logs/sources (Fetch) 200
+[48959.4] GET http://127.0.0.1:18765/favicon.ico (Other) 204
+[48959.5] GET http://127.0.0.1:18765/api/state (Fetch) 200
+[48959.6] GET http://127.0.0.1:18765/favicon.ico (Other) 204
+[48959.7] GET http://127.0.0.1:18765/api/logs/sources (Fetch) 200
+[48959.8] GET http://127.0.0.1:18765/api/logs?source=fixture&lines=200 (Fetch) 200
+[48959.9] GET http://127.0.0.1:18765/api/state (Fetch) 200
+[48959.10] GET http://127.0.0.1:18765/api/state (Fetch) 200
+[48959.11] GET http://127.0.0.1:18765/favicon.ico (Other) 204

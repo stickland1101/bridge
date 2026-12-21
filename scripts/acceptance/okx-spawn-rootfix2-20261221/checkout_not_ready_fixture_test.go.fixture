@@ -1,0 +1,508 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/pathrewrite"
+	"github.com/stickland1101/bridge/internal/preflight"
+	"github.com/stickland1101/bridge/internal/router"
+	"github.com/stickland1101/bridge/internal/sched"
+)
+
+// Injected by scripts/acceptance-okx-spawn-rootfix2-20261221.sh.
+//
+// Synthetic production shape (7211/7213/7214/7215 + colab-lab):
+// explicit resident unicom fails checkout probe with exists=0
+// (checkout_not_ready, reason=工作区目录不存在) while the local control-plane
+// mirror is non-authoritative/missing. Old code took allow_skip and continued
+// on the broken checkout (later surfacing as cancelled/no settlement). Fixed
+// code quarantines it, opens the short spawn breaker, and switches to the
+// healthy colab candidate. Also locks UNKNOWN origin failures as allow-through.
+type accRootfix2Fixture struct {
+	root         string
+	home         string
+	adapter      string
+	remote       string
+	missingLocal string
+	unicom       *fakeLease
+	colab        *fakeLease
+	unicomMode   string
+	colabMode    string
+	cfg          *acpConfig
+	f            *acpFlags
+	r            *acpRunner
+	out          *streamSink
+	inW          *io.PipeWriter
+	logs         *logRecorder
+}
+
+func accRootfix2AdapterScript(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$HOME/received.log"
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' ;;
+    *'"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sid-acc-rootfix2"}}\n' ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func accRootfix2ColabHealth() client.Health {
+	return client.Health{
+		OK: true, Name: "colab", Session: true,
+		Active: 0, MaxJobs: 4, Sessions: 0, MaxSessions: 4,
+		MemTotalMB: 12000, MemAvailMB: 10000, Load1: 0.1, CPU: 2,
+		RuntimeKind: "colab", RuntimeID: "lease-acc-rootfix2",
+		LeaseStatus: "active", LeaseExpiresAt: time.Now().Add(3 * time.Hour).Unix(),
+	}
+}
+
+func accRootfix2ExecSSE(w http.ResponseWriter, out string) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	enc := json.NewEncoder(w)
+	_ = enc.Encode(map[string]any{"t": "out", "d": base64.StdEncoding.EncodeToString([]byte(out))})
+	_ = enc.Encode(map[string]any{"t": "exit", "code": 0})
+}
+
+func accRootfix2ExecMode(body []byte, mode string) (string, bool) {
+	isOrigin := bytes.Contains(body, []byte("git ls-remote"))
+	isProbe := bytes.Contains(body, []byte("rev-parse --verify HEAD"))
+	if isOrigin {
+		switch mode {
+		case "unknown_origin":
+			return "probe_rc=128\nrefs=0\n" +
+				"effective=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git\n" +
+				"err=fatal: could not read Username for 'https://code.stickland.top': terminal prompts disabled\n", true
+		default:
+			return "probe_rc=0\nrefs=1\neffective=https://github.com/stickland1101/bridge.git\n", true
+		}
+	}
+	if isProbe {
+		switch mode {
+		case "broken":
+			return "exists=0\n", true
+		default:
+			return "exists=1\ngitdir=1\nentries=1\nhead=1\norigin=https://github.com/stickland1101/bridge.git\n", true
+		}
+	}
+	return "", false
+}
+
+func accRootfix2Proxy(t *testing.T, rawURL, mode string, health *client.Health) *httptest.Server {
+	t.Helper()
+	target := mustAccRootfix2URL(t, rawURL)
+	var healthRaw []byte
+	if health != nil {
+		healthRaw, _ = json.Marshal(*health)
+	}
+	px := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" && healthRaw != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(healthRaw)
+			return
+		}
+		if r.URL.Path == "/v1/exec" && r.Method == http.MethodPost {
+			body, err := io.ReadAll(r.Body)
+			if err == nil {
+				if out, ok := accRootfix2ExecMode(body, mode); ok {
+					accRootfix2ExecSSE(w, out)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				r.ContentLength = int64(len(body))
+			}
+		}
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+	}))
+	t.Cleanup(px.Close)
+	return px
+}
+
+func newAccRootfix2Fixture(t *testing.T, unicomMode, colabMode string) *accRootfix2Fixture {
+	t.Helper()
+	isolateColabState(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BRIDGE_SPAWN_BREAKER", filepath.Join(home, "spawn-breaker.json"))
+	t.Setenv("BRIDGE_ARTIFACT_BREAKER", filepath.Join(home, "artifact-breaker.json"))
+	t.Setenv("BRIDGE_DISPATCH_DEFER", "off")
+	t.Setenv("BRIDGE_ABNORMAL_CLOSE_RETRIES", "0")
+	t.Setenv("BRIDGE_COLDSTART", "on")
+	t.Setenv("BRIDGE_LANE_ID", "lane-okx-spawn-rootfix2-acceptance")
+
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote-work")
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missingLocal := filepath.Join(root, "missing-control-mirror")
+	adapter := filepath.Join(root, "bin", "acc-rootfix2-adapter.sh")
+	accRootfix2AdapterScript(t, adapter)
+
+	unicom := newFakeLease(t, "unicom", root)
+	colab := newFakeLease(t, "colab", root)
+	unicomProxy := accRootfix2Proxy(t, unicom.ts.URL, unicomMode, nil)
+	colabHealth := accRootfix2ColabHealth()
+	colabProxy := accRootfix2Proxy(t, colab.ts.URL, colabMode, &colabHealth)
+
+	cfgPath := writeBackends(t, []map[string]any{
+		{"name": "unicom", "url": unicomProxy.URL, "kind": "resident", "token": "tok", "priority": 100, "session": true, "exec": true, "max_concurrent": 4},
+		{"name": "colab", "url": colabProxy.URL, "kind": "colab", "token": "tok", "priority": 50, "session": true, "exec": true, "max_concurrent": 4},
+	})
+	rt, err := router.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathMap := map[string]string{missingLocal: remote}
+	cfg := &acpConfig{
+		rt: rt, trace: "trace-acc-rootfix2", tasksPath: filepath.Join(root, "tasks.jsonl"),
+		agent: "pi", remoteCwd: remote, localCwd: remote, policy: acpPolicy(),
+		fwd: pathrewrite.New(pathMap, false),
+		rev: pathrewrite.New(pathMap, true),
+	}
+	f := &acpFlags{
+		backend: "unicom", cfgPath: cfgPath, adapter: adapter, syncMode: "none", verbose: false,
+	}
+	mgr := sched.NewManager(cfg.policy, sched.OpenStore(""))
+	r := newAcpRunner(f, cfg, mgr, nil, time.Time{}, nil)
+	logs := &logRecorder{}
+	r.logf = logs.logf
+	r.opts = preflight.Options{Want: "unicom", NeedSession: true, Agent: "pi", EstMB: 200, RemoteOnly: true}
+	fx := &accRootfix2Fixture{
+		root: root, home: home, adapter: adapter, remote: remote, missingLocal: missingLocal,
+		unicom: unicom, colab: colab, unicomMode: unicomMode, colabMode: colabMode,
+		cfg: cfg, f: f, r: r, out: &streamSink{}, logs: logs,
+	}
+	inR, inW := io.Pipe()
+	fx.inW = inW
+	r.setupIO(inR, fx.out)
+	return fx
+}
+
+func mustAccRootfix2URL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func (fx *accRootfix2Fixture) dispatch(t *testing.T, expectSession bool) (code int, fatal string) {
+	t.Helper()
+	plan, err := preflight.PreflightOne(context.Background(), fx.cfg.rt, fx.r.mgr, "unicom", fx.r.opts)
+	if err != nil || !plan.OK() {
+		t.Fatalf("initial unicom preflight not OK: err=%v rejected=%s", err, plan.RejectedText())
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		code, fatal = fx.r.runTargets([]preflight.Target{plan.Target}, "")
+	}()
+	write := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(fx.inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	if !expectSession {
+		write(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, fx.remote))
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			fx.unicom.kill()
+			fx.colab.kill()
+			t.Fatalf("runTargets did not finish: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		}
+		_ = fx.inW.Close()
+		return code, fatal
+	}
+	if !fx.out.waitFor(t, `"id":1`, 5*time.Second) {
+		t.Fatalf("initialize not answered: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	write(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, fx.remote))
+	deadline := time.After(15 * time.Second)
+	for !strings.Contains(fx.out.String(), `"sessionId":"sid-acc-rootfix2"`) {
+		select {
+		case <-done:
+			if !strings.Contains(fx.out.String(), `"sessionId":"sid-acc-rootfix2"`) {
+				_ = fx.inW.Close()
+				return code, fatal
+			}
+			_ = fx.inW.Close()
+			<-done
+			return code, fatal
+		case <-deadline:
+			fx.unicom.kill()
+			fx.colab.kill()
+			t.Fatalf("dispatch did not complete: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	_ = fx.inW.Close()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		fx.unicom.kill()
+		fx.colab.kill()
+		t.Fatalf("runTargets did not finish: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	return code, fatal
+}
+
+func accRootfix2LeaseSessionNew(t *testing.T, l *fakeLease) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(l.home, "received.log"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), `"session/new"`)
+}
+
+func accRootfix2BreakerTTL(t *testing.T, path, backend string) (int, bool) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return 0, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Backends map[string]struct {
+			TTLSeconds int `json:"ttl_s"`
+		} `json:"backends"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("parse spawn breaker: %v (%s)", err, raw)
+	}
+	e, ok := st.Backends[backend]
+	return e.TTLSeconds, ok
+}
+
+func TestAcceptanceCheckoutNotReadyFailsOverToColab(t *testing.T) {
+	fx := newAccRootfix2Fixture(t, "broken", "healthy")
+	code, fatal := fx.dispatch(t, true)
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if code != 0 || fatal != "" {
+		t.Fatalf("checkout_not_ready did not fail over to colab: code=%d fatal=%q out=%s logs=%s",
+			code, fatal, fx.out.String(), logs)
+	}
+	if got := accRootfix2LeaseSessionNew(t, fx.unicom); got != 0 {
+		t.Fatalf("broken unicom received session/new %d times, want 0; logs=%s", got, logs)
+	}
+	if got := accRootfix2LeaseSessionNew(t, fx.colab); got != 1 {
+		t.Fatalf("healthy colab received session/new %d times, want 1; logs=%s", got, logs)
+	}
+	outLogs := fx.out.String() + "\n" + logs
+	if strings.Contains(outLogs, "cancelled") {
+		t.Fatalf("unexpected external cancelled: %s", outLogs)
+	}
+	for _, want := range []string{
+		"DISPATCH-CHECKOUT-NOT-READY", "reason=工作区目录不存在",
+		"checkout_not_ready", "SPAWN-BREAKER-OPEN", "backend=unicom",
+		"SPAWN-BREAKER-SWITCH", "from=unicom to=colab",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("missing failover evidence %q: %s", want, logs)
+		}
+	}
+	ttl, ok := accRootfix2BreakerTTL(t, filepath.Join(fx.home, "spawn-breaker.json"), "unicom")
+	if !ok {
+		t.Fatalf("spawn breaker has no unicom entry: logs=%s", logs)
+	}
+	if ttl < 60 || ttl > 180 {
+		t.Fatalf("spawn breaker ttl_s=%d, want short breaker 60..180", ttl)
+	}
+}
+
+func TestAcceptanceCheckoutNotReadyBreakerSkipsSecondSpawn(t *testing.T) {
+	fx := newAccRootfix2Fixture(t, "broken", "healthy")
+	code, fatal := fx.dispatch(t, true)
+	if code != 0 || fatal != "" {
+		t.Fatalf("initial failover failed: code=%d fatal=%q logs=%s", code, fatal, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	targets, rejected := remoteTargets(fx.cfg.rt, context.Background(), "unicom", fx.r.opts, false, "trace-acc-rootfix2-second")
+	if len(targets) != 1 || targets[0].Backend.Name != "colab" {
+		t.Fatalf("second spawn selection targets=%v, want only colab; rejected=%s", targets, rejected)
+	}
+	if !strings.Contains(rejected, "spawn_breaker_open backend=unicom") {
+		t.Fatalf("second spawn rejected missing short breaker reason: %s", rejected)
+	}
+}
+
+func TestAcceptanceCheckoutUnknownOriginStillDispatchesWithoutSwitch(t *testing.T) {
+	fx := newAccRootfix2Fixture(t, "unknown_origin", "healthy")
+	code, fatal := fx.dispatch(t, true)
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if code != 0 || fatal != "" {
+		t.Fatalf("UNKNOWN origin should dispatch on unicom: code=%d fatal=%q logs=%s", code, fatal, logs)
+	}
+	if got := accRootfix2LeaseSessionNew(t, fx.unicom); got != 1 {
+		t.Fatalf("unicom session/new=%d, want 1 (UNKNOWN must not quarantine/switch); logs=%s", got, logs)
+	}
+	if got := accRootfix2LeaseSessionNew(t, fx.colab); got != 0 {
+		t.Fatalf("colab session/new=%d, want 0; logs=%s", got, logs)
+	}
+	if !strings.Contains(logs, "DISPATCH-CHECKOUT-ALLOW-UNKNOWN") {
+		t.Fatalf("missing UNKNOWN allow-through evidence: %s", logs)
+	}
+	if _, ok := accRootfix2BreakerTTL(t, filepath.Join(fx.home, "spawn-breaker.json"), "unicom"); ok {
+		t.Fatalf("UNKNOWN origin must not open deterministic spawn breaker: %s", logs)
+	}
+}
+
+func TestAcceptanceAllCheckoutNotReadyCandidatesFatalAfterTryingAll(t *testing.T) {
+	fx := newAccRootfix2Fixture(t, "broken", "broken")
+	code, fatal := fx.dispatch(t, false)
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if code == 0 || fatal == "" {
+		t.Fatalf("all candidates checkout_not_ready must be fatal, got code=%d fatal=%q logs=%s", code, fatal, logs)
+	}
+	if got := accRootfix2LeaseSessionNew(t, fx.unicom); got != 0 {
+		t.Fatalf("unicom session/new=%d, want 0", got)
+	}
+	if got := accRootfix2LeaseSessionNew(t, fx.colab); got != 0 {
+		t.Fatalf("colab session/new=%d, want 0", got)
+	}
+	for _, backend := range []string{"unicom", "colab"} {
+		if ttl, ok := accRootfix2BreakerTTL(t, filepath.Join(fx.home, "spawn-breaker.json"), backend); !ok || ttl < 60 {
+			t.Fatalf("breaker entry missing/short for %s: ttl=%d ok=%v logs=%s", backend, ttl, ok, logs)
+		}
+	}
+}
+
+// TestSmokeRealBinaryCheckoutNotReadyFailover starts the real cmd/acp-remote
+// binary against the same synthetic production shape: explicit resident unicom
+// returns checkout exists=0, healthy colab must receive session/new, no
+// external cancelled, and the short spawn breaker must be persisted.
+func TestSmokeRealBinaryCheckoutNotReadyFailover(t *testing.T) {
+	bin := strings.TrimSpace(os.Getenv("SMOKE_ACP_BIN"))
+	if bin == "" {
+		t.Skip("set SMOKE_ACP_BIN")
+	}
+	isolateColabState(t)
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	remote := filepath.Join(root, "remote-work")
+	for _, d := range []string{home, remote, filepath.Join(home, "tmp")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adapter := filepath.Join(root, "bin", "acc-rootfix2-adapter.sh")
+	accRootfix2AdapterScript(t, adapter)
+	unicom := newFakeLease(t, "unicom", root)
+	colab := newFakeLease(t, "colab", root)
+	unicomHealth := client.Health{
+		OK: true, Name: "unicom", Session: true,
+		Active: 0, MaxJobs: 4, Sessions: 0, MaxSessions: 4,
+		MemTotalMB: 12000, MemAvailMB: 10000, Load1: 0.1, CPU: 2,
+	}
+	unicomProxy := accRootfix2Proxy(t, unicom.ts.URL, "broken", &unicomHealth)
+	colabHealth := accRootfix2ColabHealth()
+	colabProxy := accRootfix2Proxy(t, colab.ts.URL, "healthy", &colabHealth)
+	cfgPath := writeSmokeBackends(t, root, []map[string]any{
+		{"name": "unicom", "url": unicomProxy.URL, "kind": "resident", "token": "tok", "priority": 100, "session": true, "exec": true, "max_concurrent": 4},
+		{"name": "colab", "url": colabProxy.URL, "kind": "colab", "token": "tok", "priority": 50, "session": true, "exec": true, "max_concurrent": 4},
+	})
+	cmd, stdin, out, stderr, mu := startSmokeBinary(t, bin, []string{
+		"-config", cfgPath, "-backend", "unicom", "-adapter", adapter,
+		"-cwd", remote, "-sync", "none", "-sync-if-missing=false", "-ensure=true", "-mcp-tunnel=false",
+		"-trace", "smoke-okx-rootfix2-binary", "-tasks", "off", "-log",
+	}, []string{
+		"HOME=" + home, "TMPDIR=" + filepath.Join(home, "tmp"),
+		"BRIDGE_SPAWN_BREAKER=" + filepath.Join(home, "spawn-breaker.json"),
+		"BRIDGE_ARTIFACT_BREAKER=" + filepath.Join(home, "artifact-breaker.json"),
+		"BRIDGE_DISPATCH_DEFER=off", "BRIDGE_ABNORMAL_CLOSE_RETRIES=0",
+		"BRIDGE_COLDSTART=on", "BRIDGE_LANE_ID=lane-okx-rootfix2-binary",
+		"PI_CODING_AGENT_DIR=" + filepath.Join(home, ".pi", "agent"),
+		"PI_CODING_AGENT_SESSION_DIR=" + filepath.Join(home, "sessions"),
+		"BRIDGE_SESSION_TMP=",
+	})
+	fmt.Fprintln(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	time.Sleep(250 * time.Millisecond)
+	fmt.Fprintf(stdin, `{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`+"\n", remote)
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		mu.Lock()
+		outNow := out.String()
+		mu.Unlock()
+		logs := stderr.String()
+		if strings.Contains(outNow, `"sessionId":"sid-acc-rootfix2"`) && strings.Contains(logs, "backend=colab") {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			t.Fatalf("binary did not fail over to colab: stdout=%s stderr=%s", outNow, logs)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = stdin.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var waitErr error
+	select {
+	case waitErr = <-done:
+	case <-time.After(8 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatalf("binary did not exit after stdin close: stderr=%s", stderr.String())
+	}
+	mu.Lock()
+	outNow := out.String()
+	mu.Unlock()
+	logs := stderr.String()
+	if waitErr != nil {
+		t.Fatalf("binary exit err=%v stdout=%s stderr=%s", waitErr, outNow, logs)
+	}
+	for _, want := range []string{
+		"DISPATCH-CHECKOUT-NOT-READY", "checkout_not_ready", "reason=工作区目录不存在",
+		"SPAWN-BREAKER-OPEN", "SPAWN-BREAKER-SWITCH", "from=unicom to=colab",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("missing smoke evidence %q: %s", want, logs)
+		}
+	}
+	if strings.Contains(logs+outNow, "cancelled") {
+		t.Fatalf("unexpected cancelled in smoke: out=%s err=%s", outNow, logs)
+	}
+	if got := accRootfix2LeaseSessionNew(t, unicom); got != 0 {
+		t.Fatalf("broken unicom received session/new %d times, want 0; logs=%s", got, logs)
+	}
+	if got := accRootfix2LeaseSessionNew(t, colab); got != 1 {
+		t.Fatalf("healthy colab received session/new %d times, want 1; logs=%s", got, logs)
+	}
+	if ttl, ok := accRootfix2BreakerTTL(t, filepath.Join(home, "spawn-breaker.json"), "unicom"); !ok || ttl < 60 || ttl > 180 {
+		t.Fatalf("smoke spawn breaker missing/out-of-range ttl=%d ok=%v logs=%s", ttl, ok, logs)
+	}
+	t.Logf("SMOKE-BINARY-OK checkout_not_ready switched=unicom->colab session=sid-acc-rootfix2 cancelled=0 exit=0")
+}

@@ -1,0 +1,891 @@
+{
+  "step": "negative cases against POST /api/executor/import",
+  "cases": [
+    {
+      "case": "secret-skill-frontmatter",
+      "request": {
+        "kind": "skills",
+        "url": "https://httpbin.org/base64/LS0tCm5hbWU6IGltcG9ydC12ZXJpZnktc2VjcmV0CmRlc2NyaXB0aW9uOiBOZWdhdGl2ZSBmaXh0dXJlIGZvciB0aGUgZXhlY3V0b3IgaW1wb3J0IHNlY3JldC1maWVsZCByZWplY3Rpb24gY2hlY2sgKGNvbnRhaW5zIGEga2V5IG5hbWUgdGhhdCBtdXN0IGJlIHJlZnVzZWQ7IHZhbHVlIGlzIGEgcGxhY2Vob2xkZXIsIG5vdCBhIGNyZWRlbnRpYWwpLgphcGlfa2V5OiBwbGFjZWhvbGRlci1ub3QtYS1yZWFsLWNyZWRlbnRpYWwKLS0tCgojIE5lZ2F0aXZlIGZpeHR1cmUKClRoaXMgZmlsZSBleGlzdHMgb25seSB0byBjaGVjayB0aGF0IHRoZSBleGVjdXRvciBpbXBvcnQgdmFsaWRhdG9yIHJlZnVzZXMKbWFuaWZlc3RzIGNhcnJ5aW5nIGNyZWRlbnRpYWwgZmllbGRzLgo%3D",
+        "profile": "default"
+      },
+      "http": 400,
+      "response": {
+        "error": "SKILL.md frontmatter.api_key 不允许出现凭据字段",
+        "ok": false
+      }
+    },
+    {
+      "case": "secret-mcp-json-field",
+      "request": {
+        "kind": "mcp",
+        "url": "https://httpbin.org/base64/ewogICIkc2NoZW1hIjogImh0dHBzOi8vc3RhdGljLm1vZGVsY29udGV4dHByb3RvY29sLmlvL3NjaGVtYXMvMjAyNS0xMi0xMS9zZXJ2ZXIuc2NoZW1hLmpzb24iLAogICJuYW1lIjogImlvLmdpdGh1Yi5pbXBvcnQtdmVyaWZ5L3NlY3JldC1lbnYiLAogICJkZXNjcmlwdGlvbiI6ICJOZWdhdGl2ZSBmaXh0dXJlOiBzZXJ2ZXIuanNvbiBjYXJyeWluZyBhIGNyZWRlbnRpYWwgZmllbGQgKHBsYWNlaG9sZGVyIHZhbHVlKS4iLAogICJ2ZXJzaW9uIjogIjAuMC4wIiwKICAicGFja2FnZXMiOiBbCiAgICB7CiAgICAgICJyZWdpc3RyeVR5cGUiOiAibnBtIiwKICAgICAgImlkZW50aWZpZXIiOiAiaW1wb3J0LXZlcmlmeS1zZWNyZXQtZW52IiwKICAgICAgInRyYW5zcG9ydCI6IHsKICAgICAgICAidHlwZSI6ICJzdGRpbyIKICAgICAgfSwKICAgICAgImVudmlyb25tZW50VmFyaWFibGVzIjogWwogICAgICAgIHsKICAgICAgICAgICJuYW1lIjogIlBMQUNFSE9MREVSX0FQSV9LRVkiLAogICAgICAgICAgInZhbHVlIjogIlBMQUNFSE9MREVSLU5PVC1BLUNSRURFTlRJQUwiLAogICAgICAgICAgImlzUmVxdWlyZWQiOiB0cnVlCiAgICAgICAgfQogICAgICBdCiAgICB9CiAgXQp9",
+        "profile": "default"
+      },
+      "http": 200,
+      "response": {
+        "imported": {
+          "ok": true,
+          "kind": "mcp",
+          "name": "io.github.import-verify/secret-env",
+          "path": "/tmp/lane-executor-import-verify/executor-config/manifests/mcp/io.github.import-verify-secret-env/server.json",
+          "manifest": "mcp/io.github.import-verify-secret-env/server.json",
+          "profile": "default"
+        },
+        "ok": true,
+        "view": {
+          "ok": true,
+          "executor_on": true,
+          "configured": true,
+          "config_dir": "/tmp/lane-executor-import-verify/executor-config",
+          "config_path": "/tmp/lane-executor-import-verify/executor-config/executor.yaml",
+          "version": "1797246505537645845-3618-5395872",
+          "default_profile": "default",
+          "profiles": [
+            {
+              "name": "agents",
+              "description": "pi + claude + qoder + codex（可选 agent 单元，显式选择才装）",
+              "default_model": "pi/1.8.0",
+              "agents": [
+                {
+                  "key": "agents/pi.json",
+                  "name": "pi",
+                  "section": "agents",
+                  "manifest": "agents/pi.json",
+                  "description": "pi 编码 agent（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/claude.json",
+                  "name": "claude",
+                  "section": "agents",
+                  "manifest": "agents/claude.json",
+                  "description": "Claude ACP（显式 opt-in）",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/qoder.json",
+                  "name": "qoder",
+                  "section": "agents",
+                  "manifest": "agents/qoder.json",
+                  "description": "Qoder CLI（显式 opt-in）",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/codex.json",
+                  "name": "codex",
+                  "section": "agents",
+                  "manifest": "agents/codex.json",
+                  "description": "Codex ACP（显式 opt-in）",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "artifacts": [
+                {
+                  "key": "artifacts/pi-acp-pkg.json",
+                  "name": "pi-acp-pkg",
+                  "section": "artifacts",
+                  "manifest": "artifacts/pi-acp-pkg.json",
+                  "description": "pi ACP 工件（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "mcp": [
+                {
+                  "key": "mcp/server-filesystem/server.json",
+                  "name": "server-filesystem",
+                  "section": "mcp",
+                  "manifest": "mcp/server-filesystem/server.json",
+                  "description": "官方 filesystem MCP server",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/executor-probe/server.json",
+                  "name": "executor-probe",
+                  "section": "mcp",
+                  "manifest": "mcp/executor-probe/server.json",
+                  "description": "executor-probe MCP 样例",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.import-verify-secret-env/server.json",
+                  "name": "io.github.import-verify/secret-env",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.import-verify-secret-env/server.json",
+                  "description": "Negative fixture: server.json carrying a credential field (placeholder value).",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "overlay",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "name": "io.github.microsoft/playwright-mcp",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "description": "Playwright Tools for MCP",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "overlay",
+                  "available": true
+                }
+              ],
+              "skills": [
+                {
+                  "key": "skills/executor-probe",
+                  "name": "executor-probe",
+                  "section": "skills",
+                  "dir": "skills/executor-probe",
+                  "description": "executor-probe skill 样例",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                }
+              ]
+            },
+            {
+              "name": "default",
+              "description": "默认单 pi（+ 必需 pi-acp-pkg）",
+              "default_model": "pi/1.8.0",
+              "agents": [
+                {
+                  "key": "agents/pi.json",
+                  "name": "pi",
+                  "section": "agents",
+                  "manifest": "agents/pi.json",
+                  "description": "pi 编码 agent（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/claude.json",
+                  "name": "claude",
+                  "section": "agents",
+                  "manifest": "agents/claude.json",
+                  "description": "Claude ACP（显式 opt-in）",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/qoder.json",
+                  "name": "qoder",
+                  "section": "agents",
+                  "manifest": "agents/qoder.json",
+                  "description": "Qoder CLI（显式 opt-in）",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/codex.json",
+                  "name": "codex",
+                  "section": "agents",
+                  "manifest": "agents/codex.json",
+                  "description": "Codex ACP（显式 opt-in）",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "artifacts": [
+                {
+                  "key": "artifacts/pi-acp-pkg.json",
+                  "name": "pi-acp-pkg",
+                  "section": "artifacts",
+                  "manifest": "artifacts/pi-acp-pkg.json",
+                  "description": "pi ACP 工件（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "mcp": [
+                {
+                  "key": "mcp/server-filesystem/server.json",
+                  "name": "server-filesystem",
+                  "section": "mcp",
+                  "manifest": "mcp/server-filesystem/server.json",
+                  "description": "官方 filesystem MCP server",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/executor-probe/server.json",
+                  "name": "executor-probe",
+                  "section": "mcp",
+                  "manifest": "mcp/executor-probe/server.json",
+                  "description": "executor-probe MCP 样例",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.import-verify-secret-env/server.json",
+                  "name": "io.github.import-verify/secret-env",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.import-verify-secret-env/server.json",
+                  "description": "Negative fixture: server.json carrying a credential field (placeholder value).",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "overlay",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "name": "io.github.microsoft/playwright-mcp",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "description": "Playwright Tools for MCP",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "overlay",
+                  "available": true
+                }
+              ],
+              "skills": [
+                {
+                  "key": "skills/executor-probe",
+                  "name": "executor-probe",
+                  "section": "skills",
+                  "dir": "skills/executor-probe",
+                  "description": "executor-probe skill 样例",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "skills/pdf",
+                  "name": "pdf",
+                  "section": "skills",
+                  "dir": "skills/pdf",
+                  "description": "Use this skill whenever the user wants to do anything with PDF files. This includes reading or extracting text/tables from PDFs, combining or merging multiple PDFs into one, splitting PDFs apart, rotating pages, adding watermarks, creating new PDFs, filling PDF forms, encrypting/decrypting PDFs, extracting images, and OCR on scanned PDFs to make them searchable. If the user mentions a .pdf file or asks to produce one, use this skill.",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "overlay",
+                  "available": true
+                }
+              ]
+            },
+            {
+              "name": "mcp",
+              "description": "pi + 官方 filesystem MCP server（server.json 清单）",
+              "default_model": "pi/1.8.0",
+              "agents": [
+                {
+                  "key": "agents/pi.json",
+                  "name": "pi",
+                  "section": "agents",
+                  "manifest": "agents/pi.json",
+                  "description": "pi 编码 agent（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/claude.json",
+                  "name": "claude",
+                  "section": "agents",
+                  "manifest": "agents/claude.json",
+                  "description": "Claude ACP（显式 opt-in）",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/qoder.json",
+                  "name": "qoder",
+                  "section": "agents",
+                  "manifest": "agents/qoder.json",
+                  "description": "Qoder CLI（显式 opt-in）",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/codex.json",
+                  "name": "codex",
+                  "section": "agents",
+                  "manifest": "agents/codex.json",
+                  "description": "Codex ACP（显式 opt-in）",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "artifacts": [
+                {
+                  "key": "artifacts/pi-acp-pkg.json",
+                  "name": "pi-acp-pkg",
+                  "section": "artifacts",
+                  "manifest": "artifacts/pi-acp-pkg.json",
+                  "description": "pi ACP 工件（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "mcp": [
+                {
+                  "key": "mcp/server-filesystem/server.json",
+                  "name": "server-filesystem",
+                  "section": "mcp",
+                  "manifest": "mcp/server-filesystem/server.json",
+                  "description": "官方 filesystem MCP server",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/executor-probe/server.json",
+                  "name": "executor-probe",
+                  "section": "mcp",
+                  "manifest": "mcp/executor-probe/server.json",
+                  "description": "executor-probe MCP 样例",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.import-verify-secret-env/server.json",
+                  "name": "io.github.import-verify/secret-env",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.import-verify-secret-env/server.json",
+                  "description": "Negative fixture: server.json carrying a credential field (placeholder value).",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "overlay",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "name": "io.github.microsoft/playwright-mcp",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "description": "Playwright Tools for MCP",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "overlay",
+                  "available": true
+                }
+              ],
+              "skills": [
+                {
+                  "key": "skills/executor-probe",
+                  "name": "executor-probe",
+                  "section": "skills",
+                  "dir": "skills/executor-probe",
+                  "description": "executor-probe skill 样例",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                }
+              ]
+            },
+            {
+              "name": "pi-plus",
+              "description": "pi + claude/qoder/codex + 两个 MCP 清单 + skill 样例（全部显式 opt-in）",
+              "default_model": "pi/1.8.0",
+              "agents": [
+                {
+                  "key": "agents/pi.json",
+                  "name": "pi",
+                  "section": "agents",
+                  "manifest": "agents/pi.json",
+                  "description": "pi 编码 agent（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/claude.json",
+                  "name": "claude",
+                  "section": "agents",
+                  "manifest": "agents/claude.json",
+                  "description": "Claude ACP（显式 opt-in）",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/qoder.json",
+                  "name": "qoder",
+                  "section": "agents",
+                  "manifest": "agents/qoder.json",
+                  "description": "Qoder CLI（显式 opt-in）",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/codex.json",
+                  "name": "codex",
+                  "section": "agents",
+                  "manifest": "agents/codex.json",
+                  "description": "Codex ACP（显式 opt-in）",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "artifacts": [
+                {
+                  "key": "artifacts/pi-acp-pkg.json",
+                  "name": "pi-acp-pkg",
+                  "section": "artifacts",
+                  "manifest": "artifacts/pi-acp-pkg.json",
+                  "description": "pi ACP 工件（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "mcp": [
+                {
+                  "key": "mcp/server-filesystem/server.json",
+                  "name": "server-filesystem",
+                  "section": "mcp",
+                  "manifest": "mcp/server-filesystem/server.json",
+                  "description": "官方 filesystem MCP server",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/executor-probe/server.json",
+                  "name": "executor-probe",
+                  "section": "mcp",
+                  "manifest": "mcp/executor-probe/server.json",
+                  "description": "executor-probe MCP 样例",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.import-verify-secret-env/server.json",
+                  "name": "io.github.import-verify/secret-env",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.import-verify-secret-env/server.json",
+                  "description": "Negative fixture: server.json carrying a credential field (placeholder value).",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "overlay",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "name": "io.github.microsoft/playwright-mcp",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "description": "Playwright Tools for MCP",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "overlay",
+                  "available": true
+                }
+              ],
+              "skills": [
+                {
+                  "key": "skills/executor-probe",
+                  "name": "executor-probe",
+                  "section": "skills",
+                  "dir": "skills/executor-probe",
+                  "description": "executor-probe skill 样例",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                }
+              ]
+            },
+            {
+              "name": "skills",
+              "description": "pi + executor-probe skill（三级渐进披露）",
+              "default_model": "pi/1.8.0",
+              "agents": [
+                {
+                  "key": "agents/pi.json",
+                  "name": "pi",
+                  "section": "agents",
+                  "manifest": "agents/pi.json",
+                  "description": "pi 编码 agent（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/claude.json",
+                  "name": "claude",
+                  "section": "agents",
+                  "manifest": "agents/claude.json",
+                  "description": "Claude ACP（显式 opt-in）",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/qoder.json",
+                  "name": "qoder",
+                  "section": "agents",
+                  "manifest": "agents/qoder.json",
+                  "description": "Qoder CLI（显式 opt-in）",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "agents/codex.json",
+                  "name": "codex",
+                  "section": "agents",
+                  "manifest": "agents/codex.json",
+                  "description": "Codex ACP（显式 opt-in）",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "artifacts": [
+                {
+                  "key": "artifacts/pi-acp-pkg.json",
+                  "name": "pi-acp-pkg",
+                  "section": "artifacts",
+                  "manifest": "artifacts/pi-acp-pkg.json",
+                  "description": "pi ACP 工件（必需）",
+                  "required": true,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                }
+              ],
+              "mcp": [
+                {
+                  "key": "mcp/server-filesystem/server.json",
+                  "name": "server-filesystem",
+                  "section": "mcp",
+                  "manifest": "mcp/server-filesystem/server.json",
+                  "description": "官方 filesystem MCP server",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/executor-probe/server.json",
+                  "name": "executor-probe",
+                  "section": "mcp",
+                  "manifest": "mcp/executor-probe/server.json",
+                  "description": "executor-probe MCP 样例",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "builtin",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.import-verify-secret-env/server.json",
+                  "name": "io.github.import-verify/secret-env",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.import-verify-secret-env/server.json",
+                  "description": "Negative fixture: server.json carrying a credential field (placeholder value).",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "overlay",
+                  "available": true
+                },
+                {
+                  "key": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "name": "io.github.microsoft/playwright-mcp",
+                  "section": "mcp",
+                  "manifest": "mcp/io.github.microsoft-playwright-mcp/server.json",
+                  "description": "Playwright Tools for MCP",
+                  "required": false,
+                  "present": false,
+                  "enabled": false,
+                  "source": "overlay",
+                  "available": true
+                }
+              ],
+              "skills": [
+                {
+                  "key": "skills/executor-probe",
+                  "name": "executor-probe",
+                  "section": "skills",
+                  "dir": "skills/executor-probe",
+                  "description": "executor-probe skill 样例",
+                  "required": false,
+                  "present": true,
+                  "enabled": true,
+                  "source": "builtin",
+                  "available": true
+                }
+              ]
+            }
+          ],
+          "catalog": [
+            {
+              "key": "agents/pi.json",
+              "name": "pi",
+              "section": "agents",
+              "manifest": "agents/pi.json",
+              "description": "pi 编码 agent（必需）",
+              "required": true,
+              "enabled_default": true,
+              "source": "builtin",
+              "available": true
+            },
+            {
+              "key": "agents/claude.json",
+              "name": "claude",
+              "section": "agents",
+              "manifest": "agents/claude.json",
+              "description": "Claude ACP（显式 opt-in）",
+              "required": false,
+              "enabled_default": false,
+              "source": "builtin",
+              "available": true
+            },
+            {
+              "key": "agents/qoder.json",
+              "name": "qoder",
+              "section": "agents",
+              "manifest": "agents/qoder.json",
+              "description": "Qoder CLI（显式 opt-in）",
+              "required": false,
+              "enabled_default": false,
+              "source": "builtin",
+              "available": true
+            },
+            {
+              "key": "agents/codex.json",
+              "name": "codex",
+              "section": "agents",
+              "manifest": "agents/codex.json",
+              "description": "Codex ACP（显式 opt-in）",
+              "required": false,
+              "enabled_default": false,
+              "source": "builtin",
+              "available": true
+            },
+            {
+              "key": "artifacts/pi-acp-pkg.json",
+              "name": "pi-acp-pkg",
+              "section": "artifacts",
+              "manifest": "artifacts/pi-acp-pkg.json",
+              "description": "pi ACP 工件（必需）",
+              "required": true,
+              "enabled_default": true,
+              "source": "builtin",
+              "available": true
+            },
+            {
+              "key": "mcp/server-filesystem/server.json",
+              "name": "server-filesystem",
+              "section": "mcp",
+              "manifest": "mcp/server-filesystem/server.json",
+              "description": "官方 filesystem MCP server",
+              "required": false,
+              "enabled_default": false,
+              "source": "builtin",
+              "available": true
+            },
+            {
+              "key": "mcp/executor-probe/server.json",
+              "name": "executor-probe",
+              "section": "mcp",
+              "manifest": "mcp/executor-probe/server.json",
+              "description": "executor-probe MCP 样例",
+              "required": false,
+              "enabled_default": false,
+              "source": "builtin",
+              "available": true
+            },
+            {
+              "key": "skills/executor-probe",
+              "name": "executor-probe",
+              "section": "skills",
+              "dir": "skills/executor-probe",
+              "description": "executor-probe skill 样例",
+              "required": false,
+              "enabled_default": true,
+              "source": "builtin",
+              "available": true
+            },
+            {
+              "key": "mcp/io.github.import-verify-secret-env/server.json",
+              "name": "io.github.import-verify/secret-env",
+              "section": "mcp",
+              "manifest": "mcp/io.github.import-verify-secret-env/server.json",
+              "description": "Negative fixture: server.json carrying a credential field (placeholder value).",
+              "required": false,
+              "enabled_default": false,
+              "source": "overlay",
+              "available": true
+            },
+            {
+              "key": "mcp/io.github.microsoft-playwright-mcp/server.json",
+              "name": "io.github.microsoft/playwright-mcp",
+              "section": "mcp",
+              "manifest": "mcp/io.github.microsoft-playwright-mcp/server.json",
+              "description": "Playwright Tools for MCP",
+              "required": false,
+              "enabled_default": false,
+              "source": "overlay",
+              "available": true
+            }
+          ],
+          "apply_note": "保存后对新租约生效；已在运行的租约需重启或换租约后生效（生效口径待与 colab-lab 4791 对齐）"
+        }
+      }
+    },
+    {
+      "case": "loopback-ip",
+      "request": {
+        "kind": "skills",
+        "url": "https://127.0.0.1:18765/api/executor/config",
+        "profile": "default"
+      },
+      "http": 400,
+      "response": {
+        "error": "导入地址指向非公网 IP：127.0.0.1",
+        "ok": false
+      }
+    },
+    {
+      "case": "private-ip",
+      "request": {
+        "kind": "mcp",
+        "url": "https://10.1.2.3/server.json",
+        "profile": "default"
+      },
+      "http": 400,
+      "response": {
+        "error": "导入地址指向非公网 IP：10.1.2.3",
+        "ok": false
+      }
+    },
+    {
+      "case": "userinfo-url",
+      "request": {
+        "kind": "skills",
+        "url": "https://user:placeholder@example.com/SKILL.md",
+        "profile": "default"
+      },
+      "http": 400,
+      "response": {
+        "error": "导入地址禁止携带 userinfo（用户名/口令）",
+        "ok": false
+      }
+    },
+    {
+      "case": "missing-version-real-source",
+      "request": {
+        "kind": "mcp",
+        "url": "https://raw.githubusercontent.com/modelcontextprotocol/servers/main/src/filesystem/server.json",
+        "profile": "default"
+      },
+      "http": 400,
+      "response": {
+        "error": "MCP server.json 缺少 version",
+        "ok": false
+      }
+    }
+  ]
+}

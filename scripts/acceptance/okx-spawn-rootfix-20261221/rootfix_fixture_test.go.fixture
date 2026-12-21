@@ -1,0 +1,565 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stickland1101/bridge/internal/agents"
+	"github.com/stickland1101/bridge/internal/client"
+	"github.com/stickland1101/bridge/internal/preflight"
+	"github.com/stickland1101/bridge/internal/router"
+	"github.com/stickland1101/bridge/internal/sched"
+)
+
+// Injected by scripts/acceptance-okx-spawn-rootfix-20261221.sh.
+// Production shapes covered:
+//   - /work/okx missing while local repair source is non-authoritative: beta
+//     allow_skip lets spawn continue onto the broken lease; fixed branch
+//     quarantines the missing checkout and fails over to the healthy backend.
+//   - explicit single backend probe fatal (command-code adapter): beta returns
+//     agent_probe_failed fatal; fixed branch appends healthy candidates from the
+//     full pool and switches.
+//   - healthy new lane spawn: external_id (sessionId), transcript growth over
+//     two prompts, plus real-binary smoke and local insteadOf clone/push.
+const accRootfixCCPath = "/work/commandcode/node_modules/.bin/command-code"
+
+type accRootfixFixture struct {
+	root, home, remote string
+	script, adapter    string
+	sid                string
+	okx, colab         *fakeLease
+	okxProxy           *httptest.Server
+	colabProxy         *httptest.Server
+	cfgPath            string
+	cfg                *acpConfig
+	f                  *acpFlags
+	r                  *acpRunner
+	out                *streamSink
+	inW                *io.PipeWriter
+	logs               *logRecorder
+	okxMissing         atomic.Bool
+	okxProbeFail       atomic.Bool
+	okxExecProbe       atomic.Int32
+	colabExecProbe     atomic.Int32
+}
+
+func accRootfixScript(t *testing.T, path, sid, model string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+if [ "$1" = "--list-models" ]; then echo "` + model + `"; exit 0; fi
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$HOME/received.log"
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' ;;
+    *'"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"` + sid + `"}}\n' ;;
+    *'"session/prompt"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      [ -n "$id" ] || id=10
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      printf '%s\n' "$line" >> "$HOME/prompts.log"
+      mkdir -p "$HOME/.local/share/codeg/acp-transcripts/pi"
+      printf '{"type":"turn_end","sid":"` + sid + `"}\n' >> "$HOME/.local/share/codeg/acp-transcripts/pi/` + sid + `.jsonl"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func accRootfixModel() string {
+	if d, ok := agents.Get("command-code-remote"); ok && len(d.Probe.ExpectAll) > 0 {
+		return d.Probe.ExpectAll[0]
+	}
+	return "gptload/deepseek-v4.1-flash"
+}
+
+func accRootfixWriteExec(w http.ResponseWriter, out string, code int) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	enc := json.NewEncoder(w)
+	if out != "" {
+		_ = enc.Encode(client.Event{T: "out", D: base64.StdEncoding.EncodeToString([]byte(out))})
+	}
+	_ = enc.Encode(client.Event{T: "exit", Code: code})
+}
+
+func accRootfixHealthJSON(name string) []byte {
+	raw, _ := json.Marshal(client.Health{
+		OK: true, Name: name, Session: true,
+		Active: 0, MaxJobs: 4, Sessions: 0, MaxSessions: 4,
+		MemTotalMB: 12000, MemAvailMB: 10000, Load1: 0.1, CPU: 2,
+		RuntimeKind: "colab", RuntimeID: "lease-acc-" + name,
+		LeaseStatus: "active", LeaseExpiresAt: time.Now().Add(3 * time.Hour).Unix(),
+	})
+	return raw
+}
+
+func accRootfixProxy(t *testing.T, fx *accRootfixFixture, role string, lease *fakeLease) *httptest.Server {
+	t.Helper()
+	target, err := url.Parse(lease.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp := httputil.NewSingleHostReverseProxy(target)
+	healthRaw := accRootfixHealthJSON(role)
+	model := accRootfixModel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" && role == "colab" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(healthRaw)
+			return
+		}
+		if r.URL.Path == "/v1/exec" && r.Method == http.MethodPost {
+			raw, _ := io.ReadAll(r.Body)
+			var ex client.ExecReq
+			_ = json.Unmarshal(raw, &ex)
+			isCheckoutProbe := len(ex.Argv) >= 3 && ex.Argv[2] == checkoutProbeScript
+			isProbe := len(ex.Argv) >= 2 && (ex.Argv[0] == accRootfixCCPath || ex.Argv[1] == "--list-models")
+			if role == "okx" && isCheckoutProbe && fx.okxMissing.Load() {
+				accRootfixWriteExec(w, "exists=0\n", 0)
+				return
+			}
+			if isProbe {
+				if role == "okx" {
+					fx.okxExecProbe.Add(1)
+					if fx.okxProbeFail.Load() {
+						accRootfixWriteExec(w, "probe failed\n", 1)
+						return
+					}
+				} else {
+					fx.colabExecProbe.Add(1)
+				}
+				accRootfixWriteExec(w, model+"\n", 0)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			r.ContentLength = int64(len(raw))
+		}
+		if r.URL.Path == "/v1/session" && role == "colab" {
+			q := r.URL.Query()
+			args := q["arg"]
+			for i := range args {
+				if args[i] == accRootfixCCPath {
+					args[i] = fx.script
+				}
+			}
+			q["arg"] = args
+			r.URL.RawQuery = q.Encode()
+		}
+		rp.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func accRootfixFixtureSetup(t *testing.T, adapterMode, sid string) *accRootfixFixture {
+	t.Helper()
+	isolateColabState(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BRIDGE_STATE_DIR", filepath.Join(home, "state"))
+	t.Setenv("BRIDGE_ARTIFACT_BREAKER", filepath.Join(home, "artifact-breaker.json"))
+	t.Setenv("BRIDGE_SPAWN_BREAKER", filepath.Join(home, "spawn-breaker.json"))
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(home, "sessions"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"))
+	t.Setenv("BRIDGE_ABNORMAL_CLOSE_RETRIES", "0")
+	t.Setenv("BRIDGE_DISPATCH_DEFER", "off")
+	t.Setenv("BRIDGE_DISPATCH_RECHECK", "50ms")
+	t.Setenv("BRIDGE_DISPATCH_WAIT", "4s")
+	t.Setenv("BRIDGE_COLDSTART", "on")
+	t.Setenv("BRIDGE_LANE_ID", "lane-acc-okx-rootfix")
+
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote-work")
+	readyCheckout(t, remote)
+	model := accRootfixModel()
+	script := filepath.Join(root, "bin", "acc-rootfix-adapter.sh")
+	accRootfixScript(t, script, sid, model)
+	adapter := script
+	if adapterMode == "command-code" {
+		// Register a test-only driver with the same non-empty probe shape as
+		// command-code-remote, so probe-fatal failover is exercised without
+		// requiring /work/commandcode or mutating signed /v1/session queries.
+		agents.Register(agents.Driver{
+			RegistryID: "acc-rootfix-probe-" + sid, DisplayName: "acc-rootfix-probe",
+			ACPKind: "native", AdapterPath: script,
+			Probe: agents.Probe{Argv: []string{"--list-models"}, ExpectAll: []string{model}, Timeout: 2 * time.Second},
+		})
+	}
+	okx := newFakeLease(t, "okx", root)
+	colab := newFakeLease(t, "colab", root)
+	fx := &accRootfixFixture{
+		root: root, home: home, remote: remote, script: script, adapter: adapter,
+		sid: sid, okx: okx, colab: colab, logs: &logRecorder{},
+	}
+	fx.okxProxy = accRootfixProxy(t, fx, "okx", okx)
+	fx.colabProxy = accRootfixProxy(t, fx, "colab", colab)
+	fx.cfgPath = writeBackends(t, []map[string]any{
+		{"name": "okx", "url": fx.okxProxy.URL, "kind": "resident", "token": "tok", "priority": 100, "session": true, "exec": true, "max_concurrent": 4},
+		{"name": "colab", "url": fx.colabProxy.URL, "kind": "colab", "token": "tok", "priority": 50, "session": true, "exec": true, "max_concurrent": 4},
+	})
+	rt, err := router.Load(fx.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &acpConfig{
+		rt: rt, trace: "trace-acc-okx-rootfix", tasksPath: filepath.Join(root, "tasks.jsonl"),
+		agent: "pi", remoteCwd: remote, localCwd: remote, policy: acpPolicy(),
+	}
+	f := &acpFlags{
+		backend: "okx", cfgPath: fx.cfgPath, adapter: adapter, syncMode: "none", verbose: false,
+	}
+	fx.cfg, fx.f = cfg, f
+	mgr := sched.NewManager(cfg.policy, sched.OpenStore(""))
+	fx.r = newAcpRunner(f, cfg, mgr, nil, time.Time{}, nil)
+	fx.r.logf = fx.logs.logf
+	fx.r.opts = preflight.Options{Want: "okx", NeedSession: true, Agent: "pi", EstMB: 200, RemoteOnly: true}
+	fx.out = &streamSink{}
+	inR, inW := io.Pipe()
+	fx.inW = inW
+	fx.r.setupIO(inR, fx.out)
+	return fx
+}
+
+func newAccRootfixFixture(t *testing.T, adapterMode, sid string) *accRootfixFixture {
+	t.Helper()
+	return accRootfixFixtureSetup(t, adapterMode, sid)
+}
+
+func (fx *accRootfixFixture) initialTarget(t *testing.T) preflight.Target {
+	t.Helper()
+	plan, err := preflight.PreflightOne(context.Background(), fx.cfg.rt, fx.r.mgr, "okx", fx.r.opts)
+	if err != nil || !plan.OK() {
+		t.Fatalf("initial okx preflight not OK: err=%v rejected=%s", err, plan.RejectedText())
+	}
+	if plan.Target.Backend.Name != "okx" {
+		t.Fatalf("initial target = %s, want okx", plan.Target.Backend.Name)
+	}
+	return plan.Target
+}
+
+func (fx *accRootfixFixture) startDispatch(t *testing.T) (done <-chan struct{}, result func() (int, string)) {
+	t.Helper()
+	target := fx.initialTarget(t)
+	doneCh := make(chan struct{})
+	var code int
+	var fatal string
+	go func() {
+		defer close(doneCh)
+		code, fatal = fx.r.runTargets([]preflight.Target{target}, "")
+	}()
+	res := func() (int, string) { return code, fatal }
+	return doneCh, res
+}
+
+func (fx *accRootfixFixture) writeStdin(t *testing.T, line string) {
+	t.Helper()
+	if _, err := io.WriteString(fx.inW, line+"\n"); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+}
+
+func (fx *accRootfixFixture) dispatchExpectSession(t *testing.T) (int, string) {
+	t.Helper()
+	done, result := fx.startDispatch(t)
+	fx.writeStdin(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	if !fx.out.waitFor(t, `"id":1`, 5*time.Second) {
+		_ = fx.inW.Close()
+		<-done
+		t.Fatalf("initialize not answered: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	fx.writeStdin(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, fx.remote))
+	deadline := time.After(20 * time.Second)
+	for !strings.Contains(fx.out.String(), `"sessionId":"`+fx.sid+`"`) {
+		select {
+		case <-done:
+			_ = fx.inW.Close()
+			code, fatal := result()
+			if strings.Contains(fx.out.String(), `"sessionId":"`+fx.sid+`"`) {
+				return code, fatal
+			}
+			t.Fatalf("runTargets ended before sessionId: code=%d fatal=%q out=%s logs=%s",
+				code, fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		case <-deadline:
+			_ = fx.inW.Close()
+			t.Fatalf("dispatch did not establish session: out=%s logs=%s",
+				fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	_ = fx.inW.Close()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("runTargets did not finish after session start: out=%s logs=%s",
+			fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	return result()
+}
+
+func accRootfixSessionNew(t *testing.T, l *fakeLease) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(l.home, "received.log"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), `"session/new"`)
+}
+
+func accRootfixDecisionLog(t *testing.T, fx *accRootfixFixture) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(fx.cfg.tasksPath), "dispatch-decision.log"))
+	if err != nil {
+		t.Fatalf("read dispatch decision log: %v", err)
+	}
+	return string(raw)
+}
+
+func TestAcceptanceOkxRootfixMissingCheckoutFailover(t *testing.T) {
+	fx := newAccRootfixFixture(t, "script", "sid-acc-okx-rootfix-checkout")
+	fx.okxMissing.Store(true)
+	code, fatal := fx.dispatchExpectSession(t)
+	if code != 0 || fatal != "" {
+		t.Fatalf("missing /work/okx checkout must quarantine okx and land colab: code=%d fatal=%q out=%s logs=%s",
+			code, fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if !strings.Contains(fx.out.String(), `"sessionId":"sid-acc-okx-rootfix-checkout"`) {
+		t.Fatalf("sessionId missing from stdout: %s", fx.out.String())
+	}
+	if got := accRootfixSessionNew(t, fx.okx); got != 0 {
+		t.Fatalf("broken-checkout okx received session/new=%d, want 0; logs=%s", got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if got := accRootfixSessionNew(t, fx.colab); got != 1 {
+		t.Fatalf("healthy colab received session/new=%d, want 1; logs=%s", got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if !strings.Contains(logs, "DISPATCH-CHECKOUT-QUARANTINE") || !strings.Contains(logs, "reason=工作区目录不存在") {
+		t.Fatalf("missing checkout quarantine evidence: %s", logs)
+	}
+	if strings.Contains(logs, "ALLOW-SKIP trace=") && strings.Contains(logs, "path=") {
+		t.Fatalf("missing checkout must not silently allow_skip: %s", logs)
+	}
+	dec := accRootfixDecisionLog(t, fx)
+	if !strings.Contains(dec, "error_code=checkout_not_ready") || !strings.Contains(dec, "outcome=quarantine") ||
+		!strings.Contains(dec, "outcome=next") || !strings.Contains(dec, "backend=okx") {
+		t.Fatalf("dispatch-decision missing checkout quarantine/next: %s", dec)
+	}
+}
+
+func TestAcceptanceOkxRootfixProbeFatalFailover(t *testing.T) {
+	fx := newAccRootfixFixture(t, "command-code", "sid-acc-okx-rootfix-probe")
+	fx.okxProbeFail.Store(true)
+	code, fatal := fx.dispatchExpectSession(t)
+	if code != 0 || fatal != "" {
+		t.Fatalf("probe fatal on explicit okx must switch to colab: code=%d fatal=%q out=%s logs=%s",
+			code, fatal, fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	if fx.okxExecProbe.Load() == 0 {
+		t.Fatalf("okx probe was never executed")
+	}
+	if fx.colabExecProbe.Load() == 0 {
+		t.Fatalf("colab probe was never executed after failover")
+	}
+	if got := accRootfixSessionNew(t, fx.okx); got != 0 {
+		t.Fatalf("probe-failed okx received session/new=%d, want 0", got)
+	}
+	if got := accRootfixSessionNew(t, fx.colab); got != 1 {
+		t.Fatalf("colab received session/new=%d, want 1; logs=%s", got, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	dec := accRootfixDecisionLog(t, fx)
+	if !strings.Contains(dec, "error_code=agent_probe_failed") || !strings.Contains(dec, "outcome=next") ||
+		!strings.Contains(dec, "backend=okx") {
+		t.Fatalf("dispatch-decision missing probe next failover: %s", dec)
+	}
+	logs := strings.Join(fx.logs.snapshot(), "\n")
+	if !strings.Contains(logs, "FAILOVER-ALTERNATIVE") && !strings.Contains(logs, "from=okx") {
+		t.Fatalf("missing failover alternative evidence: %s", logs)
+	}
+}
+
+func TestAcceptanceOkxRootfixNewLaneSpawnExternalGrowth(t *testing.T) {
+	fx := newAccRootfixFixture(t, "script", "sid-acc-okx-rootfix-newlane")
+	done, result := fx.startDispatch(t)
+	fx.writeStdin(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	if !fx.out.waitFor(t, `"id":1`, 5*time.Second) {
+		_ = fx.inW.Close()
+		<-done
+		t.Fatalf("initialize not answered: out=%s logs=%s", fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	fx.writeStdin(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`, fx.remote))
+	if !fx.out.waitFor(t, `"sessionId":"`+fx.sid+`"`, 20*time.Second) {
+		_ = fx.inW.Close()
+		t.Fatalf("new lane did not spawn external session: out=%s logs=%s",
+			fx.out.String(), strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	tx := filepath.Join(fx.okx.home, ".local", "share", "codeg", "acp-transcripts", "pi", fx.sid+".jsonl")
+	prompts := filepath.Join(fx.okx.home, "prompts.log")
+	fx.writeStdin(t, `{"jsonrpc":"2.0","id":10,"method":"session/prompt","params":{"sessionId":"`+fx.sid+`","prompt":[{"type":"text","text":"[dispatch:acc-rootfix-ext-1:tok] turn one"}]}}`)
+	waitLines := func(want int) int64 {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			raw, _ := os.ReadFile(prompts)
+			if strings.Count(string(raw), `"session/prompt"`) >= want {
+				st, err := os.Stat(tx)
+				if err == nil && st.Size() > 0 {
+					return st.Size()
+				}
+			}
+			if time.Now().After(deadline) {
+				_ = fx.inW.Close()
+				t.Fatalf("prompt %d not observed: prompts=%s txerr=%v logs=%s", want, raw, func() error { _, e := os.Stat(tx); return e }(), strings.Join(fx.logs.snapshot(), "\n"))
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	size1 := waitLines(1)
+	fx.writeStdin(t, `{"jsonrpc":"2.0","id":11,"method":"session/prompt","params":{"sessionId":"`+fx.sid+`","prompt":[{"type":"text","text":"turn two"}]}}`)
+	size2 := waitLines(2)
+	if size2 <= size1 {
+		t.Fatalf("transcript did not grow across turns: size1=%d size2=%d", size1, size2)
+	}
+	_ = fx.inW.Close()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("new lane runTargets did not finish: logs=%s", strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	code, fatal := result()
+	if code != 0 || fatal != "" {
+		t.Fatalf("new lane spawn failed: code=%d fatal=%q logs=%s", code, fatal, strings.Join(fx.logs.snapshot(), "\n"))
+	}
+	ledger := filepath.Join(fx.home, "state", "dispatches.jsonl")
+	deadline := time.Now().Add(5 * time.Second)
+	var rawLedger []byte
+	for time.Now().Before(deadline) {
+		rawLedger, _ = os.ReadFile(ledger)
+		if strings.Contains(string(rawLedger), `"external_id":"`+fx.sid+`"`) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(string(rawLedger), `"external_id":"`+fx.sid+`"`) {
+		t.Fatalf("dispatch ledger missing external_id=%s: %s", fx.sid, rawLedger)
+	}
+	if !strings.Contains(fx.out.String(), `"sessionId":"`+fx.sid+`"`) {
+		t.Fatalf("stdout missing external sessionId: %s", fx.out.String())
+	}
+	t.Logf("NEWLANE-OK external_id=%s transcript_growth=%d->%d prompts=2 clone_push=script-case", fx.sid, size1, size2)
+}
+
+func TestSmokeRealBinaryOkxRootfixCheckoutFailover(t *testing.T) {
+	bin := strings.TrimSpace(os.Getenv("SMOKE_ACP_BIN"))
+	if bin == "" {
+		t.Skip("set SMOKE_ACP_BIN")
+	}
+	fx := newAccRootfixFixture(t, "script", "sid-smoke-okx-rootfix")
+	fx.okxMissing.Store(true)
+	cmd := exec.Command(bin,
+		"-config", fx.cfgPath, "-backend", "okx", "-adapter", fx.script,
+		"-cwd", fx.remote, "-sync", "none", "-trace", "smoke-okx-rootfix-binary",
+		"-mcp-tunnel=false", "-tasks", filepath.Join(fx.root, "smoke-tasks.jsonl"), "-log")
+	cmd.Env = os.Environ()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var outBuf bytes.Buffer
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := stdout.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				outBuf.Write(buf[:n])
+				mu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	fmt.Fprintln(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
+	time.Sleep(300 * time.Millisecond)
+	fmt.Fprintf(stdin, `{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q,"mcpServers":[]}}`+"\n", fx.remote)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		mu.Lock()
+		outNow := outBuf.String()
+		mu.Unlock()
+		logs := stderr.String()
+		if strings.Contains(outNow, `"sessionId":"`+fx.sid+`"`) && strings.Contains(logs, "DISPATCH-CHECKOUT-QUARANTINE") {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			t.Fatalf("real binary did not fail over missing checkout: stdout=%s stderr=%s", outNow, logs)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = stdin.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var waitErr error
+	select {
+	case waitErr = <-done:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatalf("real binary did not exit after stdin close: stderr=%s", stderr.String())
+	}
+	mu.Lock()
+	out := outBuf.String()
+	mu.Unlock()
+	logs := stderr.String()
+	if waitErr != nil {
+		t.Fatalf("binary exit err=%v stdout=%s stderr=%s", waitErr, out, logs)
+	}
+	if got := accRootfixSessionNew(t, fx.okx); got != 0 {
+		t.Fatalf("broken okx received session/new=%d, want 0; stderr=%s", got, logs)
+	}
+	if got := accRootfixSessionNew(t, fx.colab); got != 1 {
+		t.Fatalf("colab received session/new=%d, want 1; stderr=%s", got, logs)
+	}
+	if !strings.Contains(logs, "DISPATCH-CHECKOUT-QUARANTINE") || !strings.Contains(logs, "reason=工作区目录不存在") {
+		t.Fatalf("missing quarantine log: %s", logs)
+	}
+	if strings.Contains(logs+out, "cancelled") {
+		t.Fatalf("unexpected cancelled in real-binary smoke: out=%s err=%s", out, logs)
+	}
+	t.Logf("SMOKE-BINARY-OK checkout_missing=okx->colab session=%s okx_session_new=0 colab_session_new=1 cancelled=0 exit=0", fx.sid)
+}

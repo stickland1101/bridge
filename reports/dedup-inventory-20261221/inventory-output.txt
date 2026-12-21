@@ -1,0 +1,1265 @@
+
+===== baseline =====
+e24e399ac24a
+478f2bd89727a8cfd1ef6c27ba47f370cc996dd8
+
+===== 1. git operations =====
+
+--- exec git call sites
+$ rg -c --no-heading exec\.Command(Context)?\([^)]*("git"|gitBin) internal cmd scripts test tests deploy
+cmd/acp-remote/migrate_clone_preserve_test.go:4
+cmd/acp-remote/migrate_preserve_test.go:4
+internal/credtools/githelper_remote_test.go:4
+internal/credtools/install_remote_test.go:4
+internal/credtools/githelper.go:3
+cmd/acp-remote/cred_repo_binding_test.go:2
+cmd/acp-remote/session_git_snapshot_test.go:2
+internal/credbroker/gitrelay.go:2
+internal/credbroker/gitrelay_thin_resolve_test.go:2
+internal/credgate/gate_remote_test.go:2
+internal/credtools/cnb_test.go:2
+internal/lanelledger/settle.go:2
+cmd/acp-remote/cred_repo_binding.go:1
+cmd/acp-remote/main.go:1
+cmd/acp-remote/migrate_integration_test.go:1
+cmd/acp-remote/migrate_probe_transient_20261221_test.go:1
+cmd/acp-remote/migrate_worktree_preserve_test.go:1
+cmd/acp-remote/session_git_f2p_test.go:1
+cmd/acp-remote/session_sync.go:1
+cmd/acp-remote/session_sync_test.go:1
+cmd/bridge/branch_precheck_test.go:1
+internal/branchcleanup/branchcleanup_test.go:1
+internal/credbroker/bundle.go:1
+internal/credbroker/bundle_test.go:1
+internal/credbroker/four_repo_exact_e2e_test.go:1
+internal/credbroker/gitrelay_test.go:1
+internal/credgate/gate.go:1
+internal/credtools/doctor.go:1
+internal/dash/executor_install_import.go:1
+internal/lanelledger/settle_branch_test.go:1
+files=30 hits=51
+
+--- git ls-remote
+$ rg -c --no-heading "ls-remote" internal cmd scripts test tests deploy
+internal/branchcleanup/branchcleanup_test.go:7
+internal/branchcleanup/branchcleanup.go:4
+internal/credbroker/gitrelay.go:2
+internal/credtools/githelper_remote_test.go:2
+internal/credtools/install_remote_test.go:2
+internal/lanelledger/settle.go:2
+internal/branchcleanup/precheck.go:1
+internal/branchcleanup/precheck_git_test.go:1
+internal/branchcleanup/precheck_test.go:1
+internal/credbroker/bundle.go:1
+internal/credbroker/dispatch_test.go:1
+internal/credbroker/ingress_test.go:1
+internal/credgate/gate_remote_test.go:1
+internal/credtools/githelper.go:1
+files=14 hits=27
+
+--- git merge-base / ancestry
+$ rg -c --no-heading merge-base|--is-ancestor internal cmd scripts test tests deploy
+internal/branchcleanup/branchcleanup.go:4
+internal/credbroker/bundle.go:4
+internal/branchcleanup/branchcleanup_test.go:3
+internal/credbroker/gitrelay_merge_test.go:3
+internal/credbroker/gitrelay.go:2
+cmd/bridge/branch.go:1
+internal/credbroker/gitrelay_ancestry_ff_test.go:1
+internal/credbroker/gitrelay_capability_update_test.go:1
+files=8 hits=19
+
+--- git clone
+$ rg -c --no-heading "clone" internal cmd scripts test tests deploy
+internal/credbroker/bundle_test.go:4
+cmd/acp-remote/session_git_snapshot_test.go:3
+internal/credbroker/gitrelay_test.go:3
+internal/credbroker/gitrelay_thin_test.go:3
+cmd/acp-remote/migrate_clone_preserve_test.go:2
+cmd/acp-remote/migrate_preserve_test.go:2
+internal/credbroker/capability_only_test.go:2
+internal/credbroker/four_repo_exact_e2e_test.go:2
+internal/credbroker/gitrelay_merge_test.go:2
+internal/credbroker/merge_cleanup_grant_test.go:2
+internal/auditredact/auditredact_test.go:1
+internal/branchcleanup/branchcleanup_test.go:1
+internal/credbroker/gitrelay_ancestry_ff_test.go:1
+internal/credbroker/gitrelay_deepen_fetch_test.go:1
+internal/credbroker/gitrelay_multirefspec_depth_test.go:1
+internal/credbroker/gitrelay_multirefspec_test.go:1
+internal/credbroker/gitrelay_promisor_400_test.go:1
+internal/credbroker/gitrelay_promisor_test.go:1
+internal/credbroker/gitrelay_thin_resolve_test.go:1
+internal/credbroker/leasebootstrap_test.go:1
+internal/credbroker/refpolicy_test.go:1
+internal/dash/executor_install_import.go:1
+files=22 hits=37
+
+--- git fetch
+$ rg -c --no-heading "fetch" internal cmd scripts test tests deploy
+cmd/acp-remote/cred_envfile_test.go:8
+internal/credbroker/bundle.go:7
+internal/credbroker/gitrelay.go:5
+internal/credbroker/gitrelay_test.go:5
+internal/credbroker/capability_only_test.go:4
+internal/credbroker/gitrelay_deepen_fetch_test.go:4
+cmd/acp-remote/cred_dispatch_test.go:3
+cmd/cred-key/main_test.go:3
+internal/dash/creds_test.go:3
+cmd/acp-remote/cred_repo_probe_smoke_test.go:2
+internal/credbroker/bundle_test.go:2
+internal/credbroker/exact_repo_binding_test.go:2
+internal/credbroker/gitrelay_multirefspec_test.go:2
+internal/credbroker/gitrelay_promisor_400_test.go:2
+internal/credevents/adapters_test.go:2
+internal/credevents/store_test.go:2
+internal/dash/creds_broker_test.go:2
+cmd/acp-remote/cred_dispatch_path_test.go:1
+cmd/acp-remote/cred_lane_env_test.go:1
+cmd/acp-remote/cred_stage7_test.go:1
+cmd/acp-remote/cred_stage8_test.go:1
+cmd/cred-lease/main_test.go:1
+internal/branchcleanup/branchcleanup.go:1
+internal/branchcleanup/branchcleanup_test.go:1
+internal/credbroker/capability.go:1
+internal/credbroker/four_repo_exact_e2e_test.go:1
+internal/credbroker/gitrelay_merge_test.go:1
+internal/credbroker/gitrelay_multirefspec_depth_test.go:1
+internal/credbroker/gitrelay_thin_resolve_test.go:1
+internal/credbroker/keystore.go:1
+internal/credbroker/keystore_admin_http_test.go:1
+internal/credevents/cred_secrets_test.go:1
+internal/credtools/lease_exact_repo_test.go:1
+files=33 hits=74
+
+===== 2. cred capability =====
+
+--- Capability type/authorize methods
+$ rg -c --no-heading func \(c \*Capability\)|type Capability struct internal cmd scripts test tests deploy
+internal/credbroker/capability.go:14
+internal/credbroker/binding.go:1
+internal/credbroker/store.go:1
+files=3 hits=16
+
+--- auditAllow implementations
+$ rg -c --no-heading func .*auditAllow internal cmd scripts test tests deploy
+internal/credbroker/apirelay.go:1
+internal/credbroker/bundle.go:1
+internal/credbroker/gitrelay.go:1
+files=3 hits=3
+
+--- deny implementations
+$ rg -c --no-heading func .*\) deny\( internal cmd scripts test tests deploy
+internal/credbroker/airelay.go:1
+internal/credbroker/apirelay.go:1
+internal/credbroker/bundle.go:1
+internal/credbroker/gitrelay.go:1
+files=4 hits=4
+
+--- capability binding structs
+$ rg -c --no-heading capabilityBinding|LeaseBinding internal cmd scripts test tests deploy
+internal/credbroker/binding_test.go:15
+internal/credbroker/dispatch_client.go:8
+internal/credbroker/binding.go:5
+internal/credbroker/dispatch.go:5
+internal/credbroker/leasebootstrap_client.go:4
+internal/credbroker/dispatch_client_test.go:2
+internal/credbroker/leasebootstrap_http.go:2
+internal/credbroker/server.go:2
+internal/relay/relay_perlease_test.go:1
+files=9 hits=44
+
+--- capability token checks
+$ rg -c --no-heading isCapabilityToken|parseCapabilityOnly|CapabilityOnly internal cmd scripts test tests deploy
+cmd/acp-remote/cred_dispatch.go:18
+cmd/acp-remote/cred_stage8_test.go:16
+internal/credbroker/capability_only_test.go:13
+internal/credtools/doctor.go:7
+internal/credtools/lease.go:6
+cmd/acp-remote/cred_envfile_test.go:5
+internal/credbroker/config.go:5
+cmd/acp-remote/cred_lane_env_test.go:4
+cmd/cred-lease/main_test.go:3
+internal/credbroker/server.go:3
+internal/credtools/githelper.go:3
+internal/credtools/githelper_remote_test.go:3
+cmd/acp-remote/cred_dispatch_binding_regression_test.go:2
+cmd/acp-remote/cred_repo_binding_test.go:2
+cmd/acp-remote/dispatch_cwd_gate_test.go:2
+cmd/acp-remote/spawn_diag_test.go:2
+cmd/cred-broker/main.go:2
+internal/credtools/credtools_test.go:2
+internal/credtools/install.go:2
+cmd/acp-remote/cred_refresh.go:1
+cmd/acp-remote/cred_repo_probe_retry_test.go:1
+cmd/acp-remote/cred_repo_probe_test.go:1
+cmd/acp-remote/main.go:1
+cmd/acp-remote/migrate_probe_transient_20261221_test.go:1
+cmd/cred-lease/main.go:1
+internal/credbroker/four_repo_exact_e2e_test.go:1
+internal/credtools/doctor_bootstrap_test.go:1
+files=27 hits=108
+
+===== 3. probe liveness =====
+
+--- probe funcs
+$ rg -c --no-heading ^func .*[Pp]robe internal cmd scripts test tests deploy
+internal/dash/probe_tier.go:24
+cmd/acp-remote/cred_repo_probe.go:23
+cmd/acp-remote/mcp_ready.go:15
+cmd/acp-remote/migrate_probe_transient_20261221_test.go:12
+internal/sysprobe/probe.go:12
+cmd/acp-remote/cred_repo_probe_retry_test.go:11
+cmd/acp-remote/mcp_ready_test.go:11
+internal/sched/reap_probe_test.go:9
+internal/dash/probe_tier_test.go:8
+cmd/acp-remote/main.go:7
+internal/dash/executors.go:7
+internal/channelhealth/probe.go:6
+internal/sched/checkout.go:6
+internal/sched/probe.go:6
+internal/dash/executors_test.go:5
+cmd/acp-remote/cred_repo_probe_test.go:4
+cmd/acp-remote/checkout_origin_unknown_test.go:3
+cmd/bridge/agent_timeout_test.go:3
+internal/deploymanifest/probe.go:3
+cmd/acp-remote/checkout_quarantine_reprobe_test.go:2
+cmd/acp-remote/cred_repo_probe_smoke_test.go:2
+cmd/acp-remote/mcp_tunnel_failopen_test.go:2
+internal/dash/event_push_test.go:2
+internal/dash/overview_test.go:2
+internal/dash/probe_audit.go:2
+internal/dash/probe_dedupe_test.go:2
+internal/dash/relay_passive_test.go:2
+internal/router/router.go:2
+internal/sched/checkout_origin_test.go:2
+internal/sched/probe_health_test.go:2
+internal/sched/warm_pool.go:2
+internal/sessionclient/turnretry.go:2
+cmd/acp-remote/canary_entry_test.go:1
+cmd/acp-remote/mcp_migration_test.go:1
+cmd/acp-remote/migrate.go:1
+cmd/acp-remote/migrate_migcool5881_test.go:1
+cmd/acp-remote/migrate_preserve_source_test.go:1
+cmd/bridge/agent.go:1
+cmd/bridge/channelhealth.go:1
+cmd/bridge/dash.go:1
+files=66 hits=235
+
+--- Health() call sites
+$ rg -c --no-heading \.Health\( internal cmd scripts test tests deploy
+cmd/bridge/db.go:5
+internal/credevents/store_test.go:5
+internal/client/client_test.go:4
+internal/bridgedb/lane_authority_test.go:3
+internal/bridgedb/phase1_test.go:3
+internal/bridgedb/store_test.go:3
+internal/client/fallback_test.go:3
+cmd/acp-remote/verify_wake_retest_test.go:2
+cmd/bridge/dynconc.go:2
+internal/bridgedb/schema_v9_test.go:2
+internal/client/telemetry_test.go:2
+internal/dashcollect/collect_test.go:2
+cmd/acp-remote/session_sync.go:1
+cmd/bridge/db_dash_import.go:1
+cmd/bridge/relaygroups.go:1
+cmd/bridge/shim.go:1
+cmd/cred-broker/main.go:1
+internal/bridgedb/mailbox_migration_test.go:1
+internal/credevents/adapters_test.go:1
+internal/credevents/query_test.go:1
+internal/dash/executors.go:1
+internal/dashcollect/collect.go:1
+internal/lanequeue/store.go:1
+internal/lanequeue/unified.go:1
+internal/preflight/preflight.go:1
+internal/providerstatus/providerstatus.go:1
+internal/relayctl/unified.go:1
+internal/router/router.go:1
+internal/server/engine_test.go:1
+internal/server/session_test.go:1
+files=30 hits=54
+
+--- /v1/health endpoints
+$ rg -c --no-heading /v1/health internal cmd scripts test tests deploy
+internal/executor/onboard.go:5
+internal/auth/auth_test.go:4
+internal/client/client.go:4
+internal/dash/dash.go:4
+internal/relay/relay.go:4
+internal/server/server.go:4
+internal/dash/executors.go:3
+internal/dash/executors_test.go:3
+internal/lanequeue/inflight_ledger_repro_test.go:3
+internal/router/router_test.go:3
+internal/server/metrics_test.go:3
+internal/dash/dash_test.go:2
+internal/dash/overview.go:2
+internal/dash/overview_test.go:2
+internal/metrics/metrics.go:2
+internal/relay/relay_fence_noise_test.go:2
+internal/relay/relay_test.go:2
+internal/server/capacity.go:2
+internal/server/health_cred_verify_test.go:2
+internal/telemetry/telemetry.go:2
+cmd/acp-remote/cred_dispatch_path_test.go:1
+cmd/acp-remote/main_test.go:1
+cmd/acp-remote/migrate_noalt_suspend_test.go:1
+cmd/acp-remote/migrate_pool_test.go:1
+cmd/acp-remote/resume_state_test.go:1
+cmd/bridge/artifacts_test.go:1
+cmd/bridge/exec_cover_test.go:1
+cmd/bridge/serve.go:1
+cmd/bridge/session.go:1
+cmd/bridge/shim_split_test.go:1
+internal/dash/data_envelope.go:1
+internal/dash/probe_dedupe_test.go:1
+internal/dash/relay_passive_test.go:1
+internal/dash/server_identity.go:1
+internal/dash/server_identity_test.go:1
+internal/dash/session_reconcile_test.go:1
+internal/dash/v3_pool_metadata_test.go:1
+internal/executor/onboard_test.go:1
+internal/preflight/dead_dynamic_test.go:1
+internal/preflight/dynamic_routing_acceptance_test.go:1
+files=51 hits=89
+
+--- timeout classification
+$ rg -c --no-heading isTimeoutErr|originIsTimeout|timeoutError internal cmd scripts test tests deploy
+internal/channelhealth/probe.go:3
+internal/sched/checkout_origin.go:2
+files=2 hits=5
+
+===== 4. collect/state/DB helpers =====
+
+--- sql.Open sites
+$ rg -c --no-heading sql\.Open\( internal cmd scripts test tests deploy
+internal/credbroker/keystore_unified_external_test.go:5
+internal/bridgedb/store.go:3
+internal/dash/overview_supply_test.go:3
+internal/keepersnap/supply_test.go:3
+internal/bridgedb/schema_v9_test.go:2
+internal/credevents/schema.go:2
+internal/laneqsink/sink_test.go:2
+internal/laneqsink/spawn.go:2
+internal/lanequeue/envsep_test.go:2
+internal/lanequeue/store.go:2
+internal/providerstatus/impl4_integration_test.go:2
+internal/providerstatus/providerstatus_test.go:2
+internal/bridgedb/infra2_acceptance_test.go:1
+internal/bridgedb/lane_authority_test.go:1
+internal/bridgedb/mailbox_migration_test.go:1
+internal/credevents/query.go:1
+internal/dash/creds_broker_test.go:1
+internal/dashcollect/collect_test.go:1
+internal/dynconc/demand.go:1
+internal/lanelledger/backfill.go:1
+internal/lanelledger/ledger_test.go:1
+internal/lanelledger/queue.go:1
+internal/lanequeue/export.go:1
+internal/lanequeue/lanequeue_test.go:1
+internal/lanequeue/status.go:1
+internal/lanequeue/taskclass_test.go:1
+internal/lanequeue/unified_test.go:1
+internal/relayctl/unified_test.go:1
+internal/supplyread/supplyread.go:1
+internal/supplyread/supplyread_test.go:1
+files=30 hits=48
+
+--- sqlite DSN funcs
+$ rg -c --no-heading func .*sqlite.*DSN internal cmd scripts test tests deploy
+internal/bridgedb/store.go:1
+internal/credevents/schema.go:1
+internal/laneqsink/spawn.go:1
+internal/lanequeue/store.go:1
+files=4 hits=4
+
+--- schema version reads
+$ rg -c --no-heading MAX\(version\) internal cmd scripts test tests deploy
+internal/bridgedb/store.go:4
+internal/credevents/schema.go:3
+internal/bridgedb/lane_authority_test.go:2
+internal/bridgedb/schema_v9_test.go:2
+internal/bridgedb/phase1_test.go:1
+internal/bridgedb/sched_telemetry.go:1
+internal/bridgedb/store_test.go:1
+internal/credevents/query.go:1
+files=8 hits=15
+
+--- PRAGMA statements
+$ rg -c --no-heading PRAGMA internal cmd scripts test tests deploy
+internal/credevents/schema.go:6
+internal/lanequeue/store.go:3
+internal/credevents/store_test.go:2
+internal/dashcollect/collect_test.go:2
+internal/bridgedb/phase1_test.go:1
+internal/bridgedb/store_test.go:1
+internal/dynconc/collect.go:1
+internal/dynconc/demand.go:1
+internal/lanelledger/backfill.go:1
+internal/laneqsink/spawn.go:1
+internal/supplyread/supplyread_test.go:1
+files=11 hits=20
+
+--- freshness predicates
+$ rg -c --no-heading func .*([Ff]resh|[Ff]reshness) internal cmd scripts test tests deploy
+cmd/acp-remote/cred_refresh.go:9
+internal/credgate/gate_remote_test.go:9
+cmd/acp-remote/cred_refresh_test.go:6
+internal/dash/dash_test.go:3
+internal/dash/health_source.go:3
+internal/dash/overview_provider_missing_test.go:3
+cmd/acp-remote/cred_spawn_fail_test.go:2
+internal/credbroker/leasebootstrap.go:2
+internal/credgate/gate.go:2
+internal/credgate/shim_verify_audit_test.go:2
+internal/dash/data_envelope_test.go:2
+internal/dash/executors.go:2
+internal/dash/health_ledger_stuck_test.go:2
+internal/dash/session_reconcile_test.go:2
+internal/lanequeue/dispatch_fence_test.go:2
+cmd/acp-remote/cred_dispatch_path_test.go:1
+cmd/acp-remote/migrate.go:1
+cmd/acp-remote/migrate_integration_test.go:1
+cmd/acp-remote/migrate_switch_test.go:1
+cmd/bridge/misc_cover_test.go:1
+cmd/bridge/relaygroups.go:1
+internal/bridgedb/supply_watermark.go:1
+internal/bridgedb/supply_watermark_test.go:1
+internal/credbroker/leasebootstrap_test.go:1
+internal/credgate/cli.go:1
+internal/credgate/gate_test.go:1
+internal/dash/admin.go:1
+internal/dash/dash.go:1
+internal/dash/executors_test.go:1
+internal/dash/lease_identity_health_test.go:1
+internal/dash/overview_supply_test.go:1
+internal/dash/probe_tier.go:1
+internal/dash/readonly_linux_test.go:1
+internal/dash/server_identity_test.go:1
+internal/dash/three_pool_test.go:1
+internal/dynconc/collect.go:1
+internal/execstate/execstate.go:1
+internal/lanequeue/dispatcher.go:1
+internal/preflight/preflight_test.go:1
+internal/sched/affinity_test.go:1
+files=45 hits=81
+
+--- stale prune funcs
+$ rg -c --no-heading func .*PruneStale|func .*ExpireStale|func .*RecoverStale|func .*SweepStale internal cmd scripts test tests deploy
+internal/execstate/prune_test.go:3
+internal/lanequeue/dispatch_fence_test.go:2
+internal/lanequeue/store.go:2
+internal/relayctl/prune_test.go:2
+internal/agents/pinspec.go:1
+internal/dispatch/ledger.go:1
+internal/dispatch/stale_test.go:1
+internal/execstate/prune.go:1
+internal/lanequeue/lanequeue_test.go:1
+internal/relayctl/prune.go:1
+files=10 hits=15
+
+===== 5. HTTP helpers =====
+
+--- http.NewRequest sites
+$ rg -c --no-heading http\.NewRequest internal cmd scripts test tests deploy
+internal/client/client.go:11
+internal/credbroker/ai_test.go:8
+internal/dash/agents_test.go:5
+internal/credbroker/bundle_test.go:4
+internal/credbroker/capability_self_test.go:4
+internal/dash/dash_test.go:3
+internal/dash/settings_test.go:3
+internal/server/auth_regress_test.go:3
+internal/credbroker/apirelay_test.go:2
+internal/laneqshadow/runner.go:2
+cmd/acp-remote/cred_repo_probe.go:1
+cmd/bridge/executor_enroll.go:1
+cmd/bridge/laneq_health_test.go:1
+internal/a2aserver/bindings_live_test.go:1
+internal/a2aserver/protocol_test.go:1
+internal/agents/codeg.go:1
+internal/channelhealth/probe.go:1
+internal/credbroker/airelay.go:1
+internal/credbroker/apirelay.go:1
+internal/credbroker/dispatch_client.go:1
+internal/credbroker/gitrelay.go:1
+internal/credbroker/gitrelay_deepen_fetch_test.go:1
+internal/credbroker/gitrelay_multirefspec_test.go:1
+internal/credbroker/gitrelay_promisor_test.go:1
+internal/credbroker/ingress_test.go:1
+internal/credbroker/keystore_test.go:1
+internal/credbroker/leasebootstrap_client.go:1
+internal/credgate/gate.go:1
+internal/dash/creds_broker.go:1
+internal/dash/creds_broker_test.go:1
+internal/dash/executor_install_import.go:1
+internal/dash/placement_test.go:1
+internal/dash/settings_sync_test.go:1
+internal/executor/onboard.go:1
+internal/laneqsink/codeg.go:1
+internal/laneqsink/sink_test.go:1
+internal/lanequeue/dispatcher.go:1
+internal/relay/metrics_test.go:1
+internal/sched/codegapi.go:1
+internal/server/engine_test.go:1
+files=44 hits=79
+
+--- http.Client literals
+$ rg -c --no-heading http\.Client\{ internal cmd scripts test tests deploy
+internal/agents/codeg.go:2
+internal/credbroker/dispatch_client.go:2
+internal/credbroker/leasebootstrap_client.go:2
+internal/laneqshadow/runner.go:2
+internal/relay/relay_test.go:2
+internal/sched/codegapi.go:2
+cmd/cred-lease/main_test.go:1
+internal/channelhealth/probe.go:1
+internal/client/client.go:1
+internal/credbroker/airelay.go:1
+internal/credbroker/apirelay.go:1
+internal/credbroker/apirelay_test.go:1
+internal/credbroker/gitrelay.go:1
+internal/credgate/gate.go:1
+internal/credtools/doctor.go:1
+internal/dash/creds_broker.go:1
+internal/dash/executor_install_import.go:1
+internal/executor/onboard.go:1
+internal/laneqsink/codeg.go:1
+internal/lanequeue/dispatcher.go:1
+internal/relay/relay_backend_removed_drain_test.go:1
+internal/relay/relay_backtest1433_test.go:1
+internal/sched/customagents.go:1
+internal/stateowner/owner.go:1
+internal/tunnel/tunnel_test.go:1
+files=25 hits=31
+
+--- bounded response reads
+$ rg -c --no-heading io\.LimitReader\((resp|r)\.Body internal cmd scripts test tests deploy
+internal/client/client.go:17
+internal/credbroker/airelay.go:4
+internal/credbroker/gitrelay.go:3
+internal/credbroker/apirelay.go:2
+internal/credbroker/capability_self_test.go:2
+internal/dash/dash_test.go:2
+internal/dash/settings_test.go:2
+internal/laneqshadow/runner.go:2
+cmd/acp-remote/cred_repo_probe.go:1
+cmd/bridge/executor_enroll.go:1
+cmd/bridge/uiproxy.go:1
+cmd/cred-ai-mock/main.go:1
+cmd/cred-api-mock/main.go:1
+internal/agents/codeg.go:1
+internal/channelhealth/probe.go:1
+internal/credbroker/bundle.go:1
+internal/credbroker/dispatch_client.go:1
+internal/credbroker/ingress_test.go:1
+internal/credbroker/leasebootstrap_client.go:1
+internal/credgate/gate.go:1
+internal/credtools/doctor.go:1
+internal/dash/creds_broker.go:1
+internal/dash/executor_install_import.go:1
+internal/dash/placement_test.go:1
+internal/dash/settings_sync_test.go:1
+internal/laneqsink/codeg.go:1
+internal/laneqsink/sink.go:1
+internal/lanequeue/dispatcher.go:1
+internal/sched/codegapi.go:1
+internal/server/exec.go:1
+internal/server/server.go:1
+internal/stateowner/owner.go:1
+test/a2a/harness/harness.go:1
+files=33 hits=59
+
+--- writeJSON helpers
+$ rg -c --no-heading ^func .*writeJSON internal cmd scripts test tests deploy
+internal/dash/dash.go:2
+cmd/acp-remote/session_git_snapshot.go:1
+cmd/bridge/tasks.go:1
+cmd/cred-ai-mock/main.go:1
+cmd/cred-api-mock/main.go:1
+internal/credbroker/server.go:1
+internal/execstate/reporter.go:1
+internal/executor/apply.go:1
+internal/relayctl/relayctl.go:1
+internal/server/server.go:1
+internal/stateowner/owner.go:1
+files=11 hits=12
+
+--- atomic JSON writers
+$ rg -c --no-heading ^func .*writeJSONAtomic internal cmd scripts test tests deploy
+cmd/acp-remote/session_git_snapshot.go:1
+internal/execstate/reporter.go:1
+internal/executor/apply.go:1
+internal/relayctl/relayctl.go:1
+files=4 hits=4
+
+--- JSON error writers
+$ rg -c --no-heading ^func .*write(AI|API)?(Error|Denial) internal cmd scripts test tests deploy
+internal/credbroker/airelay.go:1
+internal/credbroker/apirelay.go:1
+internal/credbroker/server.go:1
+files=3 hits=3
+
+===== 6. retry/backoff/AIMD/breaker =====
+
+--- backoff funcs/types
+$ rg -c --no-heading ^func .*[Bb]ackoff|^type .*Backoff internal cmd scripts test tests deploy
+internal/session/backoff.go:5
+internal/sessionclient/turnretry.go:4
+internal/sessionclient/turnretry_test.go:3
+cmd/acp-remote/spawn_breaker.go:2
+internal/lanequeue/store.go:2
+cmd/acp-remote/cred_repo_probe_retry_test.go:1
+cmd/acp-remote/migrate.go:1
+cmd/bridge/reconnect_backoff_test.go:1
+cmd/bridge/serve.go:1
+cmd/bridge/serve_deregister_test.go:1
+cmd/bridge/tunnel_tuning_test.go:1
+internal/credbroker/leasebootstrap_client.go:1
+internal/credbroker/leasebootstrap_client_test.go:1
+internal/credgate/gate_test.go:1
+internal/executorlink/executorlink.go:1
+internal/executorlink/executorlink_test.go:1
+internal/lanequeue/dispatcher.go:1
+internal/relay/relay_test.go:1
+internal/session/session_test.go:1
+files=19 hits=30
+
+--- breaker funcs/types
+$ rg -c --no-heading ^func .*[Bb]reaker|^type .*[Bb]reaker internal cmd scripts test tests deploy
+cmd/acp-remote/spawn_breaker.go:12
+cmd/acp-remote/artifact_breaker.go:9
+cmd/acp-remote/artifact_breaker_test.go:2
+internal/sched/policy.go:2
+cmd/acp-remote/spawn_45s_budget_acceptance_test.go:1
+internal/dynconc/controller_test.go:1
+internal/dynconc/types.go:1
+files=7 hits=28
+
+--- full-jitter math
+$ rg -c --no-heading math\.Pow|full.?jitter|FullJitter internal cmd scripts test tests deploy
+internal/session/backoff.go:3
+internal/sessionclient/turnretry.go:3
+internal/executorlink/executorlink.go:2
+internal/executorlink/executorlink_test.go:1
+internal/session/session_test.go:1
+files=5 hits=10
+
+--- AIMD mentions
+$ rg -c --no-heading -i aimd internal cmd scripts test tests deploy
+internal/dynconc/policy.go:18
+internal/dynconc/controller.go:8
+internal/dispatch/ledger_test.go:7
+internal/dispatch/ledger.go:5
+internal/bridgedb/dynconc.go:2
+cmd/acp-remote/main.go:1
+internal/bridgedb/schema.go:1
+internal/dispatch/accepted_owner_test.go:1
+internal/dispatch/stale_test.go:1
+internal/dynconc/controller_test.go:1
+internal/dynconc/types.go:1
+internal/laneqshadow/runner.go:1
+internal/lanequeue/dispatcher.go:1
+files=13 hits=48
+
+--- circuit half-open
+$ rg -c --no-heading half.?open|HalfOpen internal cmd scripts test tests deploy
+cmd/acp-remote/migrate_migcool5881_test.go:13
+internal/preflight/overflow_halfopen_live_test.go:12
+internal/channelhealth/probe.go:11
+internal/sched/overflow_halfopen_test.go:10
+internal/preflight/overflow_degrade_test.go:8
+internal/channelhealth/channelhealth_test.go:6
+cmd/acp-remote/migrate.go:5
+cmd/acp-remote/migrate_cooldown.go:5
+internal/channelhealth/failover_v2_test.go:5
+internal/sched/cooldown_halfopen_renew_test.go:5
+internal/sched/overflow.go:5
+internal/relay/relay_stream_drop_class_test.go:4
+internal/relay/relay.go:3
+internal/dynconc/controller.go:2
+internal/channelhealth/decide.go:1
+internal/channelhealth/types.go:1
+internal/dynconc/types.go:1
+internal/preflight/preflight.go:1
+internal/sched/colab.go:1
+internal/sched/cooldown_reprobe_test.go:1
+files=20 hits=100
+
+===== 7. logging =====
+
+--- logx users
+$ rg -c --no-heading internal/logx internal cmd scripts test tests deploy
+cmd/bridge/serve.go:1
+internal/dash/sched_admission_test.go:1
+internal/sched/colab.go:1
+internal/sched/colab_mem_test.go:1
+internal/sched/plateau.go:1
+internal/sched/plateau_source_regression_test.go:1
+internal/sched/plateau_test.go:1
+files=7 hits=7
+
+--- std log import
+$ rg -c --no-heading ^\s*"log"$ internal cmd scripts test tests deploy
+cmd/bridge/dash.go:1
+cmd/bridge/db_dash_collect.go:1
+cmd/bridge/mcpbridge.go:1
+cmd/bridge/relay.go:1
+cmd/bridge/relaygroups.go:1
+cmd/bridge/relaygroups_bind_test.go:1
+cmd/bridge/serve.go:1
+cmd/bridge/uiproxy.go:1
+cmd/cred-ai-mock/main.go:1
+cmd/cred-api-mock/main.go:1
+cmd/cred-broker/main.go:1
+internal/client/client.go:1
+internal/dash/procs.go:1
+internal/relay/relay.go:1
+internal/sched/leaseparams.go:1
+internal/selfuninstall/cleanup.go:1
+internal/server/server.go:1
+test/a2a/stub/main.go:1
+files=18 hits=18
+
+--- slog import
+$ rg -c --no-heading log/slog internal cmd scripts test tests deploy
+internal/logx/logx.go:2
+cmd/a2a-server/main.go:1
+internal/dash/dash.go:1
+internal/dash/sched_admission_test.go:1
+internal/logx/logx_test.go:1
+internal/sched/colab_mem_test.go:1
+internal/sched/plateau.go:1
+internal/sched/plateau_source_regression_test.go:1
+internal/sched/plateau_test.go:1
+files=9 hits=10
+
+--- log.Printf/Println
+$ rg -c --no-heading log\.(Printf|Println|Fatalf) internal cmd scripts test tests deploy
+cmd/cred-broker/main.go:31
+cmd/bridge/serve.go:29
+cmd/bridge/relaygroups.go:25
+cmd/bridge/relay.go:21
+internal/client/client.go:4
+cmd/bridge/mcpbridge.go:3
+cmd/bridge/uiproxy.go:3
+cmd/cred-ai-mock/main.go:3
+internal/logx/logx.go:2
+internal/selfuninstall/cleanup.go:2
+cmd/cred-api-mock/main.go:1
+internal/config/config.go:1
+internal/dash/procs.go:1
+internal/relay/backends_file.go:1
+internal/relay/relay.go:1
+internal/sched/leaseparams.go:1
+internal/server/server.go:1
+test/a2a/stub/main.go:1
+files=18 hits=131
+
+===== 8. config loading =====
+
+--- env reads
+$ rg -c --no-heading os\.Getenv\(|os\.LookupEnv\( internal cmd scripts test tests deploy
+cmd/acp-remote/verify_wake_retest_test.go:29
+cmd/acp-remote/main.go:13
+cmd/bridge/laneq.go:13
+cmd/bridge/shim.go:10
+cmd/bridge/serve.go:9
+internal/bridgedb/config.go:9
+cmd/acp-remote/noalt_suspend.go:6
+internal/envsep/envsep.go:6
+internal/execstate/execstate.go:5
+internal/sched/colab.go:5
+internal/server/server.go:5
+cmd/acp-remote/settled_migration_gate_test.go:4
+cmd/bridge/claude.go:4
+cmd/bridge/db.go:4
+cmd/bridge/transcript.go:4
+internal/credbroker/gitrelay_test.go:4
+internal/credtools/install_remote_test.go:4
+cmd/acp-remote/cred_repo_probe.go:3
+cmd/acp-remote/migrate_inbox.go:3
+cmd/bridge/dash.go:3
+cmd/bridge/defaults_windows.go:3
+cmd/bridge/executor_enroll.go:3
+cmd/cred-broker/main.go:3
+cmd/wscheck/main_test.go:3
+internal/client/push_stream_signal_test.go:3
+internal/dash/provider_status.go:3
+internal/dispatch/ledger.go:3
+internal/executor/apply.go:3
+internal/providerstatus/providerstatus.go:3
+internal/sched/customagents.go:3
+internal/sched/reap.go:3
+internal/server/exec.go:3
+internal/sessionclient/mockproof_replay_test.go:3
+internal/sessionfile/sessionfile.go:3
+cmd/acp-remote/coldstart.go:2
+cmd/acp-remote/cred_repo_probe_smoke_test.go:2
+cmd/acp-remote/migrate.go:2
+cmd/acp-remote/resume_state.go:2
+cmd/acp-remote/spawn_breaker.go:2
+cmd/acp-remote/windows_target.go:2
+files=137 hits=322
+
+--- on/off parsers
+$ rg -c --no-heading func .*parse(OnOff|Bool|CapabilityOnly) internal cmd scripts test tests deploy
+cmd/acp-remote/cred_dispatch.go:2
+internal/config/config.go:1
+internal/credtools/lease.go:1
+files=3 hits=4
+
+--- env int/bool/duration helpers
+$ rg -c --no-heading func env(Int64|Int|Bool|Duration|Seconds) internal cmd scripts test tests deploy
+cmd/bridge/serve.go:3
+cmd/acp-remote/cred_dispatch.go:1
+files=2 hits=4
+
+--- JSON config loaders
+$ rg -c --no-heading func .*(Load|Read).*(Config|Settings)\( internal cmd scripts test tests deploy
+cmd/acp-remote/main_split_test.go:1
+internal/channelhealth/config.go:1
+internal/credbroker/config.go:1
+internal/router/router.go:1
+files=4 hits=4
+
+===== 9. dispatch/queue/reconciler predicates =====
+
+--- live/alive/stale predicates
+$ rg -c --no-heading ^func .*([Ll]ive|[Aa]live|[Ss]tale|[Zz]ombie|[Ss]ilent) internal cmd scripts test tests deploy
+internal/sched/zombieclose_test.go:21
+internal/sched/reap_zombie_test.go:16
+internal/sessionclient/turnretry_test.go:11
+cmd/acp-remote/migrate.go:7
+internal/sessionclient/turnretry.go:7
+cmd/bridge/agent_test.go:6
+internal/credbroker/leasebootstrap_client_test.go:6
+cmd/acp-remote/migrate_clone_preserve_test.go:5
+internal/sched/colab.go:5
+internal/sessionclient/silent_length_test.go:5
+cmd/bridge/agent.go:4
+internal/a2aserver/bindings_live_test.go:4
+internal/dash/overview_provider_missing_test.go:4
+internal/lanequeue/settle_test.go:4
+internal/sched/colab_pool.go:4
+internal/sched/reap.go:4
+internal/sched/zombieclose.go:4
+internal/server/orphan.go:4
+internal/session/state.go:4
+cmd/bridge/sched_zombieclose.go:3
+internal/credbroker/lease_watch_test.go:3
+internal/credbroker/leasebootstrap_client.go:3
+internal/dispatch/ledger.go:3
+internal/dynconc/supply.go:3
+internal/execstate/prune_test.go:3
+internal/lanequeue/store.go:3
+internal/sched/colab_test.go:3
+internal/sched/plateau_bucket.go:3
+internal/sched/reap_queued_test.go:3
+internal/sessionclient/pump.go:3
+internal/sessionlog/sessionlog.go:3
+cmd/bridge/sched_zombieclose_accept_test.go:2
+cmd/bridge/serve.go:2
+internal/agents/pinspec.go:2
+internal/branchcleanup/branchcleanup_test.go:2
+internal/dash/executors_test.go:2
+internal/dash/overview_session_registry_test.go:2
+internal/dash/overview_supply_test.go:2
+internal/dashcollect/collect.go:2
+internal/execmodel/state_test.go:2
+files=147 hits=303
+
+--- PID starttime liveness
+$ rg -c --no-heading PIDAlive|pidAlive|ProcStartTicks|procStartTicks internal cmd scripts test tests deploy
+internal/sched/probe.go:10
+internal/taskqueue/taskqueue.go:7
+internal/server/engine_test.go:6
+internal/sched/decide.go:3
+internal/sched/lease.go:2
+internal/server/lifecycle_test.go:2
+cmd/acp-remote/noalt_suspend.go:1
+internal/sched/reap.go:1
+files=8 hits=32
+
+--- claim/lease state transitions
+$ rg -c --no-heading Claim(Started|Adopted|Duplicate)|StateGranted|StateUnknown internal cmd scripts test tests deploy
+internal/lanequeue/store.go:20
+internal/dispatch/ledger_test.go:15
+internal/dispatch/ledger.go:11
+internal/execmodel/state.go:6
+internal/lanequeue/lanequeue_test.go:6
+internal/dispatch/accepted_owner_test.go:5
+internal/dispatch/stale_test.go:4
+internal/lanequeue/dispatch_fence_test.go:3
+internal/lanequeue/settle_test.go:3
+internal/backtest/relations.go:2
+internal/bridgedb/heartbeat_test.go:2
+internal/execbeat/consumer.go:2
+internal/execmodel/state_test.go:2
+internal/lanequeue/dispatch_fence.go:2
+internal/lanequeue/export.go:2
+cmd/acp-remote/main.go:1
+internal/backtest/relations_test.go:1
+internal/dynconc/types.go:1
+internal/execbeat/consumer_test.go:1
+internal/laneqshadow/runner.go:1
+internal/lanequeue/control.go:1
+internal/lanequeue/dispatcher.go:1
+internal/lanequeue/inflight_ledger_repro_test.go:1
+internal/lanequeue/store_settle_test.go:1
+files=24 hits=94
+
+--- reconciler entrypoints
+$ rg -c --no-heading func .*[Rr]econcil internal cmd scripts test tests deploy
+cmd/bridge/agent_test.go:9
+internal/dash/lease_reconcile_test.go:7
+internal/dash/session_reconcile.go:7
+internal/dash/session_reconcile_test.go:5
+cmd/bridge/relaygroups_enroll_hotreload_test.go:2
+cmd/bridge/session_sync_test.go:2
+internal/dash/lease_reconcile.go:2
+cmd/bridge/agent.go:1
+cmd/bridge/relaygroups.go:1
+cmd/bridge/shim.go:1
+internal/dash/overview_colab_lanes_regression_test.go:1
+internal/dash/overview_provider_missing_test.go:1
+internal/dash/overview_supply_test.go:1
+internal/dash/reconcile.go:1
+internal/lanelledger/plan.go:1
+internal/sched/plateau_test.go:1
+files=16 hits=43
+
+===== 10. smoke/test fixtures =====
+
+--- httptest servers
+$ rg -c --no-heading httptest\.NewServer internal cmd scripts test tests deploy
+internal/dash/dash_test.go:14
+internal/laneqsink/sink_test.go:14
+internal/client/client_test.go:9
+internal/relay/register_permanent_test.go:8
+internal/dash/agents_test.go:7
+internal/router/router_test.go:7
+internal/client/push_stream_test.go:6
+internal/credbroker/apirelay_test.go:6
+internal/credbroker/dispatch_client_test.go:6
+internal/credbroker/leasebootstrap_client_test.go:6
+cmd/bridge/serve_deregister_test.go:5
+internal/sched/customagents_test.go:5
+cmd/acp-remote/cred_repo_probe_test.go:4
+internal/credbroker/ai_test.go:4
+internal/credbroker/bundle_test.go:4
+internal/credtools/credtools_test.go:4
+internal/dash/executors_test.go:4
+internal/preflight/preflight_test.go:4
+internal/sessionclient/pump_test.go:4
+cmd/acp-remote/main_split_test.go:3
+cmd/bridge/session_test.go:3
+internal/credbroker/four_repo_exact_e2e_test.go:3
+internal/credbroker/keystore_test.go:3
+internal/credbroker/lease_watch_test.go:3
+internal/credbroker/leasebootstrap_test.go:3
+internal/execbeat/consumer_test.go:3
+internal/sched/codegapi_test.go:3
+internal/sched/codegapi_zombie_test.go:3
+internal/sessionclient/resume_test.go:3
+cmd/acp-remote/artifact_breaker_smoke_test.go:2
+cmd/acp-remote/cred_repo_probe_smoke_test.go:2
+cmd/acp-remote/main_test.go:2
+cmd/bridge/agent_timeout_test.go:2
+cmd/bridge/exec_cover_test.go:2
+cmd/bridge/mcpbridge_test.go:2
+cmd/bridge/shim_pin_probe_scope_test.go:2
+cmd/bridge/shim_split_test.go:2
+internal/client/telemetry_test.go:2
+internal/credbroker/gitrelay_deepen_fetch_test.go:2
+internal/credbroker/gitrelay_multirefspec_test.go:2
+files=125 hits=273
+
+--- fixture/store helpers
+$ rg -c --no-heading ^func (new|make|setup|open|test)[A-Za-z]*(Fixture|Store|Backend|Server|Broker) internal cmd scripts test tests deploy
+internal/dash/executors_test.go:4
+cmd/acp-remote/deferred_test.go:2
+cmd/acp-remote/migrate_integration_test.go:2
+internal/credbroker/keystore.go:2
+internal/credbroker/leasebootstrap_test.go:2
+internal/dash/server_identity_test.go:2
+internal/mailbox/mailbox_test.go:2
+cmd/a2a-server/main.go:1
+cmd/acp-remote/coldstart_test.go:1
+cmd/acp-remote/cred_repo_probe_retry_test.go:1
+cmd/acp-remote/migrate_noalt_suspend_test.go:1
+cmd/acp-remote/migrate_probe_transient_20261221_test.go:1
+cmd/acp-remote/resume_state.go:1
+cmd/acp-remote/resume_state_test.go:1
+cmd/cred-lease/main_test.go:1
+internal/a2a/filestore_test.go:1
+internal/a2a/snapshotter_test.go:1
+internal/bridgedb/lane_authority_test.go:1
+internal/credbroker/capability_test.go:1
+internal/credbroker/keystore_db_internal_test.go:1
+internal/credbroker/keystore_test.go:1
+internal/credbroker/refallow_feat_v2_test.go:1
+internal/dash/creds_broker.go:1
+internal/dash/creds_broker_test.go:1
+internal/dash/dash_test.go:1
+internal/dash/device_state.go:1
+internal/dash/history.go:1
+internal/deploymanifest/deploymanifest_test.go:1
+internal/dynconc/collector_test.go:1
+internal/lanequeue/envsep_test.go:1
+internal/lanequeue/lanequeue_test.go:1
+internal/lanequeue/settle_test.go:1
+internal/relay/relay_test.go:1
+internal/server/resumable_test.go:1
+internal/server/session_test.go:1
+internal/sessionclient/silent_length_test.go:1
+internal/skills/manifest_test.go:1
+files=37 hits=46
+
+--- temp dirs
+$ rg -c --no-heading t\.TempDir\(\) internal cmd scripts test tests deploy
+internal/server/engine_test.go:23
+internal/dash/dash_test.go:21
+cmd/bridge/misc_cover_test.go:19
+cmd/acp-remote/main_split_test.go:15
+internal/sysprobe/cgroup_test.go:15
+cmd/bridge/exec_cover_test.go:14
+cmd/acp-remote/migrate_integration_test.go:13
+internal/sched/zombieclose_test.go:13
+cmd/acp-remote/session_git_snapshot_test.go:12
+cmd/bridge/shim_split_test.go:12
+internal/backtest/action_cache_test.go:12
+cmd/cred-lease/main_test.go:11
+internal/archive/tar_test.go:11
+internal/credtools/credtools_test.go:11
+internal/telemetry/rotation_test.go:11
+cmd/a2a-server/deploy_test.go:10
+cmd/acp-remote/cred_repo_binding_test.go:10
+cmd/bridge/misc2_cover_test.go:10
+internal/a2a/artifact_test.go:10
+internal/client/push_stream_test.go:10
+internal/deployorder/order_test.go:10
+internal/dynconc/collector_test.go:10
+cmd/a2a-server/main_test.go:9
+cmd/bridge/agentwrap_cover_test.go:9
+internal/bridgedb/store_test.go:9
+internal/dispatch/receipt_test.go:9
+internal/sessionfile/sessionfile_test.go:9
+cmd/acp-remote/deferred_test.go:8
+cmd/acp-remote/migrate_noalt_suspend_test.go:8
+cmd/acp-remote/session_sync_test.go:8
+internal/a2a/snapshotter_test.go:8
+internal/agents/ops_test.go:8
+internal/bridgedb/phase1_test.go:8
+internal/channelhealth/failover_v2_test.go:8
+internal/dash/executors_test.go:8
+internal/lanequeue/lanequeue_test.go:8
+internal/preflight/preflight_test.go:8
+internal/tasklog/tasklog_test.go:8
+cmd/acp-remote/main_test.go:7
+internal/credbroker/gitrelay_ancestry_ff_test.go:7
+files=374 hits=1252
+
+--- fake backends
+$ rg -c --no-heading fakeBackend|fakeExecServer|fakeLease|fakeSessionServer internal cmd scripts test tests deploy
+cmd/acp-remote/migrate_integration_test.go:9
+cmd/acp-remote/resume_state_test.go:5
+internal/dash/dash_test.go:4
+internal/sessionclient/pump_test.go:4
+cmd/acp-remote/migrate_probe_transient_20261221_test.go:3
+cmd/acp-remote/migrate_noalt_suspend_test.go:2
+scripts/acceptance/zombie-freeze-20261221/testdata/pump_no_progress_test.go:2
+cmd/acp-remote/artifact_breaker_smoke_test.go:1
+cmd/acp-remote/cred_repo_probe_retry_test.go:1
+cmd/acp-remote/deferred_test.go:1
+files=10 hits=32
+
+===== 11. dash frontend/backend helpers =====
+
+--- inline JS functions in dash
+$ rg -c --no-heading function [A-Za-z_][A-Za-z0-9_]*\( internal cmd scripts test tests deploy
+internal/dash/page.go:141
+internal/dash/backend_offline_collapse_test.go:3
+internal/dash/dash_listux_test.go:3
+files=3 hits=147
+
+--- dash writeJSON variants
+$ rg -c --no-heading ^func .*writeJSON internal cmd scripts test tests deploy
+internal/dash/dash.go:2
+cmd/acp-remote/session_git_snapshot.go:1
+cmd/bridge/tasks.go:1
+cmd/cred-ai-mock/main.go:1
+cmd/cred-api-mock/main.go:1
+internal/credbroker/server.go:1
+internal/execstate/reporter.go:1
+internal/executor/apply.go:1
+internal/relayctl/relayctl.go:1
+internal/server/server.go:1
+internal/stateowner/owner.go:1
+files=11 hits=12
+
+--- dash envelope/freshness helpers
+$ rg -c --no-heading DataSourceEnvelope|newDataSourceEnvelope|fileSourceEnvelope|freshness internal cmd scripts test tests deploy
+internal/dash/data_envelope.go:45
+internal/dash/data_envelope_test.go:8
+internal/supplyread/supplyread.go:5
+internal/dynconc/demand.go:4
+internal/dynconc/supply.go:4
+internal/channelhealth/status.go:3
+internal/dash/overview.go:2
+internal/dynconc/collect.go:2
+internal/telemetry/telemetry.go:2
+cmd/bridge/channelhealth.go:1
+internal/bridgedb/relay_snapshot.go:1
+internal/channelhealth/config.go:1
+internal/channelhealth/decide.go:1
+internal/dash/dash.go:1
+internal/dash/dash_test.go:1
+internal/dash/event_push.go:1
+internal/dash/lease_reconcile.go:1
+internal/dash/lease_reconcile_test.go:1
+internal/dynconc/fixtures.go:1
+internal/dynconc/types.go:1
+internal/keepersnap/keepersnap.go:1
+files=21 hits=87
+
+--- dash probe helpers
+$ rg -c --no-heading func .*[Pp]robe internal cmd scripts test tests deploy
+internal/dash/probe_tier.go:24
+cmd/acp-remote/cred_repo_probe.go:23
+cmd/acp-remote/mcp_ready.go:15
+cmd/acp-remote/migrate_probe_transient_20261221_test.go:12
+internal/sysprobe/probe.go:12
+cmd/acp-remote/cred_repo_probe_retry_test.go:11
+cmd/acp-remote/mcp_ready_test.go:11
+internal/sched/reap_probe_test.go:9
+internal/dash/probe_tier_test.go:8
+cmd/acp-remote/main.go:7
+internal/dash/executors.go:7
+internal/channelhealth/probe.go:6
+internal/sched/checkout.go:6
+internal/sched/probe.go:6
+internal/dash/executors_test.go:5
+cmd/acp-remote/cred_repo_probe_test.go:4
+cmd/acp-remote/checkout_origin_unknown_test.go:3
+cmd/bridge/agent_timeout_test.go:3
+internal/deploymanifest/probe.go:3
+cmd/acp-remote/checkout_quarantine_reprobe_test.go:2
+cmd/acp-remote/cred_repo_probe_smoke_test.go:2
+cmd/acp-remote/mcp_tunnel_failopen_test.go:2
+internal/dash/event_push_test.go:2
+internal/dash/overview_test.go:2
+internal/dash/probe_audit.go:2
+internal/dash/probe_dedupe_test.go:2
+internal/dash/relay_passive_test.go:2
+internal/router/router.go:2
+internal/sched/checkout_origin_test.go:2
+internal/sched/probe_health_test.go:2
+internal/sched/warm_pool.go:2
+internal/sessionclient/turnretry.go:2
+cmd/acp-remote/canary_entry_test.go:1
+cmd/acp-remote/mcp_migration_test.go:1
+cmd/acp-remote/migrate.go:1
+cmd/acp-remote/migrate_migcool5881_test.go:1
+cmd/acp-remote/migrate_preserve_source_test.go:1
+cmd/bridge/agent.go:1
+cmd/bridge/channelhealth.go:1
+cmd/bridge/dash.go:1
+files=66 hits=235
+
+===== 12. atomic file writers (extra family) =====
+
+--- os.CreateTemp
+$ rg -c --no-heading os\.CreateTemp internal cmd scripts test tests deploy
+internal/dash/settings.go:3
+cmd/bridge/transcript.go:2
+cmd/acp-remote/artifact_breaker.go:1
+cmd/acp-remote/deferred.go:1
+cmd/acp-remote/migrate_preserve_source.go:1
+cmd/acp-remote/session_git_snapshot.go:1
+cmd/acp-remote/spawn_breaker.go:1
+cmd/bridge/misc_cover_test.go:1
+cmd/bridge/snapshot.go:1
+internal/a2a/artifact.go:1
+internal/a2a/filestore.go:1
+internal/a2a/snapshotter.go:1
+internal/a2a/taskstore.go:1
+internal/a2aserver/file_session_store.go:1
+internal/agents/config.go:1
+internal/agents/manifest.go:1
+internal/agents/ops.go:1
+internal/agents/spec.go:1
+internal/agents/status.go:1
+internal/archive/tar.go:1
+internal/auditredact/auditredact.go:1
+internal/backtest/action_cache.go:1
+internal/channelhealth/events.go:1
+internal/channelhealth/state.go:1
+internal/client/client.go:1
+internal/credbroker/keystore.go:1
+internal/credbroker/store.go:1
+internal/credtools/credtools_test.go:1
+internal/credtools/lease.go:1
+internal/deploymanifest/manifest.go:1
+internal/deployorder/order.go:1
+internal/execstate/reporter.go:1
+internal/laneinbox/laneinbox.go:1
+internal/laneinbox/writer.go:1
+internal/laneqsink/settings.go:1
+internal/mcpregistry/store.go:1
+internal/placement/placement.go:1
+internal/procutil/procutil_test.go:1
+internal/providerstatus/providerstatus.go:1
+internal/relayctl/relayctl.go:1
+files=49 hits=52
+
+--- os.Rename
+$ rg -c --no-heading os\.Rename internal cmd scripts test tests deploy
+cmd/acp-remote/session_git_snapshot_test.go:3
+cmd/bridge/agent.go:3
+cmd/bridge/executor_enroll.go:2
+internal/docbundle/docbundle.go:2
+cmd/acp-remote/artifact_breaker.go:1
+cmd/acp-remote/deferred.go:1
+cmd/acp-remote/migrate_inbox.go:1
+cmd/acp-remote/noalt_suspend.go:1
+cmd/acp-remote/resume_state.go:1
+cmd/acp-remote/session_git_snapshot.go:1
+cmd/acp-remote/spawn_breaker.go:1
+cmd/bridge/sched_reap.go:1
+cmd/bridge/shim.go:1
+cmd/bridge/snapshot.go:1
+cmd/bridge/transcript.go:1
+internal/a2a/artifact.go:1
+internal/a2a/filestore.go:1
+internal/a2a/snapshotter.go:1
+internal/a2a/taskstore.go:1
+internal/a2aserver/file_session_store.go:1
+internal/agents/config.go:1
+internal/agents/manifest.go:1
+internal/agents/ops.go:1
+internal/agents/pinspec.go:1
+internal/agents/spec.go:1
+internal/agents/status.go:1
+internal/archive/tar.go:1
+internal/auditredact/auditredact.go:1
+internal/backtest/action_cache.go:1
+internal/channelhealth/events.go:1
+internal/channelhealth/state.go:1
+internal/credbroker/keystore.go:1
+internal/credbroker/store.go:1
+internal/credevents/sink.go:1
+internal/credgate/gate.go:1
+internal/credgate/gate_test.go:1
+internal/credtools/install.go:1
+internal/credtools/lease.go:1
+internal/dash/admin.go:1
+internal/dash/device_state.go:1
+files=71 hits=77
+
+--- files with both CreateTemp and Rename (atomic-writer shape)
+files=44
+
+===== scope: go files / lines =====
+  326391 total

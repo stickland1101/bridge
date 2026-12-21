@@ -1,0 +1,26 @@
+{
+  "_comment": "pi 1.5.2 shape, retries exhausted — 1.5.2 also emits the failure auto_retry_end then agent_settled (verified by capture ev-152-exhaust), plus the entry_appended noise.",
+  "prompts": [
+    {
+      "events": [
+        { "at": 0, "event": { "type": "agent_start" } },
+        { "at": 5, "event": { "type": "turn_start" } },
+        { "at": 30, "event": { "type": "turn_end", "message": { "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "503: upstream overloaded (stub): model is at capacity" }, "toolResults": [] } },
+        { "at": 45, "event": { "type": "agent_end", "messages": [], "willRetry": true } },
+        { "at": 60, "event": { "type": "auto_retry_start", "attempt": 1, "maxAttempts": 2, "delayMs": 10000, "errorMessage": "503: upstream overloaded (stub): model is at capacity" } },
+        { "at": 65, "event": { "type": "entry_appended", "entry": { "id": "e2", "type": "message" } } },
+        { "at": 3060, "event": { "type": "agent_start" } },
+        { "at": 3065, "event": { "type": "turn_start" } },
+        { "at": 3090, "event": { "type": "turn_end", "message": { "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "503: upstream overloaded (stub): model is at capacity" }, "toolResults": [] } },
+        { "at": 3100, "event": { "type": "agent_end", "messages": [], "willRetry": true } },
+        { "at": 3110, "event": { "type": "auto_retry_start", "attempt": 2, "maxAttempts": 2, "delayMs": 20000, "errorMessage": "503: upstream overloaded (stub): model is at capacity" } },
+        { "at": 6110, "event": { "type": "agent_start" } },
+        { "at": 6115, "event": { "type": "turn_start" } },
+        { "at": 6140, "event": { "type": "turn_end", "message": { "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "503: upstream overloaded (stub): model is at capacity" }, "toolResults": [] } },
+        { "at": 6150, "event": { "type": "agent_end", "messages": [], "willRetry": false } },
+        { "at": 6160, "event": { "type": "auto_retry_end", "success": false, "attempt": 2, "finalError": "503: upstream overloaded (stub): model is at capacity" } },
+        { "at": 6170, "event": { "type": "agent_settled", "aborted": false } }
+      ]
+    }
+  ]
+}

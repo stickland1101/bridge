@@ -1,0 +1,20 @@
+# /etc/cron.d/bridge-transcript-archive
+#
+# bridge transcript archive：默认 dry-run；下面这行显式 -apply 才会压缩。
+# 首次启用前先手工跑一次 dry-run，确认 would-archive 清单与 status JSON：
+#   bridge transcript archive -root /home/collin/.local/share/codeg/acp-transcripts
+# 归档保持 <id>.jsonl.gz 同目录布局（internal/dispatch 透明读取），索引在
+# $BRIDGE_STATE_DIR/transcript-archive-index.jsonl，最近状态在同目录 status JSON。
+#
+# 安装（仅交付文件，默认不安装）：
+#   sudo install -m 0644 deploy/cron/bridge-transcript-archive.cron \
+#        /etc/cron.d/bridge-transcript-archive
+# 停用：
+#   sudo rm -f /etc/cron.d/bridge-transcript-archive
+#
+# 运行用户必须与写转录的 codeg 用户相同（下面的 collin 是占位，按实际改）。
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+23 4 * * * collin /usr/local/bin/bridge transcript archive -root /home/collin/.local/share/codeg/acp-transcripts -apply >> /home/collin/.local/state/bridge/transcript-archive.log 2>&1

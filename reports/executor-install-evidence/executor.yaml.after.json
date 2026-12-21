@@ -1,0 +1,153 @@
+{
+  "default_profile": "default",
+  "profiles": {
+    "agents": {
+      "agents": [
+        {
+          "enabled": true,
+          "manifest": "agents/pi.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "agents/claude.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "agents/qoder.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "agents/codex.json"
+        }
+      ],
+      "artifacts": [
+        {
+          "enabled": true,
+          "manifest": "artifacts/pi-acp-pkg.json"
+        }
+      ],
+      "default_model": "pi/1.8.0",
+      "description": "pi + claude + qoder + codex（可选 agent 单元，显式选择才装）",
+      "mcp": [],
+      "skills": []
+    },
+    "default": {
+      "agents": [
+        {
+          "enabled": true,
+          "manifest": "agents/pi.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "agents/claude.json"
+        }
+      ],
+      "artifacts": [
+        {
+          "enabled": true,
+          "manifest": "artifacts/pi-acp-pkg.json"
+        }
+      ],
+      "default_model": "pi/1.8.0",
+      "description": "默认单 pi（+ 必需 pi-acp-pkg）",
+      "mcp": [],
+      "skills": []
+    },
+    "mcp": {
+      "agents": [
+        {
+          "enabled": true,
+          "manifest": "agents/pi.json"
+        }
+      ],
+      "artifacts": [
+        {
+          "enabled": true,
+          "manifest": "artifacts/pi-acp-pkg.json"
+        }
+      ],
+      "default_model": "pi/1.8.0",
+      "description": "pi + 官方 filesystem MCP server（server.json 清单）",
+      "mcp": [
+        {
+          "enabled": true,
+          "manifest": "mcp/server-filesystem/server.json"
+        }
+      ],
+      "skills": []
+    },
+    "pi-plus": {
+      "agents": [
+        {
+          "enabled": true,
+          "manifest": "agents/pi.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "agents/claude.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "agents/qoder.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "agents/codex.json"
+        }
+      ],
+      "artifacts": [
+        {
+          "enabled": true,
+          "manifest": "artifacts/pi-acp-pkg.json"
+        }
+      ],
+      "default_model": "pi/1.8.0",
+      "description": "pi + claude/qoder/codex + 两个 MCP 清单 + skill 样例（全部显式 opt-in）",
+      "mcp": [
+        {
+          "enabled": true,
+          "manifest": "mcp/server-filesystem/server.json"
+        },
+        {
+          "enabled": true,
+          "manifest": "mcp/executor-probe/server.json"
+        }
+      ],
+      "skills": [
+        {
+          "dir": "skills/executor-probe",
+          "enabled": true
+        }
+      ]
+    },
+    "skills": {
+      "agents": [
+        {
+          "enabled": true,
+          "manifest": "agents/pi.json"
+        }
+      ],
+      "artifacts": [
+        {
+          "enabled": true,
+          "manifest": "artifacts/pi-acp-pkg.json"
+        }
+      ],
+      "default_model": "pi/1.8.0",
+      "description": "pi + executor-probe skill（三级渐进披露）",
+      "mcp": [],
+      "skills": [
+        {
+          "dir": "skills/executor-probe",
+          "enabled": true
+        }
+      ]
+    }
+  },
+  "version": 1,
+  "warmup": {
+    "profiles": [
+      "default"
+    ]
+  }
+}

@@ -1,0 +1,561 @@
+# 控制面胶水层 Docker Compose —— codeg 本体不在这里
+#
+# 一行部署（会先停掉旧的 systemd / cron 拉起源，见 run-control-compose.sh）：
+#   bash deploy/docker/run-control-compose.sh
+# 等价的手动两步：
+#   sudo docker build -f deploy/docker/Dockerfile --target control -t bridge-control:local .
+#   sudo docker compose -f deploy/docker/compose.control.yml up -d
+# 一行回滚（容器全停，cron 的 keepalive 在 1 分钟内把宿主进程拉回）：
+#   sudo docker compose -f deploy/docker/compose.control.yml down
+#
+# 设计原则
+# - 一个镜像 bridge-control:local，10 个常驻 service + 3 个 profile 内服务
+#   （cred-broker、cred-lease、laneq-owner），只换 command/entrypoint，不换镜像。
+#   reconciler-owner 是 10 个常驻 service 之一，随默认 `up -d` 启动并跑 shadow
+#   tick；其余三者默认不随 `up -d` 启动，cred-lease 只在 broker 与租约声明都
+#   就绪后显式启用，laneq-owner 需要 0600 laneq.env 后按 canary 显式启用。
+# - 全部 network_mode: host，沿用原端口，外部零改动。
+#   relay 18881/19002/19003/19004/19005（18880/19001 随 agent.json 删除已停用；恢复 agent.json 时改回），dash 8765，dash-tasks 8767，
+#   mcp-relay 18990，mcp-bridge 18995，ui-proxy 18771，codeg 3080（宿主，不在 compose 里）。
+# - 全部 restart: unless-stopped，崩了由 Docker 拉起，不再靠 cron 每分钟轮询。
+# - codeg (3080) 不进 compose：它是宿主 systemd 服务，动它会断活跃会话。
+# - mcp-relay.secret / ui-proxy.auth / dash-tasks.auth 仍是宿主 0600 文件，
+#   经 state volume 挂进容器；relay 有自己的宿主运行环境文件（见下）。
+# - 口令更不进 argv：dash-tasks 的凭据由 entrypoint 以 -auth-file <路径> 传入，
+#   ps/docker top 只能看到路径；-auth user:pass 已废弃，新部署不要再用。
+#   （mcp-bridge 的 -secret-file、a2a-server 的 -bearer-token-file 同理。）
+# - mcp-relay 从包含本 Compose 文件的 checkout 只读挂入 deploy/codeg-mcp-workspace.py；
+#   CODEG_MCP_BIN 指向独立挂载点，不能回退到镜像内或宿主旧 checkout 的聚合器。
+#   recreate 自动带上该 override 与 BLOCKED_TOOLS 配置。
+# - mcp-relay 必须 pid: host + 挂宿主 /tmp + 挂 /usr/local/bin/codeg-mcp：
+#   codeg 已容器化（不再是宿主 systemd 服务），其 delegation broker UDS 在
+#   codeg 容器私有的 /tmp 里（如 /tmp/codeg-delegation-8.sock，容器内 pid 8），
+#   宿主 /tmp 并无此文件，aggregator 直连必然 ENOENT。aggregator
+#   （codeg-mcp-workspace.py 的 _rewrite_socket_path）在启动 codeg-mcp 前
+#   改写 --socket-path：直连不存在时扫描 /proc，找到 codeg-server 的宿主
+#   pid，改走 /proc/<宿主pid>/root + 原 socket 路径（pid: host 才能看见
+#   宿主 /proc）。长期方案：codeg 重建时给 /tmp 加一个与 mcp-relay 共享的
+#   卷，届时直连路径存在、改写自动成为 no-op。
+#   --parent-pid 仍在启动前去掉，理由不变：codeg 的 pid 在宿主上通常不存在，
+#   容器隔离的 pid 命名空间会让它失效。
+# - dash 必须 pid: host：/proc 与 kill 要看宿主，否则本地进程卡片失真
+#   （沿用 run-control-docker.sh 的做法；cgroupns 在 compose 里没有对应字段，
+#   所以 dash 的 codeg.service cgroup 水位在容器里可能不如宿主准，这是已知取舍）。
+# - 反向隧道 tunnel（autossh -R 到执行端）已于 2026-12-02 删除：其目标执行端已下线，
+#   保留只会反复重连失败。如未来恢复执行端，需重新评估是否需要 SSH 反向隧道。
+# - 写死的 path-mirror（每 60s 跑一次、目标写死 8.219.203.228）已退役，改为配置驱动
+#   的 executor-link service：目标清单/转发/路径镜像全走配置文件，无目标时服务空转且
+#   健康，单目标失败按目标隔离。接入新执行端只需编辑 executor-link 配置，无需改镜像。
+
+name: bridge-control
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-control-image: &control-image
+  image: "${BRIDGE_CONTROL_IMAGE:-bridge-control:local}"
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+    target: control
+    args:
+      VERSION: "${BRIDGE_VERSION:-dev}"
+  restart: unless-stopped
+  init: true
+  network_mode: host
+  user: "1000:1000"
+  environment:
+    HOME: /home/bridge
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging: *default-logging
+
+services:
+  # 合并后的 relay：agent + colab 两个 group，单进程（沿用 run-control-docker.sh 的命令）
+  relay:
+    <<: *control-image
+    container_name: bridge-relay
+    # 显式重复固定 user 1000:1000（anchor 已设；避免 relay 单服务被覆盖回镜像
+    # 默认 uid 10001 后读不了 0700 executors 策略目录而静默降级）。
+    user: "1000:1000"
+    # 容器运行环境，和 compose 用于插值的 control.env 不同；缺文件即失败。
+    env_file:
+      - /home/collin/.config/bridge/relay.env
+    environment:
+      HOME: /home/bridge
+      RELAY_POLICY_DIR: /home/bridge/.config/bridge/executors
+      # 18880 随 agent.json 删除已停用（2026-11-28 C6，线上只剩 18881）；恢复 agent.json 时改回 "18880,18881"。
+      RELAY_HEALTH_PORTS: "18881"
+    volumes:
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:ro
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_RELAY_MEM_LIMIT:-0}"
+    stop_grace_period: 15s
+    entrypoint: ["/usr/local/bin/bridge"]
+    command: >
+      executor relay -all
+      -dir /home/bridge/.config/bridge/executors
+      -control /home/bridge/.local/state/bridge/relay-control.json
+      -status /home/bridge/.local/state/bridge/relay-status.json
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # A2A v1.0 服务端：控制面 runtime（backend=claude, runtime=control-1）。
+  # 每个 (backend, runtime) 一个端点，这里先起 control-1 一个。
+  #
+  # a2a-server 现在强制要求两样东西（缺任一个进程直接退出，Docker 会崩溃循环）：
+  #   1. bearer 凭据：-bearer-token-file 指 state volume 里的 0600 文件，token 值
+  #      不进 argv/ps、不进本文件；文件缺失时 entrypoint 直接给出生成命令。
+  #   2. 真实 ACP adapter：-acp-command 指向镜像内 /opt/bridge/acp-bun/claude-agent-acp
+  #      （Dockerfile control 阶段从 executor 阶段复制同一份 claude-agent-acp 发布包，
+  #      sha256 在构建时已校验）。二进制是 bun 编译、glibc 动态链接（interpreter
+  #      /lib64/ld-linux-x86-64.so.2），Alpine/musl 镜像自身跑不起来，所以像 mcp-relay
+  #      跑 glibc 版 codeg-mcp 那样挂宿主 /lib64 与 /lib/x86_64-linux-gnu。
+  #      -acp-env-file 放 adapter 凭据（ANTHROPIC_*），由宿主 0600 文件提供；
+  #      缺失时 entrypoint 建空文件并告警，service 仍能 healthy（turn 会失败）。
+  #   签名 key 走 state volume 里的 0600 文件（-file-store-signing-key-file）：key
+  #   值不进 argv/ps，也不写进本文件；不可读时退回临时随机 key（重启失效）。
+  # 端口 18993：与其它 service 的 8765/8767/18990/18995 等不冲突。
+  a2a-server:
+    <<: *control-image
+    container_name: bridge-a2a-server
+    environment:
+      # read_only rootfs：claude/adapter 要写 HOME 下的配置，指到 state volume 的
+      # 可写子目录（entrypoint 负责 mkdir -p；用户级 HOME 只有本 service 用）。
+      HOME: /home/bridge/.local/state/bridge/a2a/home
+      # 用发布包里自带的 claude CLI（与 -acp-command 同一份，版本固定）。
+      CLAUDE_CODE_EXECUTABLE: /opt/bridge/acp-bun/claude
+    volumes:
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:ro
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      # glibc 运行时（bun 编译的 claude-agent-acp / claude）：与 mcp-relay 同一做法。
+      - /lib64:/lib64:ro
+      - /lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:ro
+      - /etc/ld.so.cache:/etc/ld.so.cache:ro
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_A2A_MEM_LIMIT:-0}"
+    stop_grace_period: 15s
+    entrypoint: ["/usr/local/bin/entrypoint-a2a-server.sh"]
+    command: >
+      -addr 127.0.0.1:18993 -backend claude -runtime-kind control -runtime-id control-1
+      -cwd /home/bridge/.local/state/bridge/a2a/work
+      -task-store-dir /home/bridge/.local/state/bridge/a2a/taskstore
+      -file-store-dir /home/bridge/.local/state/bridge/a2a/filestore
+      -bearer-token-file /home/bridge/.local/state/bridge/a2a/bearer-token
+      -acp-command /opt/bridge/acp-bun/claude-agent-acp
+      -acp-env-file /home/bridge/.local/state/bridge/a2a/acp.env
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18993/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # dash 主面板 8765：要看宿主 /proc，必须 pid: host
+  dash:
+    <<: *control-image
+    container_name: bridge-dash
+    pid: host
+    volumes:
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:rw
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      - /home/collin/.unified-agent:/home/bridge/.unified-agent:ro
+      - /home/collin/bridge-deploy:/home/bridge/bridge-deploy:ro
+      - /home/collin/.local/state/bridge-dash-live:/home/bridge/.local/state/bridge-dash-live:ro
+      - /etc/os-release:/host-os-release:ro
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+    environment:
+      HOME: /home/bridge
+      BRIDGE_CONFIG: /home/bridge/.config/bridge/backends.json
+      BRIDGE_OS_RELEASE: /host-os-release
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_DASH_MEM_LIMIT:-0}"
+    stop_grace_period: 15s
+    entrypoint: ["/usr/local/bin/bridge"]
+    command: >
+      dash -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL:-10} -history 90 -procs 12
+      -collect-interval ${BRIDGE_DASH_COLLECT_INTERVAL:-60s} -collect-timeout ${BRIDGE_DASH_COLLECT_TIMEOUT:-50s}
+      -state /home/bridge/.local/state/bridge/dash-history.jsonl -queue-state=
+      -events-file /home/bridge/.local/state/bridge/sessions.jsonl
+      -logs-file /home/bridge/.config/bridge/logsources.json
+      -placement /home/bridge/.config/bridge/placement.json
+      -sched /home/bridge/.config/bridge/sched.json
+      -config /home/bridge/.config/bridge/backends.json
+      -relay-control /home/bridge/.local/state/bridge/relay-control.json
+      -relay-status /home/bridge/.local/state/bridge/relay-status.json
+      -creds-broker-socket /home/bridge/.local/state/bridge/cred-broker/admin.sock
+      -trust-proxy-auth
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck-tcp", "127.0.0.1", "8765"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # dash 任务面板 8767：同一份快照 + /api/tasks 与 queue 票据。
+  # 凭据走 0600 文件：entrypoint 只传 -auth-file，口令值不出现在 argv/ps。
+  dash-tasks:
+    <<: *control-image
+    container_name: bridge-dash-tasks
+    environment:
+      HOME: /home/bridge
+      BRIDGE_CONFIG: /home/bridge/.config/bridge/backends.json
+    volumes:
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:rw
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_DASH_TASKS_MEM_LIMIT:-0}"
+    entrypoint: ["/usr/local/bin/entrypoint-dash-tasks.sh"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck-tcp", "127.0.0.1", "8767"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # codeg MCP stdio relay 18990：必须 pid: host + 宿主 /tmp，见文件头注释
+  mcp-relay:
+    <<: *control-image
+    container_name: bridge-mcp-relay
+    pid: host
+    environment:
+      HOME: /home/bridge
+      CODEG_MCP_RELAY_LISTEN: "127.0.0.1:18990"
+      CODEG_MCP_RELAY_SECRET_FILE: /home/bridge/.local/state/bridge/mcp-relay.secret
+      CODEG_MCP_RELAY_LOG: /home/bridge/.local/state/bridge/mcp-relay.log
+      # 独立于镜像默认路径：丢失 bind 时启动自检报错，不会吃到旧镜像的副本。
+      CODEG_MCP_BIN: /usr/local/bin/codeg-mcp-workspace-override
+      # 工具封禁名单固化在仓内（与 codeg-mcp-relay.py 默认一致）：三件套在 relay
+      # 层摘除并拒绝，lane_notify 不在名单里（必须放行）；置空字符串关闭过滤。
+      CODEG_MCP_RELAY_BLOCKED_TOOLS: "workspace_bash,workspace_sync,workspace_control_bash"
+      # 连接上限（MCP-RELAY-CONN-LIMIT-0100）：默认 0=不设自设连接帽；
+      # 需要硬边界时显式设为正值（上限 1024）。旧版按线程数判门真实上限仅 ~12。
+      CODEG_MCP_RELAY_MAX_CONN: "${CODEG_MCP_RELAY_MAX_CONN:-0}"
+      # 执行端目标走 executor-link 配置（已挂 /home/collin/.config/bridge）；
+      # BRIDGE_EXECUTOR 默认空 = 走配置，不写死旧执行端。
+      BRIDGE_EXECUTOR: "${BRIDGE_EXECUTOR:-}"
+      BRIDGE_EXECUTOR_LINK: "${BRIDGE_EXECUTOR_LINK:-/home/collin/.config/bridge/executor-link.yaml}"
+      # staged 凭据指纹对账（LANE-GITCRED-HYGIENE-20261214 / Step1）。
+      # 控制面投送后由 `gitcred_guard.py issue` 写这份 0600 声明（sha256 +
+      # source + 单仓/可选单分支 + 到期），relay 每次 tools/call 前对账：
+      #   - 文件不存在 => 门禁惰性（多数 lane 本就不用 git 凭据，不能全线拒）；
+      #   - 读到过合法声明后再消失 => 按“声明被撤”拒绝（sticky）；
+      #   - 换包/换源/作用域不符/过期 => 拒绝并写 gitcred 审计行（不含凭据值）。
+      # 显式置空字符串 = 回到旧行为（只认 CODEG_MCP_RELAY_GITCRED_FINGERPRINT/SOURCE）。
+      CODEG_MCP_RELAY_GITCRED_DECL: "${CODEG_MCP_RELAY_GITCRED_DECL-/home/bridge/.local/state/bridge/gitcred-fingerprint.json}"
+      CODEG_MCP_RELAY_GITCRED_AUDIT: "${CODEG_MCP_RELAY_GITCRED_AUDIT-/home/bridge/.local/state/bridge/gitcred-audit.jsonl}"
+      # 可选：控制面签名密钥（0600 文件）。配了以后声明必须带 sig，
+      # "换掉 staged 凭据 + 重写一份自洽声明"也会被拒（lane 侧没有这把 key）。
+      CODEG_MCP_RELAY_GITCRED_HMAC_KEY: "${CODEG_MCP_RELAY_GITCRED_HMAC_KEY:-}"
+    volumes:
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      # MCP aggregator children run with HOME=/home/collin (relay spawn env):
+      # their STATE (~/.local/state/bridge) and CODEG_BRIDGE_CONFIG
+      # (~/.config/bridge/backends.json) must resolve in-container, or the
+      # aggregator dies with EROFS (read_only rootfs) and every MCP
+      # initialize times out (pi-mcp-verify-2031, 2026-11-23).
+      - /home/collin/.local/state/bridge:/home/collin/.local/state/bridge:rw
+      # codeg-mcp is a glibc binary (interpreter /lib64/ld-linux, libs in
+      # /lib/x86_64-linux-gnu); the Alpine image has neither, so exec fails
+      # with ENOENT (seen as aggregator exit 127). Mount the host loader,
+      # libs and ld.so.cache, mirroring the executor /lib64 mount.
+      - /lib64:/lib64:ro
+      - /lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:ro
+      - /etc/ld.so.cache:/etc/ld.so.cache:ro
+      - /home/collin/.config/bridge:/home/collin/.config/bridge:ro
+      # 相对本 Compose 文件（deploy/docker），不是下方 /home/collin/bridge 工作区。
+      # 源文件缺失时让 Compose 报错，不能把它自动创建成目录。
+      - type: bind
+        source: ../codeg-mcp-workspace.py
+        target: /usr/local/bin/codeg-mcp-workspace-override
+        read_only: true
+        bind:
+          create_host_path: false
+      # 控制面工作区（workspace_write 等已退役执行端推送、只写控制面本地；
+      # 2026-12-06：未挂这些目录时 /home/collin/okx 不存在、bridge 只读
+      # 骨架 EROFS，workspace_write 10/10 失败）。go 工具链只读挂入：
+      - /home/collin/bridge:/home/collin/bridge:rw
+      - /home/collin/okx:/home/collin/okx:rw
+      - /home/collin/newapi:/home/collin/newapi:rw
+      - /home/collin/one-agent:/home/collin/one-agent:rw
+      - /home/collin/.local/go:/home/collin/.local/go:ro
+      - /usr/local/bin/codeg-mcp:/usr/local/bin/codeg-mcp:ro
+      - /tmp:/tmp
+    mem_limit: "${BRIDGE_MCP_RELAY_MEM_LIMIT:-0}"
+    entrypoint: ["python3", "/usr/local/bin/codeg-mcp-relay"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck-tcp", "127.0.0.1", "18990"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # codeg-mcp WebSocket 桥 18995：公网经 Cloudflare tunnel 转发到这里
+  mcp-bridge:
+    <<: *control-image
+    container_name: bridge-mcp-bridge
+    depends_on:
+      mcp-relay:
+        condition: service_healthy
+    volumes:
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_MCP_BRIDGE_MEM_LIMIT:-0}"
+    entrypoint: ["/usr/local/bin/bridge"]
+    command: >
+      mcp-bridge -listen 127.0.0.1:18995 -target 127.0.0.1:18990
+      -secret-file /home/bridge/.local/state/bridge/mcp-relay.secret
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18995/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # transcript 双向同步 daemon：控制面 ~/.claude/projects <-> 执行端
+  # 执行端目标不再写死：走 executor-link 配置（BRIDGE_EXECUTOR_LINK 或
+  # ~/.config/bridge/executor-link.yaml）；无目标时空转健康、不连任何主机。
+  # 需要临时覆盖单个执行端时可设 BRIDGE_EXECUTOR（默认空 = 走配置）。
+  transcript-sync:
+    <<: *control-image
+    container_name: bridge-transcript-sync
+    environment:
+      HOME: /home/bridge
+      BRIDGE_EXECUTOR: "${BRIDGE_EXECUTOR:-}"
+      BRIDGE_EXECUTOR_LINK: "${BRIDGE_EXECUTOR_LINK:-/home/bridge/.config/bridge/executor-link.yaml}"
+    volumes:
+      - /home/collin/.claude:/home/bridge/.claude:rw
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      # executor-link 配置（目标清单）只读挂载，与 executor-link service 同一份。
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:ro
+      # .ssh 整体只读；仅 known_hosts 单文件可写（ssh accept-new 以 O_APPEND
+      # 原地追加，不 rename，单文件 bind mount 的 inode 保持有效）。
+      - /home/collin/.ssh:/home/bridge/.ssh:ro
+      - /home/collin/.ssh/known_hosts:/home/bridge/.ssh/known_hosts:rw
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_TRANSCRIPT_SYNC_MEM_LIMIT:-0}"
+    entrypoint: ["python3", "/usr/local/bin/claude-transcript-sync"]
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "kill -0 1 && test -s /home/bridge/.local/state/bridge/claude-transcript-sync.log",
+        ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+
+  # codeg UI ACP 补丁代理 18771：把 3080 的静态 JS 打补丁，让 custom:* 显示 ACP 视图
+  ui-proxy:
+    <<: *control-image
+    container_name: bridge-ui-proxy
+    volumes:
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_UI_PROXY_MEM_LIMIT:-0}"
+    entrypoint: ["/usr/local/bin/entrypoint-ui-proxy.sh"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck-tcp", "127.0.0.1", "18771"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # laneq 常驻 owner：一个容器内由 entrypoint 拉起 loopback shadow sink
+  # （127.0.0.1:8791 记账/锁探针）与 pause-aware serve 循环（/healthz
+  # 127.0.0.1:8790）；任一子进程退出 entrypoint 即非零退出由 Docker 重启。
+  # 默认 profile "laneq" 不随普通 `up -d` 启动；canary 启用：
+  #   sudo docker compose -f deploy/docker/compose.control.yml --profile laneq up -d laneq-owner
+  # 需要宿主 /home/collin/.config/bridge/laneq.env（0600，BRIDGE_LANE_DISPATCH_TOKEN）
+  # 与 backends.json；缺文件/权限不对/非 loopback URL 均在 entrypoint 内 fail-closed。
+  # 默认 BRIDGE_LANE_SINK_MODE=shadow；real 还需 BRIDGE_LANE_ALLOW_REAL=1 + CODEG_TOKEN，
+  # 绝不把 token 写进 compose environment（由 entrypoint 解析 0600 文件，非 shell source）。
+  # 挂宿主 /tmp 与 shadow 的 per-project dispatch-lock-<project> 探针共享。
+  laneq-owner:
+    <<: *control-image
+    container_name: bridge-laneq-owner
+    profiles: ["laneq"]
+    environment:
+      HOME: /home/bridge
+      BRIDGE_LANE_SINK_LISTEN: "${BRIDGE_LANE_SINK_LISTEN:-127.0.0.1:8791}"
+      BRIDGE_LANE_HEALTH_LISTEN: "${BRIDGE_LANE_HEALTH_LISTEN:-127.0.0.1:8790}"
+      BRIDGE_LANE_SINK_MODE: "${BRIDGE_LANE_SINK_MODE:-shadow}"
+      BRIDGE_LANE_INTERVAL: "${BRIDGE_LANE_INTERVAL:-3s}"
+    volumes:
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:ro
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      # 复用既有 dispatch-lock-<project> 协议（/tmp 宿主共享；不是新锁）。
+      - /tmp:/tmp
+    mem_limit: "${BRIDGE_LANE_OWNER_MEM_LIMIT:-0}"
+    stop_grace_period: 15s
+    entrypoint: ["/usr/local/bin/entrypoint-laneq-owner.sh"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck-laneq"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # 凭据 broker（CRED-BROKER-CONTROL-IMAGE）：控制面管理工具链的最后一块。
+  # 默认不启动：profile "cred-broker" 不在默认 `up -d` 的启用范围内；只有明确
+  #   sudo docker compose -f deploy/docker/compose.control.yml --profile cred-broker up -d cred-broker
+  # 才会创建容器。这也保证未配置 keystore / master key 的机器上，日常重建不会
+  # 因为缺配置而崩溃循环。
+  #
+  # 数据面 127.0.0.1:18996 只监听回环；管理面是 state volume 里的 0600 unix
+  # socket，宿主上的 acp-remote 用宿主路径访问：
+  #   BRIDGE_CRED_ADMIN_SOCKET=/home/collin/.local/state/bridge/cred-broker/admin.sock
+  # 容器内配置路径：
+  #   /home/bridge/.config/bridge/cred-broker.json        (0600, 只读挂载)
+  #   /home/bridge/.local/state/bridge/cred-broker/        (0700, 可写)
+  #   /home/bridge/.local/state/bridge/cred-broker/master.key (0600)
+  # 完整启用/回滚步骤见 docs/cred-broker-control-image-20261214.md。本服务不设
+  # 任何 BRIDGE_CRED_* 开关：能力面是否打开只由配置文件决定，默认 false。
+  cred-broker:
+    <<: *control-image
+    container_name: bridge-cred-broker
+    profiles: ["cred-broker"]
+    environment:
+      HOME: /home/bridge
+      # 统一 bridge.db 密钥库（cred_secrets）默认主存；keys.json 观察期双写
+      # 兜底。逃生：BRIDGE_CRED_SECRETS_SOURCE=keys_json（需重启 broker）。
+      BRIDGE_CRED_SECRETS_SOURCE: "${BRIDGE_CRED_SECRETS_SOURCE:-db}"
+      BRIDGE_CRED_SECRETS_DUALWRITE: "${BRIDGE_CRED_SECRETS_DUALWRITE:-on}"
+    volumes:
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:ro
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_CRED_BROKER_MEM_LIMIT:-0}"
+    stop_grace_period: 10s
+    entrypoint: ["/usr/local/bin/cred-broker"]
+    command: ["-config", "/home/bridge/.config/bridge/cred-broker.json"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18996/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # 租约看护（CRED-INGRESS-BOOTSTRAP）：broker 的 lease_bootstrap 打开后，
+  # 这里用 `cred-lease watch` 领取一份 capability、写出 seven-key env 和
+  # 单 token 文件，并在租约被拒/进程收到 SIGTERM 时调用 /v1/lease/end。
+  # 默认不启动：profile "cred-lease" 不在 `up -d` 范围；必须同时显式启用
+  # broker profile，否则 admin.sock 不存在，watch 会失败退出（fail-closed）。
+  #
+  #   sudo docker compose -f deploy/docker/compose.control.yml \
+  #     --profile cred-broker --profile cred-lease up -d cred-broker cred-lease
+  #
+  # 挂载：声明与 broker 配置同目录（只读），env/token 写进 cred-broker state
+  # 目录（0700），文件名与 acp-remote 的 BRIDGE_CRED_LEASE_TOKEN_FILE 对齐。
+  # 令牌绝不进 argv/日志；`cred-lease` 只把 token 写进 0600 文件。
+  cred-lease:
+    <<: *control-image
+    container_name: bridge-cred-lease
+    profiles: ["cred-lease"]
+    depends_on:
+      - cred-broker
+    environment:
+      HOME: /home/bridge
+      BRIDGE_CRED_LEASE_BOOTSTRAP: "on"
+      # capability-only 与 acp-remote 保持同一姿态：bootstrap 关掉时退出 2，
+      # 绝不回退到镜像里可能残留的静态 PAT。
+      BRIDGE_CRED_CAPABILITY_ONLY: "on"
+      BRIDGE_CRED_ADMIN_SOCKET: /home/bridge/.local/state/bridge/cred-broker/admin.sock
+      BRIDGE_CRED_URL: "http://127.0.0.1:18996"
+      BRIDGE_CRED_LEASE_SPEC: /home/bridge/.config/bridge/cred-lease.json
+      BRIDGE_CRED_LEASE_ENV_FILE: /home/bridge/.local/state/bridge/cred-broker/lane.env
+      BRIDGE_CRED_LEASE_TOKEN_FILE: /home/bridge/.local/state/bridge/cred-broker/lease.token
+    volumes:
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:ro
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_CRED_LEASE_MEM_LIMIT:-0}"
+    stop_grace_period: 20s
+    entrypoint: ["/usr/local/bin/cred-lease"]
+    # 路径全部来自上面的 BRIDGE_CRED_LEASE_* 环境变量；argv 里不出现 token。
+    command: ["watch"]
+    healthcheck:
+      test: ["CMD", "/bin/sh", "-c", "test -s /home/bridge/.local/state/bridge/cred-broker/lease.token && test -s /home/bridge/.local/state/bridge/cred-broker/lane.env"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # 通用执行端链路（配置驱动）：目标清单/转发/路径镜像全走配置文件，
+  # 退役写死的 path-mirror。无目标时空转且健康；单目标失败按目标隔离。
+  # 配置：宿主 /home/collin/.config/bridge/executor-link.yaml（不存在则 entrypoint
+  # 建一份空配置=无目标=空转）。接入新执行端只需编辑该文件，无需改镜像。
+  executor-link:
+    <<: *control-image
+    container_name: bridge-executor-link
+    volumes:
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge
+    tmpfs:
+      - /tmp
+    mem_limit: "${BRIDGE_EXECUTOR_LINK_MEM_LIMIT:-0}"
+    entrypoint: ["/usr/local/bin/entrypoint-executor-link.sh"]
+    healthcheck:
+      test: ["CMD", "/bin/sh", "-c", "pgrep -f 'executor-link run' >/dev/null"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # reconciler-owner 常驻单写者（默认随 `up -d` 启动，无 profile）：
+  # 由 entrypoint 启动 `bridge reconciler-owner serve`，先读 lane-inbox 再扫 ACP
+  # 转录，登记/对账 lanes 与 lane_events，并跑 dynconc shadow tick；只观测/落库，
+  # 不派发，真实派发仍归 laneq sink。首次启动/每次 tick 都写入 bridge.db 的
+  # lanes / lane_events / dynconc_ticks / dynconc_state / dynconc_metrics。
+  # state 卷可写（统一 DB 与 inbox/ledger）；codeg 目录只读挂入以读转录与
+  # codeg.db 线索。healthcheck 以 status -max-age 3m 验证 tick 新鲜且四表非空；
+  # 默认 60s tick，BRIDGE_RECONCILER_ONCE=1 仅用于冷启动冒烟。
+  reconciler-owner:
+    <<: *control-image
+    container_name: bridge-reconciler-owner
+    environment:
+      HOME: /home/bridge
+      BRIDGE_RECONCILER_ENABLED: "${BRIDGE_RECONCILER_ENABLED:-1}"
+      BRIDGE_RECONCILER_MODE: "${BRIDGE_RECONCILER_MODE:-shadow}"
+      BRIDGE_RECONCILER_INTERVAL: "${BRIDGE_RECONCILER_INTERVAL:-60s}"
+      BRIDGE_RECONCILER_HEALTH_MAX_AGE: "${BRIDGE_RECONCILER_HEALTH_MAX_AGE:-3m}"
+      BRIDGE_DB: "${BRIDGE_RECONCILER_DB:-/home/bridge/.local/state/bridge/bridge.db}"
+      CODEG_ACP_TRANSCRIPTS: "${BRIDGE_RECONCILER_TRANSCRIPTS:-/home/bridge/.local/share/codeg/acp-transcripts}"
+      BRIDGE_LANE_INBOX: "${BRIDGE_RECONCILER_INBOX:-/home/bridge/.local/state/bridge/lane-inbox}"
+      BRIDGE_DISPATCH_LEDGER: "${BRIDGE_RECONCILER_DISPATCH_LEDGER:-/home/bridge/.local/state/bridge/dispatches.jsonl}"
+      BRIDGE_TASKS: "${BRIDGE_RECONCILER_TASKS:-/home/bridge/.local/state/bridge/tasks.jsonl}"
+      CODEG_DB: "${BRIDGE_RECONCILER_CODEG_DB:-/home/bridge/.local/share/codeg/codeg.db}"
+      BRIDGE_LANE_QUEUE: "${BRIDGE_RECONCILER_LEGACY_DB:-/home/bridge/.local/state/bridge/lane-queue.db}"
+      BRIDGE_PLAN_PATH: "${BRIDGE_PLAN_PATH:-}"
+    volumes:
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+      - /home/collin/.local/share/codeg:/home/bridge/.local/share/codeg:ro
+    mem_limit: "${BRIDGE_RECONCILER_MEM_LIMIT:-0}"
+    stop_grace_period: 15s
+    entrypoint: ["/usr/local/bin/entrypoint-reconciler-owner.sh"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck-reconciler-owner"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

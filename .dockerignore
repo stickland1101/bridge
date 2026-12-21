@@ -1,0 +1,28 @@
+# Docker 构建上下文裁剪：只保留编译与镜像运行需要的文件。
+# 注意：Dockerfile 里 COPY . . 需要 cmd/ internal/ go.mod go.sum deploy/docker/。
+
+.git
+.gitignore
+.gitattributes
+dist/
+bridge
+bridge.*
+*.bak-*
+*.tar.gz
+*.log
+.offload-test/
+.lease-port/
+wsprobe-*
+deploy/docker/relay.env
+deploy/docker/executor.env
+deploy/docker/.env
+deploy/docker/secrets/
+deploy/docker/workspace/
+deploy/__pycache__/
+deploy/probe/__pycache__/
+**/__pycache__/
+*.pyc
+docs/
+test/
+README.md
+Makefile

@@ -1,0 +1,599 @@
+- generic
+  - complementary "主导航"
+    - link "bridge dash 概览" [ref=e2]
+      - StaticText "bridge"
+      - StaticText "dash"
+    - navigation "面板导航" [ref=e3]
+      - paragraph
+        - StaticText "面板"
+      - link "概览" [ref=e6]
+        - StaticText "概览"
+      - link "后端" [ref=e7]
+        - StaticText "后端"
+      - link "Relay 域" [ref=e8]
+        - StaticText "Relay 域"
+      - link "会话" [ref=e9]
+        - StaticText "会话"
+      - link "失败事件" [ref=e10]
+        - StaticText "失败事件"
+      - link "任务" [ref=e11]
+        - StaticText "任务"
+      - link "日志" [ref=e12]
+        - StaticText "日志"
+      - link "管理" [ref=e13]
+        - StaticText "管理"
+      - link "设置" [ref=e14]
+        - StaticText "设置"
+      - link "Agents" [ref=e15]
+        - StaticText "Agents"
+    - StaticText "3 / 3 在线"
+    - StaticText "vdev"
+    - StaticText "5s 刷新"
+  - button "收起导航" [expanded=true, ref=e1]
+  - banner
+    - heading "概览" [level=1, ref=e4]
+    - StaticText "19:17:49"
+    - button "刷新" [ref=e5] hint="id:refresh"
+    - generic
+      - StaticText "3 在线"
+    - generic
+      - button "外观" [expanded=false, ref=e16]
+  - main
+    - status
+      - button "重试" [ref=e17]
+    - generic
+      - region "运行概览" [ref=e18]
+        - StaticText "在线后端"
+        - generic
+          - strong
+            - StaticText "3"
+          - StaticText "/ 3"
+        - paragraph
+          - StaticText "采集于 19:17:49 · 5s 自动刷新"
+        - generic
+          - StaticText "任务槽"
+          - strong
+            - StaticText "—"
+          - StaticText "未设置上限"
+        - generic
+          - StaticText "会话"
+          - strong
+            - StaticText "6 / 18"
+          - StaticText "占用 33%"
+        - generic
+          - StaticText "主机内存"
+          - strong
+            - StaticText "—"
+          - StaticText "等待画像"
+        - generic
+          - StaticText "主机负载"
+          - strong
+            - StaticText "—"
+          - StaticText "等待画像"
+        - generic
+          - StaticText "本地预算"
+          - strong
+            - StaticText "19 / 1"
+          - StaticText "余量 6235MB · adapter 0/8 · observe"
+      - region "三池供给与租约观测" [ref=e19]
+        - heading "三池供给与租约观测" [level=2, ref=e67]
+        - StaticText "只读 · 储备池未启用"
+        - generic
+          - strong
+            - StaticText "启用门状态未知"
+          - paragraph
+            - StaticText "启用门状态未知：策略文件缺失或未提供可读配置 · 当前 floor 暂无数据"
+        - generic
+          - article
+            - heading "Colab" [level=3, ref=e197]
+            - StaticText "暂无数据"
+            - StaticText "—"
+            - StaticText "租约 0 · 活跃/启动 0 · 排空 0 · open /tmp/plug-home/.config/bridge/colab-lease.json: no such file or directory"
+          - article
+            - heading "Kaggle" [level=3, ref=e198]
+            - StaticText "暂无数据"
+            - StaticText "—"
+            - StaticText "租约 0 · 活跃/启动 0 · 排空 0 · open /tmp/plug-home/.config/bridge/kaggle-lease.json: no such file or directory"
+          - article
+            - heading "ModelScope 国内" [level=3, ref=e199]
+            - StaticText "暂无数据"
+            - StaticText "—"
+            - StaticText "租约 0 · 活跃/启动 0 · 排空 0 · open /tmp/plug-home/.config/bridge/modelscope-lease.json: no such file or directory"
+          - article
+            - heading "ModelScope 国际" [level=3, ref=e200]
+            - StaticText "未配置"
+            - StaticText "—"
+            - StaticText "租约 0 · 活跃/启动 0 · 排空 0"
+        - generic "有效运行指标"
+          - article
+            - StaticText "Colab · 24h"
+            - strong
+              - StaticText "暂无数据"
+            - StaticText "有效运行 · 完成率 暂无数据 · 启动 p95 暂无数据"
+            - StaticText "中断损失 暂无数据 · RUL 暂无数据"
+          - article
+            - StaticText "Kaggle · 24h"
+            - strong
+              - StaticText "暂无数据"
+            - StaticText "有效运行 · 完成率 暂无数据 · 启动 p95 暂无数据"
+            - StaticText "中断损失 暂无数据 · RUL 暂无数据"
+          - article
+            - StaticText "ModelScope 国内 · 24h"
+            - strong
+              - StaticText "暂无数据"
+            - StaticText "有效运行 · 完成率 暂无数据 · 启动 p95 暂无数据"
+            - StaticText "中断损失 暂无数据 · RUL 暂无数据"
+          - article
+            - StaticText "ModelScope 国际 · 24h"
+            - strong
+              - StaticText "暂无数据"
+            - StaticText "有效运行 · 完成率 暂无数据 · 启动 p95 暂无数据"
+            - StaticText "中断损失 暂无数据 · RUL 暂无数据"
+        - heading "常驻供给" [level=2, ref=e68]
+        - StaticText "resident · onboard 后自动出现"
+        - generic "常驻供给"
+          - article
+            - heading "acme" [level=3, ref=e201]
+            - StaticText "已观测"
+            - StaticText "1 可服务"
+            - StaticText "后端 1 · 更新 2026/12/5 19:12:35"
+          - article
+            - heading "prized" [level=3, ref=e202]
+            - StaticText "已观测"
+            - StaticText "1 可服务"
+            - StaticText "后端 1 · 更新 2026/12/5 19:12:35"
+        - generic "三池租约明细"
+          - StaticText "共 0 条租约 · 第 1/1 页"
+          - table
+            - rowgroup
+              - row
+                - columnheader "来源" [ref=e210]
+                - columnheader "账号" [ref=e211]
+                - columnheader "后端" [ref=e212]
+                - columnheader "状态" [ref=e213]
+                - columnheader "有效状态" [ref=e214]
+                - columnheader "角色" [ref=e215]
+                - columnheader "到期时间" [ref=e216]
+                - columnheader "S(H) 30m / 2h" [ref=e217]
+                - columnheader "RUL" [ref=e218]
+                - columnheader "busy" [ref=e219]
+                - columnheader "draining / degraded" [ref=e220]
+                - columnheader "数据时间" [ref=e221]
+            - row
+              - cell "暂无租约观测" [ref=e209]
+        - strong
+          - StaticText "floor 段"
+        - paragraph
+          - StaticText "include_leased_pools 未配置（默认关） · colab floor 0 · 跨池 0"
+        - StaticText "colab 计入 0 / 可服务 0"
+        - StaticText "kaggle 计入 0 / 可服务 0"
+        - StaticText "modelscope-cn 计入 0 / 可服务 0"
+        - StaticText "modelscope-ai 计入 0 / 可服务 0"
+        - paragraph
+          - StaticText "哨兵标记：未读到，无徽标 · 预算未读到"
+    - generic
+      - StaticText "3 个在线后端"
+      - StaticText "按优先级排序"
+      - generic
+        - article
+          - sectionheader
+            - heading "acme-a" [level=2, ref=e203]
+            - StaticText "在线"
+            - StaticText "acme"
+            - StaticText "resident"
+            - StaticText "healthy"
+            - StaticText "healthy"
+            - StaticText "0 ms"
+            - button "收起" [expanded=true, ref=e204]
+          - StaticText "provider "
+          - StaticText "acme"
+          - StaticText "类型 "
+          - StaticText "resident"
+          - StaticText "角色 "
+          - StaticText "healthy"
+          - StaticText "状态 "
+          - StaticText "healthy"
+          - StaticText "区域 "
+          - StaticText "ap-northeast"
+          - StaticText "规格 "
+          - StaticText "2c4g"
+          - StaticText "实例 "
+          - StaticText "i-acme-001"
+          - StaticText "余额 "
+          - StaticText "12.30 USD"
+          - StaticText "续航 "
+          - StaticText "约 50 h"
+          - StaticText "任务槽"
+          - StaticText "0 / 0"
+          - StaticText "会话"
+          - StaticText "3 / 8"
+          - StaticText "内存"
+          - StaticText "38%"
+          - StaticText "负载"
+          - StaticText "0.42"
+        - article
+          - sectionheader
+            - heading "colab-a" [level=2, ref=e205]
+            - StaticText "在线"
+            - StaticText "colab"
+            - StaticText "leased"
+            - StaticText "active"
+            - StaticText "healthy"
+            - StaticText "会话 2/4 · 内存 58%"
+            - StaticText "1h 24m 后到期"
+            - button "详情" [expanded=false, ref=e206] hint="in:colab-a 在线 colab leased active healthy 会话 2/4"
+        - article
+          - sectionheader
+            - heading "prized-a" [level=2, ref=e207]
+            - StaticText "在线"
+            - StaticText "prized"
+            - StaticText "resident"
+            - StaticText "healthy"
+            - StaticText "healthy"
+            - StaticText "会话 1/6 · 内存 44%"
+            - StaticText "0 ms"
+            - button "详情" [expanded=false, ref=e208] hint="in:prized-a 在线 prized resident healthy healthy 会"
+    - generic
+      - heading "Relay 域" [level=2, ref=e20]
+      - StaticText "0 个域 · relay 状态过期"
+      - heading "注册域" [level=2, ref=e21]
+      - paragraph
+        - StaticText "停用会拒绝新注册并断开该域已挂载的执行端；注册端点保留用于健康检查。"
+      - StaticText "relay 尚未上报任何域（状态文件：/tmp/plug-home/.local/state/bridge/relay-status.json）"
+    - generic
+      - heading "会话生命周期" [level=2, ref=e22]
+      - LabelText
+        - StaticText "状态"
+      - button "全部" [ref=e23]
+      - button "失败" [ref=e24]
+      - button "回落本地" [ref=e25]
+      - button "运行中" [ref=e26]
+      - button "失联" [ref=e27]
+      - LabelText
+        - StaticText "数量"
+        - combobox "数量" [expanded=false, ref=e69] hint="id:sessN": 100
+          - MenuListPopup
+            - option "50" [ref=e146]
+            - option "100" [selected, ref=e147]
+            - option "200" [ref=e148]
+      - button "刷新" [ref=e28] hint="id:sessReload"
+      - strong
+        - StaticText "加载会话…"
+    - generic
+      - heading "失败事件" [level=2, ref=e29]
+      - LabelText
+        - StaticText "类型"
+      - button "全部" [ref=e30]
+      - button "命令失败" [ref=e31]
+      - button "断连" [ref=e32]
+      - button "回落本地" [ref=e33]
+      - LabelText
+        - StaticText "数量"
+        - combobox "数量" [expanded=false, ref=e70] hint="id:failN": 100
+          - MenuListPopup
+            - option "50" [ref=e149]
+            - option "100" [selected, ref=e150]
+            - option "200" [ref=e151]
+      - button "刷新" [ref=e34] hint="id:failReload"
+    - generic
+      - heading "任务历史" [level=2, ref=e35]
+      - StaticText "0 条最近任务"
+      - StaticText "bridge exec / acp-remote 的 trace 级记录（不含完整 argv/环境变量）"
+      - button "刷新" [ref=e36] hint="id:taskReload"
+      - StaticText "暂无任务记录"
+    - generic
+      - heading "日志" [level=2, ref=e37]
+      - StaticText "1 / 1 可用"
+      - LabelText
+        - StaticText "来源"
+        - combobox "来源" [expanded=false, ref=e71]: fixture · 442 B · 5m 前 [自动]
+          - MenuListPopup
+            - option "fixture · 442 B · 5m 前 [自动]" [selected, ref=e152]
+      - LabelText
+        - StaticText "行数"
+        - combobox "行数" [expanded=false, ref=e72]: 200
+          - MenuListPopup
+            - option "100" [ref=e153]
+            - option "200" [selected, ref=e154]
+            - option "500" [ref=e155]
+            - option "1000" [ref=e156]
+      - checkbox "自动刷新" [checked=false, ref=e38]
+      - button "刷新" [ref=e39] hint="id:logReload"
+      - generic "日志过滤"
+        - LabelText
+          - StaticText "provider"
+          - combobox "provider" [expanded=false, ref=e130]: 全部
+            - MenuListPopup
+              - option "全部" [selected, ref=e181]
+        - LabelText
+          - StaticText "backend"
+          - combobox "backend" [expanded=false, ref=e131]: 全部
+            - MenuListPopup
+              - option "全部" [selected, ref=e182]
+        - LabelText
+          - StaticText "event"
+          - combobox "event" [expanded=false, ref=e132]: 全部
+            - MenuListPopup
+              - option "全部" [selected, ref=e183]
+        - LabelText
+          - StaticText "level"
+          - combobox "level" [expanded=false, ref=e133]: 全部
+            - MenuListPopup
+              - option "全部" [selected, ref=e184]
+      - StaticText "选择日志源以查看内容…"
+      - generic
+        - StaticText "管理日志源"
+        - StaticText "fixture"
+        - StaticText "自动发现"
+        - StaticText "/tmp/plug-home/.local/state/bridge/fixture.log"
+        - StaticText "正常"
+        - StaticText "442 B · 5m 前"
+        - button "删除" [ref=e73]
+        - textbox "名称" [ref=e74]
+        - textbox "/绝对路径/文件.log" [ref=e75]
+        - button "添加" [ref=e76]
+    - generic
+      - heading "管理" [level=2, ref=e40]
+      - heading "管理员账号" [level=2, ref=e41]
+      - paragraph
+        - StaticText "admin 可写 · viewer 只读"
+      - heading "审计日志" [level=2, ref=e42]
+      - paragraph
+        - StaticText "写操作留痕"
+      - button "刷新" [ref=e43] hint="id:auditReload"
+    - generic
+      - heading "设置" [level=2, ref=e44]
+      - heading "分流策略" [level=2, ref=e45]
+      - paragraph
+        - StaticText "新会话立即生效；运行中的会话不迁移"
+      - button "保存分流策略" [ref=e46]
+      - StaticText "派发方案"
+      - radio "执行器优先" [checked=true, ref=e47]
+      - radio "负载均衡" [checked=false, ref=e48]
+      - generic
+        - StaticText "均衡口径"
+        - radio "score（余量/负载综合分）" [checked=true, ref=e77]
+        - radio "sessions（最少会话数）" [checked=false, ref=e78]
+        - radio "load（最低每核负载）" [checked=false, ref=e79]
+      - LabelText
+        - StaticText "等待上限（秒）"
+        - spinbutton "等待上限（秒）" [ref=e80]: 0
+          - StaticText "0"
+      - checkbox "恢复时亲和后端离线立即换端" [checked=false, ref=e49]
+      - heading "后端" [level=2, ref=e50]
+      - paragraph
+        - StaticText "列表只读；顶层负载门是 preflight 硬门"
+      - LabelText
+        - StaticText "负载门 max_load_per_cpu"
+        - spinbutton "负载门 max_load_per_cpu" [ref=e81]: 1
+          - StaticText "1"
+      - button "保存负载门" [ref=e51]
+      - StaticText "preflight 的硬门槛：执行端 Load1 > CPU × 该值即拒收（与内存/槽位无关）。2026-11-24 实测：2 核临时执行端、缺省 1.0 时线就是 Load1 > 2.0，负载在 2.0 上下抖动时新会话一会儿能上一会儿被拒。注意 sched.json 里 remote 与临时执行端两段的 max_load_per_cpu 是另一套（只供 sched manager 用），改那里不影响 preflight；均衡打分也绕不过这道门。"
+      - table
+        - rowgroup
+          - row
+            - columnheader "后端" [ref=e157]
+            - columnheader "地址" [ref=e158]
+            - columnheader "优先级" [ref=e159]
+            - columnheader "并发" [ref=e160]
+            - columnheader "状态" [ref=e161]
+            - columnheader "密钥" [ref=e162]
+        - rowgroup
+      - heading "负载门总览" [level=2, ref=e52]
+      - paragraph
+        - StaticText "三处 max_load_per_cpu 同名不同职；下面的值都来自磁盘当前生效配置"
+      - StaticText "backends.json 顶层管 preflight 拒收（Load1 > CPU × 阈值）；sched.json 的 remote/临时执行端两段只管调度器准入，改它们不会放开或收紧 preflight。均衡打分也绕不过 preflight 硬门。"
+      - heading "调度策略" [level=2, ref=e53]
+      - paragraph
+        - StaticText "local / remote / affinity / 临时执行端 / reap 全部可编辑；未修改的字段保存时保留磁盘原值"
+      - button "保存调度策略" [ref=e54]
+      - LabelText
+        - StaticText "调度模式"
+        - combobox "调度模式" [expanded=false, ref=e82]: off（旧行为）
+          - MenuListPopup
+            - option "off（旧行为）" [selected, ref=e163]
+            - option "observe（只记录）" [ref=e164]
+            - option "enforce（执行）" [ref=e165]
+      - heading "远程执行端（sched manager 准入）" [level=3, ref=e55]
+      - LabelText
+        - StaticText "max_load_per_cpu"
+        - spinbutton "max_load_per_cpu" [ref=e83] hint="id:scRemoteMaxLoad"
+      - LabelText
+        - StaticText "mem_reserve_mb"
+        - spinbutton "mem_reserve_mb" [ref=e84] hint="id:scRemoteMemReserve"
+      - LabelText
+        - StaticText "safety"
+        - spinbutton "safety" [ref=e85]
+      - LabelText
+        - StaticText "queue_wait_s"
+        - spinbutton "queue_wait_s" [ref=e86]
+      - LabelText
+        - StaticText "est_mb（按 agent 的远端内存预算，JSON 对象） "
+        - textbox "est_mb（按 agent 的远端内存预算，JSON 对象）" [ref=e87]
+      - heading "临时执行端策略段（独立的更保守准入）" [level=3, ref=e56]
+      - LabelText
+        - StaticText "max_load_per_cpu"
+        - spinbutton "max_load_per_cpu" [ref=e88] hint="id:scLeasedMaxLoad"
+      - LabelText
+        - StaticText "enabled"
+        - checkbox "enabled 启用" [checked=false, ref=e89] hint="id:scLeasedEnabled"
+        - StaticText "启用"
+      - LabelText
+        - StaticText "require_lease"
+        - checkbox "require_lease 必须有效租约" [checked=false, ref=e90]
+        - StaticText "必须有效租约"
+      - LabelText
+        - StaticText "drain_before_s"
+        - spinbutton "drain_before_s" [ref=e91]
+      - LabelText
+        - StaticText "min_remaining_s"
+        - spinbutton "min_remaining_s" [ref=e92]
+      - LabelText
+        - StaticText "reserve_slots"
+        - spinbutton "reserve_slots" [ref=e93]
+      - LabelText
+        - StaticText "max_mem_used_pct"
+        - spinbutton "max_mem_used_pct" [ref=e94]
+      - LabelText
+        - StaticText "failure_threshold"
+        - spinbutton "failure_threshold" [ref=e95]
+      - LabelText
+        - StaticText "failure_cooldown_s"
+        - spinbutton "failure_cooldown_s" [ref=e96]
+      - LabelText
+        - StaticText "rotation_lead_s"
+        - spinbutton "rotation_lead_s" [ref=e97]
+      - LabelText
+        - StaticText "affinity_scope"
+        - combobox "affinity_scope" [expanded=false, ref=e98]: lease（租约换代即遗忘）
+          - MenuListPopup
+            - option "lease（租约换代即遗忘）" [selected, ref=e166]
+            - option "backend（只看后端名）" [ref=e167]
+      - LabelText
+        - StaticText "prefer_stable"
+        - checkbox "prefer_stable 常驻执行端优先" [checked=false, ref=e99]
+        - StaticText "常驻执行端优先"
+      - heading "本地预算（local）" [level=3, ref=e57]
+      - LabelText
+        - StaticText "cgroup"
+        - textbox "cgroup" [ref=e100]
+      - LabelText
+        - StaticText "mem_reserve_mb"
+        - spinbutton "mem_reserve_mb" [ref=e101] hint="id:scLocalMemReserve"
+      - LabelText
+        - StaticText "safety_mb"
+        - spinbutton "safety_mb" [ref=e102]
+      - LabelText
+        - StaticText "max_local_cli"
+        - spinbutton "max_local_cli" [ref=e103]
+      - LabelText
+        - StaticText "max_local_adapters（已废弃，兼容用）"
+        - spinbutton "max_local_adapters（已废弃，兼容用）" [ref=e104]
+      - LabelText
+        - StaticText "pressure_full_limit"
+        - spinbutton "pressure_full_limit" [ref=e105]
+      - LabelText
+        - StaticText "resume_cost_mb"
+        - spinbutton "resume_cost_mb" [ref=e106]
+      - LabelText
+        - StaticText "resume_safety_mb"
+        - spinbutton "resume_safety_mb" [ref=e107]
+      - LabelText
+        - StaticText "overflow_no_executor"
+        - checkbox "overflow_no_executor 无执行端可溢出本地" [checked=false, ref=e108]
+        - StaticText "无执行端可溢出本地"
+      - LabelText
+        - StaticText "pin_overflow_max"
+        - checkbox "pin_overflow_max pin:local 允许越名额" [checked=false, ref=e109]
+        - StaticText "pin:local 允许越名额"
+      - LabelText
+        - StaticText "agent_cost_mb（JSON 对象） "
+        - textbox "agent_cost_mb（JSON 对象）" [ref=e110]
+      - LabelText
+        - StaticText "adapter_cost_mb（JSON 对象） "
+        - textbox "adapter_cost_mb（JSON 对象）" [ref=e111]
+      - heading "会话亲和（affinity）" [level=3, ref=e58]
+      - LabelText
+        - StaticText "enabled"
+        - checkbox "enabled 启用" [checked=false, ref=e112] hint="id:scAffEnabled"
+        - StaticText "启用"
+      - LabelText
+        - StaticText "ttl_hours"
+        - spinbutton "ttl_hours" [ref=e113]
+      - LabelText
+        - StaticText "max_entries"
+        - spinbutton "max_entries" [ref=e114]
+      - LabelText
+        - StaticText "wait_s"
+        - spinbutton "wait_s" [ref=e115]
+      - LabelText
+        - StaticText "strict"
+        - checkbox "strict 严格（不悄悄换端）" [checked=false, ref=e116]
+        - StaticText "严格（不悄悄换端）"
+      - heading "残留回收（reap）" [level=3, ref=e59]
+      - LabelText
+        - StaticText "enabled"
+        - checkbox "enabled 启用" [checked=false, ref=e117] hint="id:scReapEnabled"
+        - StaticText "启用"
+      - LabelText
+        - StaticText "dry_run"
+        - checkbox "dry_run 只观察" [checked=false, ref=e118]
+        - StaticText "只观察"
+      - LabelText
+        - StaticText "min_age_s"
+        - spinbutton "min_age_s" [ref=e119]
+      - LabelText
+        - StaticText "keep_newest"
+        - spinbutton "keep_newest" [ref=e120]
+      - LabelText
+        - StaticText "scope"
+        - combobox "scope" [expanded=false, ref=e121]: wrapper
+          - MenuListPopup
+            - option "wrapper" [selected, ref=e168]
+            - option "tree" [ref=e169]
+      - LabelText
+        - StaticText "sigkill"
+        - checkbox "sigkill 超时 SIGKILL" [checked=false, ref=e122]
+        - StaticText "超时 SIGKILL"
+      - LabelText
+        - StaticText "max_kills"
+        - spinbutton "max_kills" [ref=e123]
+      - LabelText
+        - StaticText "grace_s"
+        - spinbutton "grace_s" [ref=e124]
+      - LabelText
+        - StaticText "disconnect_zombies"
+        - checkbox "disconnect_zombies 断连僵尸 acp-conn" [checked=false, ref=e125]
+        - StaticText "断连僵尸 acp-conn"
+      - LabelText
+        - StaticText "zombie_min_age_s"
+        - spinbutton "zombie_min_age_s" [ref=e126]
+      - LabelText
+        - StaticText "disconnect_queued"
+        - checkbox "disconnect_queued 排队超时断连" [checked=false, ref=e127]
+        - StaticText "排队超时断连"
+      - LabelText
+        - StaticText "queued_timeout_s"
+        - spinbutton "queued_timeout_s" [ref=e128]
+      - LabelText
+        - StaticText "remote_queued_timeout_s"
+        - spinbutton "remote_queued_timeout_s" [ref=e129]
+      - heading "Agent 默认落点（agents，JSON 对象）" [level=3, ref=e60]
+      - textbox [ref=e61] hint="id:scAgents"
+      - StaticText "保存走 save_sched 的既有校验链；表单没覆盖到的字段（如未来新增字段）保持磁盘原值。保存后本实例立即生效，另一个 dash 实例会在 2s 内自动同步。"
+      - heading "调度摘要" [level=2, ref=e62]
+      - paragraph
+      - StaticText "加载中…"
+    - generic
+      - heading "Agents" [level=2, ref=e63]
+      - heading "Remote agent 驱动" [level=2, ref=e64]
+      - paragraph
+        - StaticText "manifest 期望态 · codeg 注册态 · 本地/远端安装态 · 冒烟结果。操作写入意向队列，由 "
+        - code
+          - StaticText "bridge agent reconcile"
+        - StaticText " 消费执行（面板不直接调 codeg API）。"
+      - button "刷新" [ref=e65] hint="id:agentsReload"
+      - table
+        - rowgroup
+          - row
+            - columnheader "Agent" [ref=e170]
+            - columnheader "常驻" [ref=e171]
+            - columnheader "注册态" [ref=e172]
+            - columnheader "安装态" [ref=e173]
+            - columnheader "Pin" [ref=e174]
+            - columnheader "最近使用" [ref=e175]
+            - columnheader "冒烟" [ref=e176]
+            - columnheader "认证" [ref=e177]
+            - columnheader "操作" [ref=e178]
+        - rowgroup
+          - row
+            - cell "加载中…" [ref=e179]
+      - paragraph
+      - heading "操作队列" [level=2, ref=e66]
+      - paragraph
+        - StaticText "agent-ops.jsonl（最近 50 条；pending 等待 reconcile 消费）"
+      - StaticText "暂无操作"
+    - sectionfooter
+      - StaticText "bridge dash · vdev"
+      - StaticText "采集于 19:17:49 · 桌面视图"
+- status

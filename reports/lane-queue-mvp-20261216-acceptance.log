@@ -1,0 +1,35 @@
+enqueue ticket lq-20261215-98e99ad3cddeffd8
+fail-closed rc 2
+tick {
+  "ts_ms": 1797369087690,
+  "expired": 0,
+  "recovered": 0,
+  "free_slots": 4,
+  "attempted": 1,
+  "dispatched": [
+    {
+      "ticket_id": "lq-20261215-98e99ad3cddeffd8",
+      "dispatch_id": "smoke-1",
+      "agent_type": "pi",
+      "working_dir": "/work",
+      "prompt": "echo smoke",
+      "priority": 0,
+      "requested_backend": "fake",
+      "state": "dispatched",
+      "backend": "fake",
+      "external_id": "ext-smoke",
+      "attempts": 1,
+      "enqueued_at_ms": 1797369087626,
+      "deadline_ms": 1797371787626,
+      "granted_at_ms": 1797369087694,
+      "dispatched_at_ms": 1797369087696,
+      "updated_at_ms": 1797369087696
+    }
+  ],
+  "requeued": 0,
+  "failed": 0
+}
+list state dispatched ext-smoke fake
+full rc 3 bridge laneq enqueue: queue full (429): depth=1 max_depth=1 retry_after=5s
+cancel ok lq-20261215-23ea4657afb40cef
+ACCEPTANCE OK /tmp/.pi/agent/sessions/tmp/laneq-accept-bwrfrzge

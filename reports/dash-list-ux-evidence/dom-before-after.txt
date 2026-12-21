@@ -1,0 +1,3 @@
+{"page":"/tmp/pageout/pold.html","dom_elements":3375,"cards":19,"card_bodies":19,"lease_rows":14,"task_rows":120,"pagers":0,"labels":0,"stack_tables":0}
+--- 改造前(main)
+{"page":"/tmp/pageout/page.html","dom_elements":953,"cards":6,"card_bodies":0,"lease_rows":10,"task_rows":20,"pagers":4,"labels":121,"stack_tables":3}

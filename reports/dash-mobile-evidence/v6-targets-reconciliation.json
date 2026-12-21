@@ -1,0 +1,234 @@
+{
+  "old_targets": 30,
+  "new_targets": 118,
+  "old_below44_raw": 30,
+  "new_below44_raw": 19,
+  "new_below44_effective": 0,
+  "byClass": {
+    "A[href] 导航": {
+      "old": null,
+      "new_raw": {
+        "count": 11,
+        "minW": 255,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 11,
+        "minW": 255,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "BUTTON .btn": {
+      "old": {
+        "count": 1,
+        "minW": 46,
+        "minH": 28,
+        "below44": 1
+      },
+      "new_raw": {
+        "count": 10,
+        "minW": 44,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 10,
+        "minW": 44,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "BUTTON .btn.mini-btn": {
+      "old": null,
+      "new_raw": {
+        "count": 8,
+        "minW": 54,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 8,
+        "minW": 54,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "BUTTON .btn.primary.mini-btn": {
+      "old": {
+        "count": 1,
+        "minW": 324,
+        "minH": 26,
+        "below44": 1
+      },
+      "new_raw": {
+        "count": 1,
+        "minW": 324.1,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 1,
+        "minW": 324.1,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "BUTTON .filter-chip": {
+      "old": null,
+      "new_raw": {
+        "count": 9,
+        "minW": 44,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 9,
+        "minW": 44,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "BUTTON .icon-btn/.burger": {
+      "old": null,
+      "new_raw": {
+        "count": 3,
+        "minW": 44,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 3,
+        "minW": 44,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "BUTTON .kill": {
+      "old": null,
+      "new_raw": {
+        "count": 12,
+        "minW": 44,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 12,
+        "minW": 44,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "INPUT .input": {
+      "old": {
+        "count": 14,
+        "minW": 152,
+        "minH": 32,
+        "below44": 14
+      },
+      "new_raw": {
+        "count": 3,
+        "minW": 324,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 3,
+        "minW": 324,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "INPUT 原生勾选框（旧证据未记 type）": {
+      "old": {
+        "count": 9,
+        "minW": 13,
+        "minH": 13,
+        "below44": 9
+      },
+      "new_raw": null,
+      "new_effective": null
+    },
+    "INPUT[checkbox]": {
+      "old": null,
+      "new_raw": {
+        "count": 14,
+        "minW": 20,
+        "minH": 20,
+        "below44": 14
+      },
+      "new_effective": {
+        "count": 14,
+        "minW": 79,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "INPUT[number] .input": {
+      "old": null,
+      "new_raw": {
+        "count": 31,
+        "minW": 203,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 31,
+        "minW": 203,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "INPUT[radio]": {
+      "old": null,
+      "new_raw": {
+        "count": 5,
+        "minW": 13,
+        "minH": 13,
+        "below44": 5
+      },
+      "new_effective": {
+        "count": 5,
+        "minW": 73,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "SELECT .input": {
+      "old": {
+        "count": 5,
+        "minW": 58,
+        "minH": 32,
+        "below44": 5
+      },
+      "new_raw": {
+        "count": 7,
+        "minW": 66,
+        "minH": 44,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 7,
+        "minW": 66,
+        "minH": 44,
+        "below44": 0
+      }
+    },
+    "TEXTAREA .input": {
+      "old": null,
+      "new_raw": {
+        "count": 4,
+        "minW": 324,
+        "minH": 74,
+        "below44": 0
+      },
+      "new_effective": {
+        "count": 4,
+        "minW": 324,
+        "minH": 74,
+        "below44": 0
+      }
+    }
+  }
+}

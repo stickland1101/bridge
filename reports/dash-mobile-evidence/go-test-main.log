@@ -1,0 +1,52 @@
+ok  	github.com/stickland1101/bridge/cmd/a2a-server	0.069s
+ok  	github.com/stickland1101/bridge/cmd/acp-remote	66.251s
+ok  	github.com/stickland1101/bridge/cmd/bridge	24.648s
+ok  	github.com/stickland1101/bridge/cmd/wscheck	0.016s
+ok  	github.com/stickland1101/bridge/internal/a2a	0.049s
+ok  	github.com/stickland1101/bridge/internal/a2aacp	0.019s
+ok  	github.com/stickland1101/bridge/internal/a2aserver	0.127s
+ok  	github.com/stickland1101/bridge/internal/agentenv	0.002s
+ok  	github.com/stickland1101/bridge/internal/agents	0.030s
+ok  	github.com/stickland1101/bridge/internal/archive	0.021s
+ok  	github.com/stickland1101/bridge/internal/artifact	0.136s
+ok  	github.com/stickland1101/bridge/internal/auth	0.002s
+ok  	github.com/stickland1101/bridge/internal/client	3.251s
+ok  	github.com/stickland1101/bridge/internal/config	0.003s
+ok  	github.com/stickland1101/bridge/internal/dash	6.375s
+ok  	github.com/stickland1101/bridge/internal/dispatch	0.017s
+ok  	github.com/stickland1101/bridge/internal/execstate	0.914s
+ok  	github.com/stickland1101/bridge/internal/executor	0.015s
+ok  	github.com/stickland1101/bridge/internal/logx	0.002s
+ok  	github.com/stickland1101/bridge/internal/mcpbridge	0.050s
+ok  	github.com/stickland1101/bridge/internal/mcpregistry	0.005s
+ok  	github.com/stickland1101/bridge/internal/metrics	0.003s
+ok  	github.com/stickland1101/bridge/internal/mode	0.002s
+ok  	github.com/stickland1101/bridge/internal/pathmap	0.002s
+ok  	github.com/stickland1101/bridge/internal/pathrewrite	0.002s
+ok  	github.com/stickland1101/bridge/internal/piauth	0.034s
+ok  	github.com/stickland1101/bridge/internal/placement	0.182s
+ok  	github.com/stickland1101/bridge/internal/preflight	9.690s
+ok  	github.com/stickland1101/bridge/internal/procsample	0.003s
+ok  	github.com/stickland1101/bridge/internal/procutil	0.024s
+ok  	github.com/stickland1101/bridge/internal/proto	0.003s
+ok  	github.com/stickland1101/bridge/internal/relay	0.183s
+ok  	github.com/stickland1101/bridge/internal/relayctl	0.015s
+ok  	github.com/stickland1101/bridge/internal/router	7.602s
+ok  	github.com/stickland1101/bridge/internal/sched	1.921s
+ok  	github.com/stickland1101/bridge/internal/server	27.367s
+ok  	github.com/stickland1101/bridge/internal/session	0.002s
+ok  	github.com/stickland1101/bridge/internal/sessionclient	8.351s
+ok  	github.com/stickland1101/bridge/internal/sessionfile	0.009s
+ok  	github.com/stickland1101/bridge/internal/sessionlog	0.051s
+ok  	github.com/stickland1101/bridge/internal/skills	0.017s
+ok  	github.com/stickland1101/bridge/internal/sysprobe	0.010s
+ok  	github.com/stickland1101/bridge/internal/tasklog	0.005s
+ok  	github.com/stickland1101/bridge/internal/taskqueue	0.093s
+ok  	github.com/stickland1101/bridge/internal/tunnel	3.006s
+ok  	github.com/stickland1101/bridge/internal/v1ref	0.188s
+ok  	github.com/stickland1101/bridge/test/a2a	5.937s
+?   	github.com/stickland1101/bridge/test/a2a/cmd/golden	[no test files]
+?   	github.com/stickland1101/bridge/test/a2a/harness	[no test files]
+?   	github.com/stickland1101/bridge/test/a2a/stub	[no test files]
+?   	github.com/stickland1101/bridge/test/a2a/stubserver	[no test files]
+EXIT=0

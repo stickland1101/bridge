@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily bridge ACP transcript retention run
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=20min
+Persistent=true
+Unit=bridge-transcript-retention.service
+
+[Install]
+WantedBy=timers.target

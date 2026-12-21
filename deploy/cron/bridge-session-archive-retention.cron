@@ -1,0 +1,14 @@
+# /etc/cron.d/bridge-session-archive-retention
+#
+# ACP 转录 + .pi 会话归档保留的 cron 替代接线（systemd timer 见
+# deploy/systemd/bridge-session-archive-retention.timer，二选一即可）。
+# 默认 archive：>14 天且已结算 .jsonl 原子 gzip + 写索引；最近 7 天不动。
+# 只交付文件，不自动安装。安装：
+#   sudo install -m 0644 deploy/cron/bridge-session-archive-retention.cron \
+#        /etc/cron.d/bridge-session-archive-retention
+# 逃生开关：BRIDGE_SESSION_ARCHIVE_DISABLED=1（零动作退出）。
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+41 4 * * * collin /usr/bin/python3 /home/collin/bridge/deploy/session-archive-retention.py --apply >> /home/collin/.local/state/bridge/session-archive-retention.log 2>&1

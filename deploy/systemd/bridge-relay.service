@@ -1,0 +1,37 @@
+[Unit]
+Description=Bridge Relay (control-plane reverse-tunnel rendezvous)
+Documentation=https://github.com/stickland1101/bridge
+After=network-online.target
+Wants=network-online.target
+
+# 控制面中继：接收执行端主动注册，为每个后端在本机开一个 TCP 端口供 shim 连接。
+# 空载（无执行端挂载）时后端端口返回 503，分流自动失效、会话回落本地 agent。
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/bridge/relay.env
+# 单进程多 relay group：每条 listen.relay 是一条独立注册入口 + 一套 token。
+# 策略目录是唯一真相源；面板通过 relay-control.json 启停 group。
+Environment=RELAY_POLICY_DIR=/home/collin/.config/bridge/executors
+Environment=RELAY_CONTROL_FILE=/home/collin/.local/state/bridge/relay-control.json
+Environment=RELAY_STATUS_FILE=/home/collin/.local/state/bridge/relay-status.json
+Environment=RELAY_POLICY_REFRESH=2s
+User=collin
+Group=collin
+ExecStart=/usr/local/bin/bridge executor relay -all \
+    -dir ${RELAY_POLICY_DIR} \
+    -control ${RELAY_CONTROL_FILE} \
+    -status ${RELAY_STATUS_FILE} \
+    -policy-refresh ${RELAY_POLICY_REFRESH}
+# 立即重读控制文件并重扫策略目录，不用等 1s/2s 轮询；坏文件保留现有状态。
+ExecReload=/bin/kill -HUP $MAINPID
+
+Restart=always
+RestartSec=3
+
+# 只做内存记账/遥测，不预置 MemoryHigh/MemoryMax 自设硬限。
+# 需要真实边界时由部署显式写 drop-in。
+MemoryAccounting=yes
+
+[Install]
+WantedBy=multi-user.target

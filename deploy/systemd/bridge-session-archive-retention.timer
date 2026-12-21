@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily bridge ACP transcripts + .pi sessions archive retention
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=20min
+Persistent=true
+Unit=bridge-session-archive-retention.service
+
+[Install]
+WantedBy=timers.target
