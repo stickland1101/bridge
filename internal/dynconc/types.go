@@ -6,7 +6,7 @@
 // slow increase) and a circuit breaker. In shadow mode the decision is only
 // recorded: it never dispatches a lane, never kills a lane, and never changes
 // the queue's enforced slot limit. A human/operator decides whether to apply a
-// target above the hard ceiling.
+// target above an explicitly configured measured hard limit.
 //
 // Missing data is never zero. Every number carries Known plus a Source and an
 // observation time; stale or absent sources become UNKNOWN and cannot justify
@@ -206,8 +206,9 @@ type ModelSuggestion struct {
 }
 
 // Decision is one recorded tick. Desired is the raw metric result; Clamped is
-// after the user frame [8,18] and the configured hard limits. Shadow mode
-// leaves the enforced target untouched.
+// after the configured measured hard limits only (0 caps = unlimited). Both
+// are recorded so the two can be reconciled. Shadow mode leaves the enforced
+// target untouched.
 type Decision struct {
 	TickID         string            `json:"tick_id"`
 	AtMS           int64             `json:"at_ms"`

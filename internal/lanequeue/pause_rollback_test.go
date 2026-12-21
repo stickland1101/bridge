@@ -13,7 +13,8 @@ import (
 //   - resume rolls the pause back and queued work dispatches again;
 //   - a duplicate done event neither re-queues a refill trigger nor
 //     dispatches any ticket twice;
-//   - the hard slot cap of 18 blocks new dispatches until a done frees a slot.
+//   - an explicit measured hard slot cap blocks new dispatches until a done
+//     frees a slot. The cap is configured on purpose; 18 is not a default.
 
 func dispatchCounts(reqs []Request) map[string]int {
 	counts := map[string]int{}
@@ -232,13 +233,14 @@ func TestPauseLandingMidTickStopsNewDispatch(t *testing.T) {
 	}
 }
 
-func TestHardCap18BlocksUntilDoneFreesSlot(t *testing.T) {
+func TestExplicitHardCapBlocksUntilDoneFreesSlot(t *testing.T) {
 	s, nowPtr := testStore(t, 30)
 	ctx := context.Background()
 	for i := 0; i < 20; i++ {
 		enqueueTest(t, s, fmt.Sprintf("d-hardcap-%02d", i), 100-i)
 	}
-	if _, err := s.SetSlotPolicy(ctx, SlotPolicy{Desired: 99}); err != nil {
+	// 18 here is an explicit measured hard limit, not a default.
+	if _, err := s.SetSlotPolicy(ctx, SlotPolicy{HardMax: 18, Desired: 99}); err != nil {
 		t.Fatalf("SetSlotPolicy: %v", err)
 	}
 	disp := &fakeDispatcher{res: Result{ExternalID: "ext"}}
@@ -249,12 +251,12 @@ func TestHardCap18BlocksUntilDoneFreesSlot(t *testing.T) {
 		Now:      func() time.Time { return *nowPtr },
 	}
 
-	// Desired=99 is clamped to the hard cap: exactly 18 dispatch.
+	// Desired=99 is truncated by the explicit hard cap: exactly 18 dispatch.
 	res, err := eng.Tick(ctx)
 	if err != nil {
 		t.Fatalf("Tick(to cap): %v", err)
 	}
-	if res.SlotLimit != DefaultHardMaxSlots || len(res.Dispatched) != 18 ||
+	if res.SlotLimit != 18 || len(res.Dispatched) != 18 ||
 		res.ActiveSlots != 18 || disp.calls != 18 {
 		t.Fatalf("cap tick = %+v calls=%d", res, disp.calls)
 	}

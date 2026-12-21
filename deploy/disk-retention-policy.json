@@ -1,0 +1,72 @@
+{
+  "schema": "bridge-disk-retention-policy/v1",
+  "description": "Single source of truth for control-plane disk retention tiers, class limits and safety rails. Thresholds are policy configuration (not inferred from incident estimates); trigger uses measured statvfs free bytes unless tests inject --disk-free-bytes/--disk-free-gib.",
+  "defaults": {
+    "dry_run": true,
+    "escape_env": "BRIDGE_DISK_RETENTION_DISABLED",
+    "max_reclaim_bytes_per_round": 2147483648,
+    "max_reclaim_bytes_env": "BRIDGE_DISK_RETENTION_MAX_RECLAIM_BYTES"
+  },
+  "watermark": {
+    "measure_path": "/",
+    "low_below_gib": 9.5,
+    "critical_below_gib": 8.5,
+    "tiers": {
+      "normal": {
+        "description": "archive only: compress settled expired transcripts and verify archive+index before removing plain originals",
+        "transcripts_archive": true,
+        "trim_backups": false,
+        "reclaim_session_git": false,
+        "delete_expired_archives": false
+      },
+      "low": {
+        "description": "low free space: accelerate reclamation of settled backups and merged/pushed session-git snapshots; archives are still kept",
+        "transcripts_archive": true,
+        "trim_backups": true,
+        "reclaim_session_git": true,
+        "delete_expired_archives": false
+      },
+      "critical": {
+        "description": "critical free space: additionally delete oldest already-archived transcripts past archive retention only after gzip decompress and index lookup verify",
+        "transcripts_archive": true,
+        "trim_backups": true,
+        "reclaim_session_git": true,
+        "delete_expired_archives": true
+      }
+    }
+  },
+  "transcripts": {
+    "acp_root": "~/.local/share/codeg/acp-transcripts",
+    "pi_root": "~/.pi/agent/sessions",
+    "index_path": "~/.local/state/bridge/session-archive-index.jsonl",
+    "archive_after_days": 14,
+    "archive_retention_days": 90,
+    "settle_seconds": 1.0,
+    "in_flight": "recent mtime guard or tail not settled (turn_end / pi assistant stop); uncertain is never compressed or deleted"
+  },
+  "session_backups": {
+    "root": "~/.local/state/colab-lab/session-backups",
+    "max_count": 6,
+    "max_age_hours": 24,
+    "max_total_bytes": 1073741824,
+    "migration_gate": "SETTLED-SESSIONS-MIGRATED"
+  },
+  "session_git": {
+    "root": "~/.local/state/bridge/session-git",
+    "keep_per_session": 8,
+    "settled_after_hours": 24,
+    "latest_max_age_hours": 72,
+    "integration_refs": [
+      "refs/remotes/origin/main",
+      "refs/remotes/origin/beta",
+      "refs/heads/main",
+      "refs/heads/beta",
+      "refs/remotes/origin/master",
+      "refs/heads/master"
+    ],
+    "in_flight": "recent snapshot, dirty worktree, missing repo/head, or branch not verifiably merged/pushed; uncertain is kept"
+  },
+  "out_of_scope": {
+    "old_images": "handled separately by deploy/image-retention.py; not part of disk-retention.py"
+  }
+}

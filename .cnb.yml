@@ -256,11 +256,13 @@ main:
         cancel-in-wait: true
       stages:
         - name: build + executorlink test
-          timeout: 30m
+          timeout: 45m
           script: |
             set -eu
             go version
-            go build ./...
+            # 整树合并门：go build ./... + go vet ./...（单真相源 scripts/merge-gate.sh）。
+            # 只拦 build/vet 红；风格/lint/覆盖率不拦，不跑全量 test。
+            bash scripts/merge-gate.sh
             go test ./internal/executorlink/...
 
 

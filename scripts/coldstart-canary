@@ -1,0 +1,614 @@
+#!/bin/sh
+# coldstart-canary - bounded, offline cold-start probe for bridge components.
+#
+# Every component runs in a throw-away cell below the canary work root:
+#   HOME/TMPDIR/XDG/BRIDGE_STATE_DIR are all redirected into that cell,
+#   environment is cleared (env -i: zero credential injection),
+#   ports are alternate loopback ports, and every run is time-bounded.
+#
+# It never talks to a control-plane production endpoint, a real lease or a
+# real broker: components are only given loopback addresses that nobody
+# listens on (and only after their fail-closed checks).
+#
+# Output is one TSV row per component x starting point:
+#   component  cell  verdict  boot  rc  created  log
+# verdict: PASS | FAIL | UNKNOWN
+# boot:    OK | ALIVE | EXPLICIT | CRASH | HANG | UNKNOWN
+#
+# Usage:
+#   scripts/coldstart-canary [-b BINDIR] [-w WORKDIR] [-t SECONDS]
+#                             [-c COMPONENTS] [-p PORT_BASE] [-k] [-l]
+#
+#   -b BINDIR     directory with prebuilt cmd binaries (default: build into
+#                 <work>/bin with `go build ./cmd/...`)
+#   -w WORKDIR    canary work root (default: ${TMPDIR:-/tmp}/coldstart-canary;
+#                 must be below ${TMPDIR:-/tmp} - the path guard refuses
+#                 anything else)
+#   -t SECONDS    per-run timeout (default 5; some components raise it)
+#   -c LIST       comma-separated component names, or "all" (default all)
+#   -p PORT       alternate loopback port base (default 28000)
+#   -k            keep cells from the previous run (default: recreate)
+#   -l            list components and exit
+#
+# Re-running is idempotent: each component/cell is recreated unless -k.
+set -u
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+TMPROOT=${TMPDIR:-/tmp}
+WORK=${COLDSTART_WORK:-$TMPROOT/coldstart-canary}
+BINDIR=${COLDSTART_BIN:-}
+TIMEOUT_DEFAULT=${COLDSTART_TIMEOUT:-5}
+COMPONENTS=${COLDSTART_COMPONENTS:-all}
+PORT_BASE=${COLDSTART_PORT_BASE:-28000}
+KEEP=0
+
+usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; }
+
+while getopts "b:w:t:c:p:klh" opt; do
+  case "$opt" in
+    b) BINDIR=$OPTARG ;;
+    w) WORK=$OPTARG ;;
+    t) TIMEOUT_DEFAULT=$OPTARG ;;
+    c) COMPONENTS=$OPTARG ;;
+    p) PORT_BASE=$OPTARG ;;
+    k) KEEP=1 ;;
+    l) COMPONENTS=all; LIST=1 ;;
+    h) usage; exit 0 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+
+ALL_COMPONENTS="
+bridge-serve bridge-relay bridge-dash bridge-mcp bridge-laneq bridge-laneq-serve
+bridge-db bridge-collect bridge-status bridge-sched bridge-dynconc bridge-session
+bridge-snapshot bridge-queue bridge-tasks bridge-config bridge-channel-health bridge-cred
+cred-broker a2a-server acp-remote cred-key cred-lease wscheck audit-redact
+deploy-manifest deploy-order laneq-shadow-seed laneq-shadow-evidence
+cred-ai-mock cred-api-mock
+"
+
+if [ "${LIST:-0}" = 1 ]; then
+  for c in $ALL_COMPONENTS; do echo "$c"; done
+  exit 0
+fi
+
+case "$COMPONENTS" in
+  all|"") SELECTED=$ALL_COMPONENTS ;;
+  *) SELECTED=$(printf '%s' "$COMPONENTS" | tr ',' ' ') ;;
+esac
+
+# --- path guard -----------------------------------------------------------
+# Refuse to write anywhere that is not below the temporary root.  The cell
+# directory is created only after this check.
+guard_dir() {
+  mkdir -p "$1" || { echo "REFUSE: cannot create $1" >&2; exit 2; }
+  real=$(CDPATH= cd -- "$1" && pwd -P) || exit 2
+  case "$real" in
+    "$TMPROOT_REAL"|"$TMPROOT_REAL"/*) ;;
+    *) echo "REFUSE: target $1 ($real) is outside temporary root $TMPROOT_REAL" >&2; exit 2 ;;
+  esac
+}
+mkdir -p "$TMPROOT" 2>/dev/null || true
+TMPROOT_REAL=$(CDPATH= cd -- "$TMPROOT" && pwd -P) || { echo "cannot resolve TMPDIR=$TMPROOT" >&2; exit 2; }
+guard_dir "$WORK"
+
+if [ -z "$BINDIR" ]; then
+  BINDIR="$WORK/bin"
+  if [ ! -x "$BINDIR/bridge" ]; then
+    echo "== building cmd/... into $BINDIR" >&2
+    ( cd "$ROOT" && GOTOOLCHAIN=local go build -o "$BINDIR/" ./cmd/... ) || {
+      echo "build failed; pass -b BINDIR" >&2; exit 2; }
+  fi
+fi
+[ -x "$BINDIR/bridge" ] || { echo "missing $BINDIR/bridge (pass -b BINDIR)" >&2; exit 2; }
+
+SAFE_PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+MATRIX="$WORK/matrix.tsv"
+LOGROOT="$WORK/logs"
+mkdir -p "$LOGROOT"
+if [ "$KEEP" != 1 ]; then
+  : > "$MATRIX"
+else
+  [ -f "$MATRIX" ] || : > "$MATRIX"
+fi
+
+port_for() {
+  sum=$(printf '%s' "$1" | cksum | awk '{print $1}')
+  echo $((PORT_BASE + (sum % 2000)))
+}
+
+iso_env() {
+  env -i \
+    PATH="$SAFE_PATH" \
+    HOME="$CELL/home" \
+    TMPDIR="$CELL/tmp" \
+    XDG_CONFIG_HOME="$CELL/home/.config" \
+    XDG_STATE_HOME="$CELL/home/.local/state" \
+    XDG_DATA_HOME="$CELL/home/.local/share" \
+    XDG_CACHE_HOME="$CELL/home/.cache" \
+    BRIDGE_STATE_DIR="$CELL/state" \
+    LANG=C TZ=UTC \
+    "$@"
+}
+
+# run_bounded OUT TIMEOUT CMD...
+# Runs CMD in its own session; on timeout kills the whole process group.
+run_bounded() {
+  out=$1; limit_s=$2; shift 2
+  : > "$out"
+  if command -v setsid >/dev/null 2>&1; then
+    iso_env setsid "$@" >"$out" 2>&1 &
+  else
+    iso_env "$@" >"$out" 2>&1 &
+  fi
+  pid=$!
+  waited=0; limit=$((limit_s * 10))
+  while kill -0 "$pid" 2>/dev/null; do
+    [ "$waited" -ge "$limit" ] && break
+    sleep 0.1; waited=$((waited + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    n=0
+    while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.1; n=$((n + 1)); done
+    kill -KILL "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    RC=124
+  else
+    wait "$pid"; RC=$?
+  fi
+  LEFTOVER=""
+  # setsid may fork when the launcher is already a group leader, so the
+  # tracked pid is not always the daemon.  The cell path is unique in the
+  # daemon argv: reap anything still referencing it.
+  if command -v pgrep >/dev/null 2>&1; then
+    strays=$(pgrep -f -- "$CELL" 2>/dev/null || true)
+  else
+    strays=$(ps -eo pid=,args= 2>/dev/null | grep -F "$CELL" | grep -v grep | awk '{print $1}' || true)
+  fi
+  if [ -n "$strays" ]; then
+    kill -TERM $strays 2>/dev/null || true
+    sleep 0.5
+    if command -v pgrep >/dev/null 2>&1; then
+      strays=$(pgrep -f -- "$CELL" 2>/dev/null || true)
+    else
+      strays=$(ps -eo pid=,args= 2>/dev/null | grep -F "$CELL" | grep -v grep | awk '{print $1}' || true)
+    fi
+    if [ -n "$strays" ]; then
+      kill -KILL $strays 2>/dev/null || true
+      sleep 0.2
+    fi
+    if command -v pgrep >/dev/null 2>&1; then
+      strays=$(pgrep -f -- "$CELL" 2>/dev/null || true)
+    else
+      strays=$(ps -eo pid=,args= 2>/dev/null | grep -F "$CELL" | grep -v grep | awk '{print $1}' || true)
+    fi
+    if [ -n "$strays" ]; then
+      LEFTOVER="stuck"
+    elif [ "$RC" -ne 124 ] || [ "$KIND" != daemon ]; then
+      LEFTOVER="reaped"
+    fi
+  fi
+  return 0
+}
+
+snapshot() {
+  find "$CELL" -mindepth 1 -printf '%y %P\n' 2>/dev/null | sort
+}
+
+excerpt() {
+  [ -s "$1" ] || { echo "-"; return; }
+  sed "s#$CELL#<CELL>#g" "$1" | grep -v '^[[:space:]]*$' | head -3 | cut -c1-240 | tr '\n' '|' | sed 's/|$//'
+}
+
+run_cell() {
+  name=$1; cell=$2
+  if [ "$cell" = restart ]; then
+    CELL="$WORK/runs/$name/fresh"
+    # no fresh state -> nothing to restart
+    [ -d "$CELL" ] || { row "$name" "$cell" UNKNOWN UNKNOWN - - "no fresh cell"; return; }
+  else
+    CELL="$WORK/runs/$name/$cell"
+    if [ "$KEEP" != 1 ]; then rm -rf "$CELL"; fi
+  fi
+  guard_dir "$CELL"
+  mkdir -p "$CELL/home" "$CELL/tmp" "$CELL/data" "$CELL/state"
+  PORT=$(port_for "$name")
+  OUT="$LOGROOT/$name/$cell.log"; mkdir -p "$LOGROOT/$name"
+
+  before="$WORK/.before.$$"; after="$WORK/.after.$$"
+  snapshot > "$before"
+  TIMEOUT=$TIMEOUT_DEFAULT
+  KIND=oneshot
+  EXPECT=up
+  RC=0; LEFTOVER=""
+  fn="comp_$(printf '%s' "$name" | tr '-' '_')"
+  "$fn" "$cell"
+  st=$?
+  if [ "$st" -eq 77 ]; then
+    row "$name" "$cell" UNKNOWN UNKNOWN - - "not applicable for this component"
+    return
+  fi
+  snapshot > "$after"
+  created=$(comm -13 "$before" "$after" | cut -d' ' -f2- | grep -v '^$' | head -12 | tr '\n' ',' | sed 's/,$//')
+  [ -n "$created" ] || created="-"
+  rm -f "$before" "$after"
+
+  boot=OK
+  if grep -q 'panic:' "$OUT" 2>/dev/null; then boot=CRASH
+  elif [ "$RC" -eq 124 ] && [ "$KIND" = daemon ]; then boot=ALIVE
+  elif [ "$RC" -eq 124 ]; then boot=HANG
+  elif [ "$RC" -ne 0 ]; then boot=EXPLICIT
+  fi
+
+  verdict=PASS
+  case "$boot:$EXPECT" in
+    OK:up|ALIVE:up|EXPLICIT:fail) verdict=PASS ;;
+    OK:fail) verdict=FAIL ;;       # unexpectedly started
+    EXPLICIT:up) verdict=FAIL ;;   # failed to bootstrap when it should
+    *) verdict=FAIL ;;
+  esac
+  [ -n "$LEFTOVER" ] && verdict=FAIL
+  log=$(excerpt "$OUT")
+  row "$name" "$cell" "$verdict" "$boot" "$RC" "$created" "$log${LEFTOVER:+ leftover=$LEFTOVER}"
+}
+
+row() {
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" | tee -a "$MATRIX"
+}
+
+cells_for() {
+  case "$1" in
+    bridge-serve|bridge-relay|bridge-laneq|bridge-db|bridge-collect|bridge-mcp)
+      echo "fresh empty restart bad" ;;
+    bridge-dash) echo "fresh empty emptyobj restart bad" ;;
+    bridge-laneq-serve) echo "fresh empty restart bad valid" ;;
+    cred-broker) echo "fresh empty restart bad valid" ;;
+    *) echo "fresh empty restart bad" ;;
+  esac
+}
+
+# --- component probes -----------------------------------------------------
+# Each function sets KIND (oneshot|daemon) and EXPECT (up|fail), then runs one
+# bounded command.  Returning 77 means "this starting point does not apply".
+
+comp_bridge_serve() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" serve ;;
+    empty)
+      : > "$CELL/data/empty.token"
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" serve \
+        -connect "ws://127.0.0.1:$PORT/v1/tunnel/register" \
+        -token-file "$CELL/data/empty.token" ;;
+    bad) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" serve -connect "not-a-url" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_bridge_relay() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" relay ;;
+    empty)
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" relay \
+        -listen "127.0.0.1:$PORT" -backend "canary=127.0.0.1:$((PORT + 1))" \
+        -token-env COLDSTART_EMPTY_TOKEN ;;
+    bad) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" relay -backend "no-equals-sign" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_bridge_dash() {
+  KIND=daemon; EXPECT=up
+  case "$1" in
+    fresh|restart)
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" dash -listen "127.0.0.1:$PORT" \
+        -interval 30 -procs 0 ;;
+    empty)
+      : > "$CELL/data/empty.json"
+      EXPECT=fail
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" dash -listen "127.0.0.1:$PORT" \
+        -config "$CELL/data/empty.json" ;;
+    emptyobj)
+      printf '{"backends":[]}\n' > "$CELL/data/emptyobj.json"
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" dash -listen "127.0.0.1:$PORT" \
+        -interval 30 -procs 0 -config "$CELL/data/emptyobj.json" ;;
+    bad)
+      printf '{not json\n' > "$CELL/data/bad.json"
+      EXPECT=fail
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" dash -listen "127.0.0.1:$PORT" \
+        -config "$CELL/data/bad.json" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_bridge_mcp() {
+  KIND=daemon; EXPECT=up
+  case "$1" in
+    fresh|restart)
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" mcp-bridge \
+        -listen "127.0.0.1:$PORT" -target "127.0.0.1:$((PORT + 1))" \
+        -secret-file "$CELL/state/mcp.secret" ;;
+    empty)
+      : > "$CELL/data/empty.secret"
+      EXPECT=fail
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" mcp-bridge \
+        -listen "127.0.0.1:$PORT" -secret-file "$CELL/data/empty.secret" ;;
+    bad)
+      mkdir -p "$CELL/data/secret-dir"
+      EXPECT=fail
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" mcp-bridge \
+        -listen "127.0.0.1:$PORT" -secret-file "$CELL/data/secret-dir" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_bridge_laneq() {
+  EXPECT=up
+  case "$1" in
+    fresh|restart)
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" laneq list -db "$CELL/data/laneq.db" -json ;;
+    empty)
+      : > "$CELL/data/empty.db"
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" laneq list -db "$CELL/data/empty.db" -json ;;
+    bad)
+      printf 'this is not sqlite\n' > "$CELL/data/bad.db"
+      EXPECT=fail
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" laneq list -db "$CELL/data/bad.db" -json ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_bridge_laneq_serve() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart)
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" laneq serve \
+        -db "$CELL/data/laneq.db" -once -inbox-root "" ;;
+    empty)
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" laneq serve \
+        -db "$CELL/data/laneq.db" -once -inbox-root "" \
+        -dispatch-url "http://127.0.0.1:$PORT/v1/dispatch" \
+        -dispatch-token-env COLDSTART_EMPTY_TOKEN ;;
+    bad)
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" laneq serve \
+        -db "$CELL/data/laneq.db" -once -inbox-root "" -dispatch-url "://bad" ;;
+    valid)
+      EXPECT=up
+      printf '{"backends":[]}\n' > "$CELL/data/backends.json"
+      cat > "$CELL/run-valid.sh" <<EOF
+#!/bin/sh
+export BRIDGE_LANE_QUEUE="$CELL/data/laneq.db"
+export BRIDGE_DISPATCH_LEDGER="$CELL/data/ledger.jsonl"
+export BRIDGE_DB="$CELL/data/bridge.db"
+export COLDSTART_DUMMY_TOKEN=canary-not-a-secret-000000000000
+exec "$BINDIR/bridge" laneq serve -db "$CELL/data/laneq.db" \\
+  -ledger "$CELL/data/ledger.jsonl" -unified-db "$CELL/data/bridge.db" \\
+  -once -inbox-root "" -config "$CELL/data/backends.json" \\
+  -dispatch-url "http://127.0.0.1:$PORT/v1/dispatch" \\
+  -dispatch-token-env COLDSTART_DUMMY_TOKEN
+EOF
+      chmod +x "$CELL/run-valid.sh"
+      run_bounded "$OUT" "$TIMEOUT" "$CELL/run-valid.sh" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_bridge_db() {
+  EXPECT=up
+  case "$1" in
+    fresh|restart)
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" db migrate -db "$CELL/data/bridge.db" ;;
+    empty)
+      : > "$CELL/data/empty.db"
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" db migrate -db "$CELL/data/empty.db" ;;
+    bad)
+      printf 'this is not sqlite\n' > "$CELL/data/bad.db"
+      EXPECT=fail
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" db migrate -db "$CELL/data/bad.db" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_bridge_collect() {
+  EXPECT=up; TIMEOUT=15
+  case "$1" in
+    fresh|restart)
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" db collect-dash -once \
+        -db "$CELL/data/bridge.db" -lock-timeout 1s -json ;;
+    empty)
+      : > "$CELL/data/empty.db"
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" db collect-dash -once \
+        -db "$CELL/data/empty.db" -lock-timeout 1s -json ;;
+    bad)
+      printf 'this is not sqlite\n' > "$CELL/data/bad.db"
+      EXPECT=fail
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" db collect-dash -once \
+        -db "$CELL/data/bad.db" -lock-timeout 1s -json ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_cred_broker() {
+  case "$1" in
+    fresh|restart) EXPECT=fail; run_bounded "$OUT" "$TIMEOUT" "$BINDIR/cred-broker" ;;
+    empty)
+      EXPECT=fail; : > "$CELL/data/empty.json"
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/cred-broker" -config "$CELL/data/empty.json" ;;
+    bad)
+      EXPECT=fail; printf '{not json\n' > "$CELL/data/bad.json"
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/cred-broker" -config "$CELL/data/bad.json" ;;
+    valid)
+      KIND=daemon; EXPECT=up
+      cat > "$CELL/data/valid.json" <<EOF
+{"data_addr":"127.0.0.1:$PORT","admin_socket":"$CELL/state/admin.sock","state_dir":"$CELL/state"}
+EOF
+      run_bounded "$OUT" "$TIMEOUT" "$BINDIR/cred-broker" -config "$CELL/data/valid.json" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_a2a_server() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/a2a-server" -addr "127.0.0.1:$PORT" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_acp_remote() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/acp-remote" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_cred_key() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/cred-key" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_cred_lease() {
+  EXPECT=up
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/cred-lease" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_wscheck() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/wscheck" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_audit_redact() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/audit-redact" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_deploy_manifest() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/deploy-manifest" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_deploy_order() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/deploy-order" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_laneq_shadow_seed() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/laneq-shadow-seed" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_laneq_shadow_evidence() {
+  EXPECT=up; TIMEOUT=30
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/laneq-shadow-evidence" -dir "$CELL/tmp/shadow" -json ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_cred_ai_mock() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/cred-ai-mock" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_cred_api_mock() {
+  EXPECT=fail
+  case "$1" in
+    fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/cred-api-mock" ;;
+    *) return 77 ;;
+  esac
+}
+
+comp_bridge_status() {
+  EXPECT=up
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" status ;; *) return 77 ;; esac
+}
+comp_bridge_sched() {
+  EXPECT=up
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" sched status ;; *) return 77 ;; esac
+}
+comp_bridge_dynconc() {
+  EXPECT=up
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" dynconc status ;; *) return 77 ;; esac
+}
+comp_bridge_session() {
+  EXPECT=up
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" session list ;; *) return 77 ;; esac
+}
+comp_bridge_snapshot() {
+  EXPECT=up
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" snapshot -json ;; *) return 77 ;; esac
+}
+comp_bridge_queue() {
+  EXPECT=up
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" queue list -json ;; *) return 77 ;; esac
+}
+comp_bridge_tasks() {
+  EXPECT=up
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" tasks list -json ;; *) return 77 ;; esac
+}
+comp_bridge_config() {
+  EXPECT=fail
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" config check ;; *) return 77 ;; esac
+}
+comp_bridge_channel_health() {
+  EXPECT=up
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" channel-health status ;; *) return 77 ;; esac
+}
+comp_bridge_cred() {
+  EXPECT=up
+  case "$1" in fresh|restart) run_bounded "$OUT" "$TIMEOUT" "$BINDIR/bridge" cred doctor ;; *) return 77 ;; esac
+}
+
+# --- main -----------------------------------------------------------------
+echo "== coldstart-canary"
+echo "   repo=$ROOT"
+echo "   bin=$BINDIR"
+echo "   work=$WORK"
+echo "   tmpdir=$TMPROOT_REAL"
+echo "   timeout=${TIMEOUT_DEFAULT}s port_base=$PORT_BASE"
+echo "   components=$(printf '%s' "$SELECTED" | wc -w)"
+echo
+printf 'component\tcell\tverdict\tboot\trc\tcreated\tlog\n' | tee -a "$MATRIX"
+
+for name in $SELECTED; do
+  known=0
+  for c in $ALL_COMPONENTS; do [ "$c" = "$name" ] && known=1; done
+  if [ "$known" != 1 ]; then
+    row "$name" - UNKNOWN UNKNOWN - - "unknown component (use -l)"
+    continue
+  fi
+  for cell in $(cells_for "$name"); do
+    run_cell "$name" "$cell"
+  done
+done
+
+echo
+echo "== matrix: $MATRIX"
+awk -F '\t' 'NR>1 {v[$3]++} END {for (k in v) printf "   %s=%d\n", k, v[k]}' "$MATRIX"

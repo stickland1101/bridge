@@ -30,6 +30,13 @@ func LoadPolicy(ctx context.Context, db *bridgedb.Store) (Policy, error) {
 		return Policy{}, err
 	}
 	p.Revision = rec.Revision
+	// One-time legacy default cleanup: revision 1 with the old 18/18 pair was
+	// the shipped default, not a measured limit. Any explicit later write
+	// bumps the revision, so a real operator-set 18 is preserved.
+	if p.Revision == 1 && p.HardMax == 18 && p.UserMax == 18 {
+		p.HardMax = 0
+		p.UserMax = 0
+	}
 	return p, nil
 }
 

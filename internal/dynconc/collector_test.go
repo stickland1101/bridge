@@ -180,8 +180,8 @@ func TestRunFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 5 {
-		t.Fatalf("results=%d want 5", len(results))
+	if len(results) != 7 {
+		t.Fatalf("results=%d want 7", len(results))
 	}
 	for _, r := range results {
 		if !r.Passed {

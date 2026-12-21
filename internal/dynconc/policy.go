@@ -13,7 +13,10 @@ import (
 type Policy struct {
 	Revision int `json:"revision"`
 
-	// User frame. Baseline is a setpoint, not a ceiling.
+	// Baseline is a setpoint, not a ceiling. Min/UserMin are low-water
+	// marks that only raise a warning; HardMax/UserMax are measured hard
+	// limits where 0 means unlimited and a positive value is an explicit
+	// external/deployment limit (never an invented slot count).
 	Baseline int `json:"baseline"`
 	Min      int `json:"min"`
 	HardMax  int `json:"hard_max"`
@@ -32,10 +35,13 @@ type Policy struct {
 	P0Priority   int `json:"p0_priority"`
 	WaitTimeoutS int `json:"wait_timeout_s"`
 
-	// Resource thresholds. MemHardFloorMB is the user's stop-dispatch line.
+	// Resource thresholds. MemHardFloorMB is the user's stop-dispatch line;
+	// DFFreeFloorMB is the measured control-plane disk floor (0 disables the
+	// check, it is not a slot cap).
 	MemHardFloorMB int64   `json:"mem_hard_floor_mb"`
 	MemReserveMB   int64   `json:"mem_reserve_mb"`
 	MaxLoadPerCPU  float64 `json:"max_load_per_cpu"`
+	DFFreeFloorMB  int64   `json:"df_free_floor_mb"`
 
 	// Freshness.
 	StaleAfterS int `json:"stale_after_s"`
@@ -68,15 +74,16 @@ type Policy struct {
 	Shadow bool `json:"shadow"`
 }
 
-// DefaultPolicy is the v1 controller policy: 13 baseline inside the user's
-// 8..18 frame, AIMD 1 up / 25% down, 120s breaker, 100MB hard memory floor.
+// DefaultPolicy is the v1 controller policy: 13 baseline, 8 as a low-water
+// warning (not a floor), no default hard cap (0 = unlimited), AIMD 1 up / 25%
+// down, 120s breaker, 100MB hard memory floor.
 func DefaultPolicy() Policy {
 	return Policy{
 		Revision: 1,
-		Baseline: 13, Min: 8, HardMax: 18, UserMin: 8, UserMax: 18,
+		Baseline: 13, Min: 8, HardMax: 0, UserMin: 0, UserMax: 0,
 		AIMDIncrease: 1, AIMDDecreaseFactor: 0.25, AIMDDecreaseMin: 2, CooldownS: 120,
 		BacklogHigh: 4, BacklogLow: 0, P0Priority: 1000, WaitTimeoutS: 600,
-		MemHardFloorMB: 100, MemReserveMB: 768, MaxLoadPerCPU: 1.0,
+		MemHardFloorMB: 100, MemReserveMB: 768, MaxLoadPerCPU: 1.0, DFFreeFloorMB: 5120,
 		StaleAfterS: 45, QueueFreshS: 600,
 		SpawnSuccessFloor: 0.70, SpawnSuccessRise: 0.20,
 		LongStopCeiling: 0.50, LongStopRise: 0.20,
@@ -87,9 +94,10 @@ func DefaultPolicy() Policy {
 	}
 }
 
-// Normalize fills zero fields from defaults and clamps the policy into the
-// user's hard frame. It never raises HardMax above 18: exceeding 18 needs a
-// new explicit user order, which is represented by changing policy on purpose.
+// Normalize fills zero-valued tuning fields from defaults. HardMax/UserMax are
+// deliberately not back-filled: 0 means unlimited, and a positive value is an
+// explicit measured hard limit. Min/UserMin are water marks only and never
+// truncate or raise a target.
 func (p Policy) Normalize() Policy {
 	d := DefaultPolicy()
 	if p.Baseline <= 0 {
@@ -98,14 +106,14 @@ func (p Policy) Normalize() Policy {
 	if p.Min <= 0 {
 		p.Min = d.Min
 	}
-	if p.HardMax <= 0 {
-		p.HardMax = d.HardMax
+	if p.HardMax < 0 {
+		p.HardMax = 0
 	}
-	if p.UserMin <= 0 {
-		p.UserMin = d.UserMin
+	if p.UserMin < 0 {
+		p.UserMin = 0
 	}
-	if p.UserMax <= 0 {
-		p.UserMax = d.UserMax
+	if p.UserMax < 0 {
+		p.UserMax = 0
 	}
 	if p.AIMDIncrease <= 0 {
 		p.AIMDIncrease = d.AIMDIncrease
@@ -139,6 +147,9 @@ func (p Policy) Normalize() Policy {
 	}
 	if p.MaxLoadPerCPU <= 0 {
 		p.MaxLoadPerCPU = d.MaxLoadPerCPU
+	}
+	if p.DFFreeFloorMB < 0 {
+		p.DFFreeFloorMB = d.DFFreeFloorMB
 	}
 	if p.StaleAfterS <= 0 {
 		p.StaleAfterS = d.StaleAfterS
@@ -176,43 +187,55 @@ func (p Policy) Normalize() Policy {
 	default:
 		p.QueueTruth = d.QueueTruth
 	}
-	// The user frame is the outer authority: [8,18].
-	if p.UserMin < 8 {
-		p.UserMin = 8
+	// Only an explicit positive cap may truncate the baseline. Watermarks do
+	// not act as a floor.
+	if upper := p.Upper(); upper > 0 && p.Baseline > upper {
+		p.Baseline = upper
 	}
-	if p.UserMax > 18 {
-		p.UserMax = 18
+	if p.Baseline < 1 {
+		p.Baseline = 1
 	}
-	if p.UserMax < p.UserMin {
-		p.UserMax = p.UserMin
-	}
-	if p.Min < p.UserMin {
-		p.Min = p.UserMin
-	}
-	if p.HardMax > p.UserMax {
-		p.HardMax = p.UserMax
-	}
-	if p.HardMax < p.Min {
-		p.HardMax = p.Min
-	}
-	p.Baseline = clampInt(p.Baseline, p.Min, p.HardMax)
 	if p.Revision <= 0 {
 		p.Revision = 1
 	}
 	return p
 }
 
-// Lower returns the effective lower bound for clamping.
-func (p Policy) Lower() int { return maxInt(p.Min, p.UserMin) }
+// Lower is the absolute safety floor: a target is never below one slot.
+func (p Policy) Lower() int { return 1 }
 
-// Upper returns the effective upper bound for clamping.
-func (p Policy) Upper() int { return minInt(p.HardMax, p.UserMax) }
+// Watermark returns the low-water warning level. It is not a floor.
+func (p Policy) Watermark() int { return maxInt(p.Min, p.UserMin) }
+
+// Upper returns the tightest explicitly configured positive hard limit, or 0
+// when no cap is configured (unlimited).
+func (p Policy) Upper() int {
+	upper := 0
+	for _, c := range []int{p.HardMax, p.UserMax} {
+		if c > 0 && (upper == 0 || c < upper) {
+			upper = c
+		}
+	}
+	return upper
+}
+
+// HasUpper reports whether any explicit hard limit is configured.
+func (p Policy) HasUpper() bool { return p.Upper() > 0 }
 
 // EscapeTarget is the fixed safe setpoint used by the escape switch.
 const EscapeTarget = 13
 
-// Clamp puts v into the user frame and the configured policy bounds.
-func (p Policy) Clamp(v int) int { return clampInt(v, p.Lower(), p.Upper()) }
+// Clamp applies only an explicitly configured hard limit. With no cap, v is
+// returned unchanged (except for the absolute one-slot safety floor).
+func (p Policy) Clamp(v int) int {
+	if v < p.Lower() {
+		v = p.Lower()
+	}
+	if upper := p.Upper(); upper > 0 && v > upper {
+		v = upper
+	}
+	return v
+}
 
 // ParsePolicyJSON decodes a policy document over the defaults.
 func ParsePolicyJSON(raw []byte) (Policy, error) {
@@ -317,6 +340,8 @@ func (p *Policy) set(key, val string) error {
 		return int64Val(&p.MemReserveMB)
 	case "max_load_per_cpu":
 		return floatVal(&p.MaxLoadPerCPU)
+	case "df_free_floor_mb":
+		return int64Val(&p.DFFreeFloorMB)
 	case "stale_after_s":
 		return intVal(&p.StaleAfterS)
 	case "queue_fresh_s":

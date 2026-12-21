@@ -54,6 +54,7 @@ var (
 	ErrInvalidTransition = errors.New("bridgedb: invalid lease transition")
 	ErrSchemaTooNew      = errors.New("bridgedb: database schema is newer than this binary")
 	ErrMigrationChanged  = errors.New("bridgedb: applied migration checksum changed")
+	ErrSchemaIncomplete  = errors.New("bridgedb: applied schema is incomplete")
 	ErrUnsupported       = errors.New("bridgedb: configuration not supported")
 	// ErrStaleEpoch rejects lane writes from an old attempt after a newer claim
 	// allocated a higher fencing epoch.
@@ -277,15 +278,19 @@ func openReadOnly(ctx context.Context, opts Options, abs string) (*Store, error)
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, path: abs, opts: opts, instanceID: newUUID()}
-	var v sql.NullInt64
-	if err := db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil {
+	maxVersion, schemaNewer, preAuthority, err := readOnlyLedgerStatus(ctx, db, migrations)
+	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("bridgedb: read schema version read-only: %w", err)
 	}
-	if v.Valid && v.Int64 > int64(CurrentSchemaVersion) {
+	if err := verifySchema(ctx, db, int(maxVersion)); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if schemaNewer {
 		s.degraded = "schema_newer"
 	}
-	s.preAuthoritySchema = !v.Valid || v.Int64 < laneAuthoritySchemaVersion
+	s.preAuthoritySchema = preAuthority
 	return s, nil
 }
 
@@ -307,15 +312,11 @@ func sqliteDSN(path string, readOnly bool) string {
 }
 
 func (s *Store) init(ctx context.Context) error {
+	if err := validateMigrations(migrations); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, schemaMigrationsSQL); err != nil {
 		return fmt.Errorf("bridgedb: init migration table: %w", err)
-	}
-	var max sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&max); err != nil {
-		return fmt.Errorf("bridgedb: read schema version: %w", err)
-	}
-	if max.Valid && max.Int64 > int64(CurrentSchemaVersion) {
-		return ErrSchemaTooNew
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -325,36 +326,22 @@ func (s *Store) init(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, schemaMigrationsSQL); err != nil {
 		return fmt.Errorf("bridgedb: init migration table in tx: %w", err)
 	}
-	// Re-read under BEGIN IMMEDIATE: another process may have migrated while we
-	// waited for the write lock.
-	var maxTx sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&maxTx); err != nil {
-		return fmt.Errorf("bridgedb: read schema version in tx: %w", err)
+	// BEGIN IMMEDIATE serializes writers. The applied set is re-read inside
+	// the transaction, so a process that waited on the lock cannot re-run a
+	// migration another process just recorded.
+	if err := s.applyMigrations(ctx, tx, migrations); err != nil {
+		return err
 	}
-	if maxTx.Valid && maxTx.Int64 > int64(CurrentSchemaVersion) {
-		return ErrSchemaTooNew
+	var finalMax sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&finalMax); err != nil {
+		return fmt.Errorf("bridgedb: read final schema version: %w", err)
 	}
-	for _, m := range migrations {
-		sum := fmt.Sprintf("%x", sha256.Sum256([]byte(m.SQL)))
-		var existing string
-		err := tx.QueryRowContext(ctx, `SELECT checksum FROM schema_migrations WHERE version=?`, m.Version).Scan(&existing)
-		if err == nil {
-			if existing != sum {
-				return fmt.Errorf("%w: version %d (%s)", ErrMigrationChanged, m.Version, m.Name)
-			}
-			continue
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("bridgedb: check migration %d: %w", m.Version, err)
-		}
-		if _, err := tx.ExecContext(ctx, m.SQL); err != nil {
-			return fmt.Errorf("bridgedb: apply migration %d (%s): %w", m.Version, m.Name, err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO schema_migrations(version,name,checksum,applied_at,applied_by) VALUES(?,?,?,?,?)`,
-			m.Version, m.Name, sum, s.nowMS(), s.opts.Role); err != nil {
-			return fmt.Errorf("bridgedb: record migration %d: %w", m.Version, err)
-		}
+	finalVersion := 0
+	if finalMax.Valid {
+		finalVersion = int(finalMax.Int64)
+	}
+	if err := verifySchema(ctx, tx, finalVersion); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("bridgedb: commit migration: %w", err)

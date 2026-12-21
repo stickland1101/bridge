@@ -2,8 +2,13 @@ package bridgedb
 
 // migration is one forward-only schema step. SQLite DDL is transactional, so a
 // failed migration leaves the database at the previous version.
+//
+// Legacy migrations set Version (1..13, frozen) and leave ID empty. New
+// migrations set ID to a tool-generated YYYYMMDDHHMMSS_slug and leave Version
+// zero; the integer compatibility high-water is allocated at apply time.
 type migration struct {
 	Version int
+	ID      string
 	Name    string
 	SQL     string
 }

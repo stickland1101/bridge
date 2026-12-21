@@ -15,6 +15,10 @@ const (
 	ReasonBreakerCooldown = "breaker_cooldown"
 	ReasonMemHardFloor    = "mem_below_hard_floor"
 	ReasonMemTight        = "mem_tight"
+	ReasonBelowWatermark  = "below_watermark"
+	ReasonLoadHigh        = "control_load_high"
+	ReasonDFLow           = "control_df_low"
+	ReasonLeaseRejected   = "lease_rejected"
 	ReasonOOM             = "oom_signal"
 	ReasonModel429        = "model_429"
 	ReasonSpawnFailure    = "spawn_failure_rate"
@@ -156,11 +160,16 @@ func Decide(obs Observation, pol Policy, st State, nowMS int64) (Decision, State
 	desired := target
 	clamped := pol.Clamp(desired)
 	if clamped < desired {
+		// Only an explicitly configured measured hard limit may truncate.
 		reasons = append(reasons, ReasonClampedUpper)
 	} else if clamped > desired {
 		reasons = append(reasons, ReasonClampedLower)
 	}
-	needsOrder := desired > pol.Upper()
+	if wm := pol.Watermark(); wm > 0 && clamped < wm {
+		// A water mark is a warning; it never truncates or forces a fill.
+		reasons = append(reasons, ReasonBelowWatermark)
+	}
+	needsOrder := pol.HasUpper() && desired > pol.Upper()
 	if needsOrder {
 		reasons = append(reasons, ReasonNeedsUserOrder)
 	}
@@ -223,9 +232,6 @@ func criticalSignals(obs Observation, pol Policy, st State, reasons *[]string) b
 		if mb < pol.MemHardFloorMB {
 			critical = true
 			*reasons = append(*reasons, ReasonMemHardFloor)
-		} else if mb < pol.MemReserveMB {
-			critical = true
-			*reasons = append(*reasons, ReasonMemTight)
 		}
 	}
 	if pol.OOMDecrease && obs.Signals.OOM {
@@ -258,6 +264,32 @@ func criticalSignals(obs Observation, pol Policy, st State, reasons *[]string) b
 		if st.LastLongStop != nil && rate-*st.LastLongStop >= pol.LongStopRise {
 			critical = true
 			*reasons = append(*reasons, ReasonLongStopRising)
+		}
+	}
+	// Control-plane load and disk are measured hard limits, not estimates.
+	// Prefer the control-plane reading and fall back to the supply average.
+	load := obs.Control.Load1
+	if load == nil {
+		load = obs.Supply.AvgLoad1
+	}
+	if load != nil && obs.Supply.TotalCPUCores != nil && *obs.Supply.TotalCPUCores > 0 {
+		if *load/float64(*obs.Supply.TotalCPUCores) >= pol.MaxLoadPerCPU {
+			critical = true
+			*reasons = append(*reasons, ReasonLoadHigh)
+		}
+	}
+	if obs.Control.DFFreeBytes != nil && pol.DFFreeFloorMB > 0 {
+		if *obs.Control.DFFreeBytes < pol.DFFreeFloorMB<<20 {
+			critical = true
+			*reasons = append(*reasons, ReasonDFLow)
+		}
+	}
+	for _, ex := range obs.Supply.Executors {
+		ls := strings.ToLower(ex.LeaseStatus)
+		if strings.Contains(ls, "reject") || strings.Contains(ls, "denied") || strings.Contains(ls, "oom") {
+			critical = true
+			*reasons = append(*reasons, ReasonLeaseRejected)
+			break
 		}
 	}
 	return critical
@@ -401,7 +433,11 @@ func inputSummary(obs Observation, pol Policy, old, desired, clamped int) string
 	if obs.Control.DFFreeBytes != nil {
 		fmt.Fprintf(&b, " df=%.1fGiB", float64(*obs.Control.DFFreeBytes)/float64(1<<30))
 	}
-	fmt.Fprintf(&b, " old=%d desired=%d clamped=%d frame=%d..%d", old, desired, clamped, pol.Lower(), pol.Upper())
+	capText := "unlimited"
+	if pol.HasUpper() {
+		capText = fmt.Sprint(pol.Upper())
+	}
+	fmt.Fprintf(&b, " old=%d desired=%d clamped=%d watermark=%d cap=%s", old, desired, clamped, pol.Watermark(), capText)
 	return b.String()
 }
 

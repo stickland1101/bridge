@@ -13,9 +13,12 @@ import (
 // They live in the queue store (and are enforced by Engine.Tick) so callers
 // cannot bypass them by passing a larger batch or an arbitrary slot count.
 const (
-	DefaultTargetSlots  = 13
-	DefaultHardMaxSlots = 18
-	DefaultMinSlots     = 8
+	DefaultTargetSlots = 13
+	// DefaultHardMaxSlots is 0: no bridge-invented ceiling. A positive value
+	// is an explicit measured hard limit from the operator.
+	DefaultHardMaxSlots = 0
+	// DefaultMinSlots is a low-water warning, never a floor or a fill target.
+	DefaultMinSlots = 8
 	// DefaultRefillRate coalesces completion-triggered refills to at most one
 	// effective refill pass per 30 seconds.
 	DefaultRefillRate = 30 * time.Second
@@ -26,6 +29,7 @@ const (
 	metaSlotHardMax        = "slot_hard_max"
 	metaSlotMin            = "slot_min"
 	metaSlotDesired        = "slot_desired"
+	metaSlotWatermarkLow   = "slot_watermark_low"
 	metaQueuePaused        = "queue_paused"
 	metaPauseReason        = "pause_reason"
 	metaPauseAtMS          = "pause_at_ms"
@@ -34,6 +38,7 @@ const (
 	metaLastRefillAt       = "last_refill_at_ms"
 	metaRefillDeferredReq  = "refill_deferred_req"
 	eventSlotPolicyChanged = "slot_policy_changed"
+	eventSlotWatermarkLow  = "slot_watermark_low"
 	eventQueuePaused       = "queue_paused"
 	eventQueueResumed      = "queue_resumed"
 	eventRefillTriggered   = "refill_triggered"
@@ -42,10 +47,9 @@ const (
 )
 
 // SlotPolicy describes the dispatch concurrency guardrail. Target is the
-// nominal setpoint (13), Min is the floor (8), HardMax is the absolute ceiling
-// (18), and Desired is the optional runtime setpoint requested by an operator.
-// Normalize clamps every field into the guardrail bounds; Effective is the
-// concurrency limit enforced by the Engine.
+// nominal setpoint (13), Min is a low-water warning (8), HardMax is an explicit
+// measured hard limit (0 = unlimited), and Desired is the runtime setpoint.
+// Effective is the concurrency limit enforced by the Engine.
 type SlotPolicy struct {
 	Target  int `json:"target"`
 	HardMax int `json:"hard_max"`
@@ -53,7 +57,7 @@ type SlotPolicy struct {
 	Desired int `json:"desired"`
 }
 
-// DefaultSlotPolicy returns target=13, hard_max=18, min=8, desired=13.
+// DefaultSlotPolicy returns target=13, hard_max=0 (unlimited), min=8, desired=13.
 func DefaultSlotPolicy() SlotPolicy {
 	return SlotPolicy{
 		Target: DefaultTargetSlots, HardMax: DefaultHardMaxSlots,
@@ -61,52 +65,48 @@ func DefaultSlotPolicy() SlotPolicy {
 	}
 }
 
-// Normalize clamps a policy into [Min, HardMax] with an absolute ceiling of 18
-// and an absolute floor of 8. Invalid zero fields take the v2 defaults.
+// Normalize fills invalid fields and applies an explicit positive hard limit.
+// A zero HardMax stays unlimited (it is never back-filled with 18), and Min is
+// only a watermark: it neither truncates nor raises Desired.
 func (p SlotPolicy) Normalize() SlotPolicy {
 	d := DefaultSlotPolicy()
-	if p.HardMax <= 0 {
-		p.HardMax = d.HardMax
-	}
-	if p.HardMax > DefaultHardMaxSlots {
-		p.HardMax = DefaultHardMaxSlots
-	}
-	if p.HardMax < DefaultMinSlots {
-		p.HardMax = DefaultMinSlots
+	if p.HardMax < 0 {
+		p.HardMax = 0
 	}
 	if p.Min <= 0 {
 		p.Min = d.Min
 	}
-	if p.Min < DefaultMinSlots {
-		p.Min = DefaultMinSlots
-	}
-	if p.Min > p.HardMax {
-		p.Min = p.HardMax
-	}
 	if p.Target <= 0 {
 		p.Target = d.Target
-	}
-	if p.Target < p.Min {
-		p.Target = p.Min
-	}
-	if p.Target > p.HardMax {
-		p.Target = p.HardMax
 	}
 	if p.Desired <= 0 {
 		p.Desired = p.Target
 	}
-	if p.Desired < p.Min {
-		p.Desired = p.Min
-	}
-	if p.Desired > p.HardMax {
-		p.Desired = p.HardMax
+	if p.HardMax > 0 {
+		if p.Target > p.HardMax {
+			p.Target = p.HardMax
+		}
+		if p.Desired > p.HardMax {
+			p.Desired = p.HardMax
+		}
 	}
 	return p
 }
 
-// Effective returns the guarded dispatch concurrency limit.
+// Effective returns the dispatch concurrency limit. It is exactly Desired
+// unless an explicit positive HardMax truncates it.
 func (p SlotPolicy) Effective() int {
 	return p.Normalize().Desired
+}
+
+// Watermark returns the low-water warning level.
+func (p SlotPolicy) Watermark() int { return p.Normalize().Min }
+
+// BelowWatermark reports a warning condition, not a policy violation: the
+// effective limit is below Min but is still honoured unchanged.
+func (p SlotPolicy) BelowWatermark() bool {
+	n := p.Normalize()
+	return n.Min > 0 && n.Desired < n.Min
 }
 
 // SetSlotPolicy persists a guarded slot policy and appends a parameter-change
@@ -138,6 +138,9 @@ func (s *Store) SetSlotPolicy(ctx context.Context, p SlotPolicy) (SlotPolicy, er
 		"requested target=%d hard_max=%d min=%d desired=%d; applied target=%d hard_max=%d min=%d desired=%d",
 		requested.Target, requested.HardMax, requested.Min, requested.Desired,
 		applied.Target, applied.HardMax, applied.Min, applied.Desired)
+	if applied.BelowWatermark() {
+		detail += fmt.Sprintf("; below_watermark effective=%d watermark=%d (warning only)", applied.Effective(), applied.Min)
+	}
 	if err := insertEventTx(ctx, tx, "", "", eventSlotPolicyChanged, nowMS, detail); err != nil {
 		return SlotPolicy{}, err
 	}
@@ -168,6 +171,44 @@ func (s *Store) SlotPolicy(ctx context.Context) (SlotPolicy, error) {
 		return SlotPolicy{}, err
 	}
 	return SlotPolicy{Target: target, HardMax: hard, Min: min, Desired: desired}.Normalize(), nil
+}
+
+// NoteSlotWatermark records a low-water transition in the audit log. It is a
+// warning only: the effective limit is never changed here. Repeating the same
+// state does not append another event.
+func (s *Store) NoteSlotWatermark(ctx context.Context, limit, watermark int) (bool, error) {
+	low := watermark > 0 && limit < watermark
+	nowMS := s.nowMS()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return low, fmt.Errorf("lanequeue: begin watermark note: %w", err)
+	}
+	defer tx.Rollback()
+	prev, err := metaTx(ctx, tx, metaSlotWatermarkLow)
+	if err != nil {
+		return low, err
+	}
+	was := prev == "1"
+	if low == was {
+		return low, nil
+	}
+	cur := "0"
+	if low {
+		cur = "1"
+	}
+	if err := setMetaTx(ctx, tx, metaSlotWatermarkLow, cur); err != nil {
+		return low, err
+	}
+	if low {
+		detail := fmt.Sprintf("effective=%d watermark=%d (warning only; no truncation or forced fill)", limit, watermark)
+		if err := insertEventTx(ctx, tx, "", "", eventSlotWatermarkLow, nowMS, detail); err != nil {
+			return low, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return low, fmt.Errorf("lanequeue: commit watermark note: %w", err)
+	}
+	return low, nil
 }
 
 // PauseState is the persisted operator pause/rollback state of the queue.

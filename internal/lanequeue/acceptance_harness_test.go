@@ -14,7 +14,8 @@ import (
 //   - repeating an idempotency key never double-dispatches;
 //   - pause means zero dispatches and resume restores them;
 //   - depends_on joins block until every dependency completed, cycles fail;
-//   - the slot guardrail stays at target 13 / hard max 18.
+//   - the slot guardrail starts at target 13 with no default hard cap;
+//     a desired value above the legacy 18 is honoured verbatim.
 //
 // Every subtest uses a fresh store and an injected fake clock so the timing
 // assertions are deterministic and can be replayed in CI.
@@ -313,7 +314,7 @@ func TestLaneQueueBackfillAcceptanceHarness(t *testing.T) {
 		}
 	})
 
-	t.Run("slot-guardrail-target-13-hard-max-18", func(t *testing.T) {
+	t.Run("slot-guardrail-target-13-no-default-cap", func(t *testing.T) {
 		s, _, capacity, disp, eng := acceptanceEnv(t)
 		capacity.slots = []Slot{{Backend: "colab", Free: 100}}
 		for i := 0; i < 25; i++ {
@@ -323,24 +324,23 @@ func TestLaneQueueBackfillAcceptanceHarness(t *testing.T) {
 		res := acceptanceTick(t, eng)
 		if res.SlotLimit != DefaultTargetSlots || len(res.Dispatched) != 13 ||
 			res.ActiveSlots != 13 || disp.calls != 13 {
-			t.Fatalf("target-capped tick = %+v calls=%d", res, disp.calls)
+			t.Fatalf("target tick = %+v calls=%d", res, disp.calls)
 		}
 
+		// With no default hard cap, Desired 99 is limited only by the work
+		// actually queued (25 total), not by a bridge-invented 18.
 		if _, err := s.SetSlotPolicy(ctx, SlotPolicy{Desired: 99}); err != nil {
 			t.Fatalf("SetSlotPolicy(high): %v", err)
 		}
 		res = acceptanceTick(t, eng)
-		if res.SlotLimit != DefaultHardMaxSlots || len(res.Dispatched) != 5 ||
-			res.ActiveSlots != 18 || disp.calls != 18 {
-			t.Fatalf("hard-capped tick = %+v calls=%d", res, disp.calls)
-		}
-		if res.ActiveSlots > DefaultHardMaxSlots {
-			t.Fatalf("active slots %d exceeded hard max %d", res.ActiveSlots, DefaultHardMaxSlots)
+		if res.SlotLimit != 99 || len(res.Dispatched) != 12 ||
+			res.ActiveSlots != 25 || disp.calls != 25 {
+			t.Fatalf("no-cap tick = %+v calls=%d", res, disp.calls)
 		}
 
-		// At 18 active, another tick may not claim anything.
+		// All queued work is active; another tick may not claim anything.
 		res = acceptanceTick(t, eng)
-		if len(res.Dispatched) != 0 || res.ActiveSlots != 18 || disp.calls != 18 {
+		if len(res.Dispatched) != 0 || res.ActiveSlots != 25 || disp.calls != 25 {
 			t.Fatalf("saturated tick = %+v calls=%d", res, disp.calls)
 		}
 	})

@@ -269,11 +269,16 @@ def _one_line(summary, deleted_paths):
                ",".join(deleted_paths) if deleted_paths else "-"))
 
 
-def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
+def plan(root, cfg, now=None, gate_path=None):
+    """Pure planning pass reused by run() and disk-retention.py.
+
+    Returns gate status, scanned records (including protected/skip reasons),
+    and the deterministic oldest-first planned deletion list.
+    """
     now = time.time() if now is None else now
     gate_ok, gate_reason, _gate_file = _check_migration_gate(root, gate_path)
     summary = {
-        "mode": "apply" if apply else "dry-run",
+        "mode": "dry-run",
         "root": root,
         "gate": "open" if gate_ok else "blocked",
         "gate_reason": gate_reason,
@@ -296,8 +301,8 @@ def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
     try:
         entries = sorted(os.listdir(root))
     except OSError:
-        out(_one_line(summary, []))
-        return summary
+        return {"summary": summary, "real_root": real_root,
+                "records": [], "planned": [], "live": []}
 
     for name in entries:
         path = os.path.join(root, name)
@@ -318,13 +323,16 @@ def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
             "size": _dir_bytes(path),
             "dev": st.st_dev,
             "ino": st.st_ino,
+            "protected": False,
+            "reason": "",
+            "age_hours": max(0.0, (now - st.st_mtime) / 3600.0),
         })
 
     records.sort(key=lambda r: (r["mtime_ns"], r["name"]))
     summary["backups"] = len(records)
     if not records:
-        out(_one_line(summary, []))
-        return summary
+        return {"summary": summary, "real_root": real_root,
+                "records": records, "planned": [], "live": []}
 
     newest_path = records[-1]["path"]
     protected = {newest_path}
@@ -335,15 +343,20 @@ def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
             if os.path.realpath(rec["path"]) == latest_real:
                 protected.add(rec["path"])
                 break
+    for rec in records:
+        rec["protected"] = rec["path"] in protected
 
     reasons = {}
+    details = {}
     # 1) age limit (strictly older than max_age_hours).
     for rec in records:
         if rec["path"] in protected:
             continue
-        age_hours = max(0.0, (now - rec["mtime"]) / 3600.0)
+        age_hours = rec["age_hours"]
         if age_hours > cfg.max_age_hours:
             reasons[rec["path"]] = "age"
+            details[rec["path"]] = "age=%.2fh>%gh" % (
+                age_hours, cfg.max_age_hours)
 
     # 2) count limit: delete oldest non-protected until count fits.
     live = [r for r in records if r["path"] not in reasons]
@@ -352,6 +365,7 @@ def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
         if victim is None:
             break
         reasons[victim["path"]] = "count"
+        details[victim["path"]] = "count>max_count=%d" % cfg.max_count
         live.remove(victim)
 
     # 3) total byte limit: delete oldest non-protected until under cap.
@@ -361,20 +375,49 @@ def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
         if victim is None:
             break
         reasons[victim["path"]] = "bytes"
+        details[victim["path"]] = "bytes>max_total_bytes=%d" % \
+            cfg.max_total_bytes
         total_bytes -= victim["size"]
         live.remove(victim)
 
-    planned = [r for r in records if r["path"] in reasons]
+    planned = []
+    for rec in records:
+        if rec["path"] in reasons:
+            rec["reason"] = details[rec["path"]]
+            planned.append(rec)
+        elif rec["path"] in protected:
+            rec["reason"] = "protected-newest-or-latest"
+        else:
+            rec["reason"] = "keep-within-count-age-bytes"
     summary["would_delete"] = len(planned)
+    return {"summary": summary, "real_root": real_root, "records": records,
+            "planned": planned, "live": live}
+
+
+def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
+    now = time.time() if now is None else now
+    p = plan(root, cfg, now=now, gate_path=gate_path)
+    summary = p["summary"]
+    summary["mode"] = "apply" if apply else "dry-run"
+    real_root = p["real_root"]
+    records = p["records"]
+    planned = p["planned"]
+    live = p["live"]
+    if not records:
+        out(_one_line(summary, []))
+        return summary
     deleted_paths = []
     deleted_set = set()
-    if apply and not gate_ok:
+    if apply and summary["gate"] != "open":
         summary["kept"] = len(records)
         summary["remaining_bytes"] = sum(r["size"] for r in records)
         out(_one_line(summary, []))
         return summary
     for rec in planned:
-        reason = reasons[rec["path"]]
+        reason = rec["reason"].split("=", 1)[0].split(">", 1)[0]
+        if reason not in ("age", "count", "bytes"):
+            # details reason text is age=.../count>.../bytes>...; normalize
+            reason = rec["reason"]
         summary["deleted_by_" + reason] += 1
         if not apply:
             deleted_paths.append(rec["path"])
@@ -404,7 +447,6 @@ def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
         summary["remaining_bytes"] = sum(r["size"] for r in remaining)
     out(_one_line(summary, deleted_paths))
     return summary
-
 
 def main(argv=None, out=print):
     parser = argparse.ArgumentParser(

@@ -21,6 +21,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	docker-smoke docker-smoke-lane docker-smoke-control-cred \
 	lint vuln dist specs sec-check test-lane-notify test-lane-image test-control-image test-transcript-retention \
 	test-session-backups-retention test-session-archive-retention test-disk-watermark-governor test-image-retention \
+	test-disk-retention \
 	test-mcp-relay-override test-provider-status-retention test-disk-memory-governance \
 	test-disk-memory-audit \
 	test-relay-streamdrop-backtest test-wip-checkpoint test-live-shape-gate \
@@ -88,6 +89,10 @@ test-session-archive-retention:
 # 磁盘水位 governor：<9.5GiB 冷却归档、<8.5GiB lane-inbox 告警/状态回退/零写逃生。
 test-disk-watermark-governor:
 	python3 deploy/test_disk_watermark_governor.py
+
+# 统一分级保留策略：policy JSON 单一真相源、dry-run 清单、归档校验后删原、备份、session-git 已合判定、cap/lock/escape。
+test-disk-retention:
+	python3 deploy/test_disk_retention.py
 
 # 镜像保留：线上+2 回滚/旧镜像候选/未知组跳过/假清单 dry-run/假 docker apply。
 test-image-retention:

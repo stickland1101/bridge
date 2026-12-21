@@ -59,7 +59,8 @@ func dynconcUsage() {
   bridge dynconc demo    [-dir DIR] [-json]
 
 shadow 模式：只记录 desired/clamped 与理由码，不派发、不杀 lane、不改队列槽位。
-用户硬框 8..18，基线 13；超过 18 必须用户再令。
+基线 13；hard_max/user_max=0 表示不限，正数才是显式实测硬限。
+8 是低水位告警，不是地板；繁重且资源有余量时可以超过 13、18。
 `)
 }
 
@@ -194,8 +195,12 @@ func dynconcStatus(args []string) {
 		writeJSON(os.Stdout, map[string]any{"path": f.db, "policy": pol, "state": st, "ticks": ticks})
 		return
 	}
-	fmt.Printf("dynconc: %s\npolicy revision=%d baseline=%d frame=%d..%d escape=%v shadow=%v queue_truth=%s\n",
-		f.db, pol.Revision, pol.Baseline, pol.Lower(), pol.Upper(), pol.Escape, pol.Shadow, pol.QueueTruth)
+	capText := "unlimited"
+	if pol.HasUpper() {
+		capText = fmt.Sprint(pol.Upper())
+	}
+	fmt.Printf("dynconc: %s\npolicy revision=%d baseline=%d watermark=%d cap=%s escape=%v shadow=%v queue_truth=%s\n",
+		f.db, pol.Revision, pol.Baseline, pol.Watermark(), capText, pol.Escape, pol.Shadow, pol.QueueTruth)
 	fmt.Printf("state target=%d breaker=%s level=%d until=%s\n", st.Target, st.Breaker.State,
 		st.Breaker.Level, dynconcFmtMS(st.Breaker.UntilMS))
 	if len(ticks) == 0 {
@@ -265,8 +270,12 @@ func dynconcPolicy(args []string) {
 		writeJSON(os.Stdout, pol)
 		return
 	}
-	fmt.Printf("dynconc policy saved revision=%d baseline=%d frame=%d..%d escape=%v shadow=%v\n",
-		pol.Revision, pol.Baseline, pol.Lower(), pol.Upper(), pol.Escape, pol.Shadow)
+	capText := "unlimited"
+	if pol.HasUpper() {
+		capText = fmt.Sprint(pol.Upper())
+	}
+	fmt.Printf("dynconc policy saved revision=%d baseline=%d watermark=%d cap=%s escape=%v shadow=%v\n",
+		pol.Revision, pol.Baseline, pol.Watermark(), capText, pol.Escape, pol.Shadow)
 }
 
 func dynconcServe(args []string) {
@@ -367,8 +376,12 @@ func printDynconcDecision(dec dynconc.Decision, obs dynconc.Observation, pol dyn
 		dynconcFmtPtrFloat(obs.Inflight.SpawnSuccessRate), dynconcFmtPtrInt(obs.Inflight.Model429))
 	fmt.Printf("  control: mem_avail=%sMB load=%s df=%s\n", dynconcFmtPtrInt64(obs.Control.MemAvailableMB),
 		dynconcFmtPtrFloat(obs.Control.Load1), dynconcFmtPtrInt64(obs.Control.DFFreeBytes))
-	fmt.Printf("  pools:   lane=%d backtest=%d canary_reserved=%d (clamped=%d, frame=%d..%d)\n",
-		dec.LaneSlots, dec.BacktestSlots, dec.CanaryReserved, dec.Clamped, pol.Lower(), pol.Upper())
+	capText := "unlimited"
+	if pol.HasUpper() {
+		capText = fmt.Sprint(pol.Upper())
+	}
+	fmt.Printf("  pools:   lane=%d backtest=%d canary_reserved=%d (clamped=%d, watermark=%d, cap=%s)\n",
+		dec.LaneSlots, dec.BacktestSlots, dec.CanaryReserved, dec.Clamped, pol.Watermark(), capText)
 }
 
 func dynconcFmtPtrInt(v *int) string {

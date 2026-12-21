@@ -1,0 +1,21 @@
+# /etc/cron.d/bridge-disk-retention
+#
+# 统一磁盘保留策略接线（替代手装 ~/bin/session-backups-retention.py cron；
+# systemd timer 见 deploy/systemd/bridge-disk-retention.timer，二选一即可）。
+# 策略单一真相源：deploy/disk-retention-policy.json。
+# 默认 dry-run 清单（无 --apply）：不移动/压缩/删除任何文件。
+# 生产启用流程见 docs/disk-retention.md：
+#   1) 先停用旧的手装 cron 与旧 session-archive/backups/watermark/transcript 定时器；
+#   2) 安装本文件并观察 dry-run JSON 日志；
+#   3) keeper 审核清单后，把下面 dry-run 行注释、启用 --apply 行；
+#   4) 首次 apply 后核对 summary.reclaimed_bytes 与第二轮幂等。
+# 逃生开关：BRIDGE_DISK_RETENTION_DISABLED=1（全停零写入，summary.escape=on/halted=true）。
+# 只交付文件，不自动安装。
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+# 生产启用前：dry-run 清单（默认）。
+*/15 * * * * collin /usr/bin/python3 /home/collin/bridge/deploy/disk-retention.py >> /home/collin/.local/state/bridge/disk-retention.log 2>&1
+# 审核后启用：注释上一行并取消下一行注释（不要两行同时启用，避免双跑）。
+# */15 * * * * collin /usr/bin/python3 /home/collin/bridge/deploy/disk-retention.py --apply >> /home/collin/.local/state/bridge/disk-retention.log 2>&1

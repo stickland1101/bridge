@@ -88,6 +88,10 @@ func TestLaneqStatusJSONWithIsolatedShadowEvidence(t *testing.T) {
 	if got.Pause == nil || got.Pause.Paused || got.Refill == nil || got.Refill.Pending {
 		t.Fatalf("pause/refill status unexpected: %+v", got)
 	}
+	if got.Queue == nil || got.Queue.Slot.HardMax != 0 || got.Queue.Slot.Target != 13 ||
+		got.Queue.Slot.Min != 8 || got.Queue.Slot.Effective() != 13 || got.Queue.Slot.BelowWatermark() {
+		t.Fatalf("slot policy status unexpected: %+v", got.Queue)
+	}
 	if got.DispatchLedger == nil || got.DispatchLedger.Status != "ok" || got.DispatchLedger.Violations != 0 ||
 		got.DispatchLedger.Malformed != 0 || got.DispatchLedger.Started != 2 || got.DispatchLedger.OpenStarted != 1 {
 		t.Fatalf("dispatch ledger status unexpected: %+v", got.DispatchLedger)

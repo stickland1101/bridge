@@ -101,6 +101,10 @@ func cmdLaneq(args []string) {
 	completeDetail := fs.String("detail", "operator completed", "complete: 完成说明")
 	pauseReason := fs.String("pause-reason", "operator paused", "pause: 暂停原因（保留队列与待补位触发）")
 	resumeReason := fs.String("resume-reason", "operator resume (pause rollback)", "resume: 恢复/回滚暂停原因")
+	slotTarget := fs.Int("slot-target", -1, "slots: 目标槽位（默认 13）")
+	slotHardMax := fs.Int("slot-hard-max", -1, "slots: 显式实测硬限（0=不限；不再注入 18）")
+	slotMin := fs.Int("slot-min", -1, "slots: 低水位告警（不是地板）")
+	slotDesired := fs.Int("slot-desired", -1, "slots: 期望槽位（Effective 的唯一来源，除非显式 HardMax 截断）")
 
 	interval := fs.Duration("interval", 3*time.Second, "serve: 派发 tick 间隔")
 	once := fs.Bool("once", false, "serve: 只跑一个 tick 后退出")
@@ -174,6 +178,9 @@ func cmdLaneq(args []string) {
 		laneqPause(rest, *dbPath, *ledgerPath, *maxDepth, *unifiedDB, *resumeReason, false, *jsonOut)
 	case "status":
 		laneqStatus(rest, *dbPath, *ledgerPath, *sinkLedger, *jsonOut)
+	case "slots":
+		laneqSlots(rest, *dbPath, *ledgerPath, *maxDepth, *unifiedDB,
+			*slotTarget, *slotHardMax, *slotMin, *slotDesired, *jsonOut)
 	case "serve":
 		if err := lanequeue.ValidateShadowQueueIsolation(lanequeue.ShadowIsolation{
 			Mode:            lanequeue.ShadowModeFromEnv(),
@@ -223,6 +230,57 @@ func cmdLaneq(args []string) {
 	}
 }
 
+func laneqSlots(rest []string, dbPath, ledgerPath string, maxDepth int, unifiedDB string,
+	target, hardMax, min, desired int, jsonOut bool) {
+	if len(rest) > 0 {
+		fmt.Fprintln(os.Stderr, "用法: bridge laneq slots [-db FILE] [-slot-target N] [-slot-hard-max N] [-slot-min N] [-slot-desired N] [-json]")
+		os.Exit(2)
+	}
+	store, err := lanequeue.Open(lanequeue.Options{
+		Path: dbPath, MaxDepth: maxDepth, LedgerPath: ledgerPath,
+		UnifiedPath: laneqUnifiedWritePath(unifiedDB), Logf: laneqLogf(false),
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bridge laneq slots: %v\n", err)
+		os.Exit(1)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	pol, err := store.SlotPolicy(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bridge laneq slots: %v\n", err)
+		os.Exit(1)
+	}
+	if target >= 0 || hardMax >= 0 || min >= 0 || desired >= 0 {
+		if target >= 0 {
+			pol.Target = target
+		}
+		if hardMax >= 0 {
+			pol.HardMax = hardMax
+		}
+		if min >= 0 {
+			pol.Min = min
+		}
+		if desired >= 0 {
+			pol.Desired = desired
+		}
+		pol, err = store.SetSlotPolicy(ctx, pol)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "bridge laneq slots: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if jsonOut {
+		writeJSON(os.Stdout, map[string]any{
+			"ok": true, "policy": pol, "effective": pol.Effective(),
+			"watermark": pol.Watermark(), "watermark_low": pol.BelowWatermark(),
+		})
+		return
+	}
+	fmt.Printf("slots: target=%d hard_max=%d min=%d desired=%d effective=%d watermark=%d watermark_low=%t\n",
+		pol.Target, pol.HardMax, pol.Min, pol.Desired, pol.Effective(), pol.Watermark(), pol.BelowWatermark())
+}
+
 func laneqUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: bridge laneq <enqueue|list|cancel|complete|pause|resume|status|serve|inbox-wake|sink|sink-log> [flags]
 
@@ -238,6 +296,8 @@ pause    [-pause-reason TEXT] [-json]
 resume   [-resume-reason TEXT] [-json]
 status   [-db FILE] [-ledger FILE] [-sink-ledger FILE] [-json]
          只读汇总队列/暂停/补位/dispatch账本/sink shadow证据；缺失数据报 no_data 并非零退出
+slots    [-db FILE] [-slot-target N] [-slot-hard-max N] [-slot-min N] [-slot-desired N] [-json]
+         查看/设置槽位策略；hard_max=0 表示不限，min 只是低水位告警
 serve    [-once] [-interval 3s] [-dispatch-url URL] [-dispatch-token-env ENV]
          [-config backends.json] [-max-depth 0] [-max-backtest-depth 0]
          [-max-batch 0] [-dispatched-ttl 45m] [-json] [-quiet]

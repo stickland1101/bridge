@@ -30,16 +30,18 @@ type FixtureResult struct {
 // files. It never touches production state and never dispatches a lane.
 func RunFixtures(ctx context.Context, baseDir string) ([]FixtureResult, error) {
 	type fixture struct {
-		name      string
-		memMB     int64
-		load      float64
-		queueRows int
-		queueDone bool
-		telemetry bool
-		telMemMB  int64
-		telAge    time.Duration
-		escape    bool
-		want      func(Decision) (bool, string)
+		name        string
+		memMB       int64
+		load        float64
+		queueRows   int
+		queueDone   bool
+		telemetry   bool
+		telMemMB    int64
+		telAge      time.Duration
+		escape      bool
+		stateTarget int
+		model429    bool
+		want        func(Decision) (bool, string)
 	}
 	fixtures := []fixture{
 		{
@@ -48,6 +50,23 @@ func RunFixtures(ctx context.Context, baseDir string) ([]FixtureResult, error) {
 			want: func(d Decision) (bool, string) {
 				return d.Clamped > 13 && HasReason(d, ReasonBacklogHeavy) && HasReason(d, ReasonSupplyHeadroom),
 					"clamped>13 with backlog_heavy+supply_headroom"
+			},
+		},
+		{
+			name: "heavy_beyond_18", memMB: 4096, load: 0.2, queueRows: 6,
+			telemetry: true, telMemMB: 4096, stateTarget: 20,
+			want: func(d Decision) (bool, string) {
+				return d.Desired > 18 && d.Clamped == d.Desired && HasReason(d, ReasonBacklogHeavy),
+					"desired>18, clamped==desired, no 18 cap"
+			},
+		},
+		{
+			name: "model_429_decreases", memMB: 4096, load: 0.2, queueRows: 6,
+			telemetry: true, telMemMB: 4096, model429: true,
+			want: func(d Decision) (bool, string) {
+				return d.Clamped < 13 && HasReason(d, ReasonModel429) &&
+						d.Breaker.State == "open" && d.Breaker.UntilMS > d.AtMS,
+					"clamped<13 with model_429 + open breaker"
 			},
 		},
 		{
@@ -86,7 +105,7 @@ func RunFixtures(ctx context.Context, baseDir string) ([]FixtureResult, error) {
 	var out []FixtureResult
 	for i, f := range fixtures {
 		res, err := runFixture(ctx, baseDir, i, f.name, f.memMB, f.load, f.queueRows, f.queueDone,
-			f.telemetry, f.telMemMB, f.telAge, f.escape, f.want)
+			f.telemetry, f.telMemMB, f.telAge, f.escape, f.stateTarget, f.model429, f.want)
 		if err != nil {
 			return out, fmt.Errorf("fixture %s: %w", f.name, err)
 		}
@@ -97,7 +116,7 @@ func RunFixtures(ctx context.Context, baseDir string) ([]FixtureResult, error) {
 
 func runFixture(ctx context.Context, baseDir string, idx int, name string, memMB int64, load float64,
 	queueRows int, queueDone, withTelemetry bool, telMemMB int64, telAge time.Duration, escape bool,
-	want func(Decision) (bool, string)) (FixtureResult, error) {
+	stateTarget int, model429 bool, want func(Decision) (bool, string)) (FixtureResult, error) {
 	dir := filepath.Join(baseDir, fmt.Sprintf("%02d-%s", idx+1, name))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return FixtureResult{}, err
@@ -129,6 +148,22 @@ func runFixture(ctx context.Context, baseDir string, idx int, name string, memMB
 	if withTelemetry {
 		snap := telemetry.NewMeasured("exec-a", nowMS, 8192, true, telMemMB, true, load, true, 2, true)
 		if _, err := db.UpsertExecutorTelemetry(ctx, snap, nowMS-telAge.Milliseconds()); err != nil {
+			return FixtureResult{}, err
+		}
+	}
+	if stateTarget > 0 {
+		if err := SaveState(ctx, db, State{Target: stateTarget}); err != nil {
+			return FixtureResult{}, err
+		}
+	}
+	if model429 {
+		if err := db.WithTx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO events
+				(event_id,occurred_at,received_at,source,level,kind,message,payload_json)
+				VALUES(?,?,?,'bridge','warn','model_rate_limit','fixture 429', '{}')`,
+				fmt.Sprintf("fixture-429-%d", idx+1), nowMS, nowMS)
+			return err
+		}); err != nil {
 			return FixtureResult{}, err
 		}
 	}

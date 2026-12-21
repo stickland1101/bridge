@@ -457,7 +457,7 @@ func (s *Store) init(ctx context.Context) error {
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO meta(key,value) VALUES
 		('slot_target','13'),
-		('slot_hard_max','18'),
+		('slot_hard_max','0'),
 		('slot_min','8'),
 		('slot_desired','13'),
 		('queue_paused','0'),
@@ -468,6 +468,15 @@ func (s *Store) init(ctx context.Context) error {
 		('last_refill_at_ms','0'),
 		('refill_deferred_req','')`); err != nil {
 		return fmt.Errorf("lanequeue: init guardrail meta: %w", err)
+	}
+	// One-time legacy default cleanup: older binaries seeded slot_hard_max=18
+	// with no audit event. An explicit operator set always writes a
+	// slot_policy_changed event, so only the untouched default is cleared.
+	if _, err := s.db.ExecContext(ctx, `UPDATE meta SET value='0'
+		WHERE key=? AND value='18'
+		AND NOT EXISTS (SELECT 1 FROM events WHERE kind=?)`,
+		metaSlotHardMax, eventSlotPolicyChanged); err != nil {
+		return fmt.Errorf("lanequeue: migrate legacy slot_hard_max: %w", err)
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO meta(key,value) VALUES('schema_version','3')
 		ON CONFLICT(key) DO UPDATE SET value=CASE

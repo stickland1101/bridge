@@ -1,0 +1,23 @@
+[Unit]
+Description=bridge unified tiered disk retention (dry-run by default; policy deploy/disk-retention-policy.json)
+Documentation=https://github.com/stickland1101/bridge
+After=local-fs.target
+
+[Service]
+Type=oneshot
+# 默认 dry-run 清单：不压缩、不删除任何文件。
+# keeper 审核 dry-run JSON 日志后，用 systemd drop-in 增加 --apply 启用：
+#   systemctl edit bridge-disk-retention.service
+#   [Service]
+#   ExecStart=
+#   ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py --apply
+# 迁移顺序/不双跑要求见 docs/disk-retention.md。
+ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+# 不启用 PrivateTmp：工具读取宿主 state 目录；默认路径均从 policy/环境展开。
+PrivateTmp=no
+
+[Install]
+WantedBy=default.target

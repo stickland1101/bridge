@@ -21,6 +21,7 @@ type QueueStatus struct {
 	Stats   Stats        `json:"stats"`
 	Pause   PauseState   `json:"pause"`
 	Refill  RefillStatus `json:"refill"`
+	Slot    SlotPolicy   `json:"slot"`
 }
 
 // RefillStatus reports the completion-triggered refill evidence stored in the
@@ -115,6 +116,13 @@ func ReadStatus(ctx context.Context, path string) (QueueStatus, error) {
 		RequestedAtMS:  statusMetaInt64(meta, metaRefillRequestedAt),
 		LastRefillAtMS: statusMetaInt64(meta, metaLastRefillAt),
 	}
+	d := DefaultSlotPolicy()
+	out.Slot = SlotPolicy{
+		Target:  statusMetaInt(meta, metaSlotTarget, d.Target),
+		HardMax: statusMetaInt(meta, metaSlotHardMax, d.HardMax),
+		Min:     statusMetaInt(meta, metaSlotMin, d.Min),
+		Desired: statusMetaInt(meta, metaSlotDesired, d.Desired),
+	}.Normalize()
 	if pauseVal != "" && pauseVal != "0" && pauseVal != "1" {
 		out.Status = "invalid"
 	}
@@ -122,6 +130,18 @@ func ReadStatus(ctx context.Context, path string) (QueueStatus, error) {
 		out.Status = "invalid"
 	}
 	return out, nil
+}
+
+func statusMetaInt(meta map[string]string, key string, fallback int) int {
+	raw := strings.TrimSpace(meta[key])
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return n
 }
 
 func statusMetaInt64(meta map[string]string, key string) int64 {

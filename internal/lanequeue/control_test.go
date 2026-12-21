@@ -9,8 +9,8 @@ import (
 
 func TestSlotPolicyGuardrails(t *testing.T) {
 	def := DefaultSlotPolicy()
-	if def.Target != 13 || def.HardMax != 18 || def.Min != 8 || def.Desired != 13 {
-		t.Fatalf("default policy = %+v, want target=13 hard_max=18 min=8 desired=13", def)
+	if def.Target != 13 || def.HardMax != 0 || def.Min != 8 || def.Desired != 13 {
+		t.Fatalf("default policy = %+v, want target=13 hard_max=0 min=8 desired=13", def)
 	}
 	cases := []struct {
 		name string
@@ -18,10 +18,10 @@ func TestSlotPolicyGuardrails(t *testing.T) {
 		want int
 	}{
 		{"zero-defaults", SlotPolicy{}, 13},
-		{"desired-above-hard-cap", SlotPolicy{Desired: 99}, 18},
-		{"desired-below-floor", SlotPolicy{Desired: 1}, 8},
-		{"all-out-of-range", SlotPolicy{Target: 50, HardMax: 99, Min: 1, Desired: 99}, 18},
-		{"hard-max-below-floor", SlotPolicy{HardMax: 3, Target: 13, Desired: 13}, 8},
+		{"legacy-18-is-not-a-cap", SlotPolicy{Desired: 99}, 99},
+		{"below-watermark-is-not-floored", SlotPolicy{Desired: 1}, 1},
+		{"explicit-hard-limit", SlotPolicy{HardMax: 30, Desired: 99}, 30},
+		{"explicit-hard-limit-below-watermark", SlotPolicy{HardMax: 3, Target: 13, Desired: 13}, 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -29,26 +29,36 @@ func TestSlotPolicyGuardrails(t *testing.T) {
 			if got.Effective() != tc.want {
 				t.Fatalf("Effective() = %d, want %d (normalized=%+v)", got.Effective(), tc.want, got)
 			}
-			if got.HardMax > DefaultHardMaxSlots || got.HardMax < DefaultMinSlots {
-				t.Fatalf("hard_max escaped guardrail: %+v", got)
+			if got.HardMax < 0 {
+				t.Fatalf("hard_max must be 0 (unlimited) or positive: %+v", got)
 			}
-			if got.Min < DefaultMinSlots {
-				t.Fatalf("min escaped floor guardrail: %+v", got)
-			}
-			if got.Effective() < got.Min || got.Effective() > got.HardMax {
-				t.Fatalf("effective %d outside [%d,%d]: %+v", got.Effective(), got.Min, got.HardMax, got)
+			if tc.in.Min <= 0 && got.Min != DefaultMinSlots {
+				t.Fatalf("min watermark = %d, want default %d: %+v", got.Min, DefaultMinSlots, got)
 			}
 		})
+	}
+	if !(SlotPolicy{Desired: 1}).BelowWatermark() {
+		t.Fatalf("desired 1 must report below_watermark")
+	}
+	if (SlotPolicy{Desired: 25}).BelowWatermark() {
+		t.Fatalf("desired 25 must not report below_watermark")
 	}
 
 	s, _ := testStore(t, 10)
 	ctx := context.Background()
-	applied, err := s.SetSlotPolicy(ctx, SlotPolicy{Target: 14, HardMax: 99, Min: 1, Desired: 99})
+	stored, err := s.SlotPolicy(ctx)
+	if err != nil {
+		t.Fatalf("SlotPolicy(new store): %v", err)
+	}
+	if stored.HardMax != 0 {
+		t.Fatalf("new store hard_max=%d, want 0 (no default 18)", stored.HardMax)
+	}
+	applied, err := s.SetSlotPolicy(ctx, SlotPolicy{Target: 14, HardMax: 0, Min: 1, Desired: 99})
 	if err != nil {
 		t.Fatalf("SetSlotPolicy: %v", err)
 	}
-	if applied.Target != 14 || applied.HardMax != 18 || applied.Min != 8 || applied.Desired != 18 || applied.Effective() != 18 {
-		t.Fatalf("applied policy = %+v, want clamped target=14 hard=18 min=8 desired=18", applied)
+	if applied.Target != 14 || applied.HardMax != 0 || applied.Min != 1 || applied.Desired != 99 || applied.Effective() != 99 {
+		t.Fatalf("applied policy = %+v, want target=14 hard=0 min=1 desired=99 effective=99", applied)
 	}
 	got, err := s.SlotPolicy(ctx)
 	if err != nil {
@@ -67,10 +77,10 @@ func TestSlotPolicyGuardrails(t *testing.T) {
 	}
 }
 
-func TestEngineSlotCapEnforcesTargetHardMaxAndFloor(t *testing.T) {
+func TestEngineSlotPolicyNoDefaultCapAndNoFloor(t *testing.T) {
 	s, _ := testStore(t, 30)
 	ctx := context.Background()
-	for i := 0; i < 25; i++ {
+	for i := 0; i < 30; i++ {
 		enqueueTest(t, s, fmt.Sprintf("d-slot-%02d", i), 0)
 	}
 	capacity := &fakeCapacity{slots: []Slot{{Backend: "colab", Free: 100}}}
@@ -84,47 +94,79 @@ func TestEngineSlotCapEnforcesTargetHardMaxAndFloor(t *testing.T) {
 	}
 	if res.SlotLimit != DefaultTargetSlots || len(res.Dispatched) != 13 ||
 		res.ActiveSlots != 13 || disp.calls != 13 {
-		t.Fatalf("target-capped tick = %+v calls=%d", res, disp.calls)
+		t.Fatalf("target tick = %+v calls=%d", res, disp.calls)
 	}
 
-	// Raising desired is clamped to the hard cap 18; only 5 more slots open.
-	applied, err := s.SetSlotPolicy(ctx, SlotPolicy{Desired: 99})
+	// No default cap: Desired 25 is honoured verbatim, above the legacy 18.
+	applied, err := s.SetSlotPolicy(ctx, SlotPolicy{Desired: 25})
 	if err != nil {
-		t.Fatalf("SetSlotPolicy(high): %v", err)
+		t.Fatalf("SetSlotPolicy(25): %v", err)
 	}
-	if applied.Effective() != DefaultHardMaxSlots {
-		t.Fatalf("high policy effective = %d, want %d", applied.Effective(), DefaultHardMaxSlots)
+	if applied.Effective() != 25 {
+		t.Fatalf("desired 25 effective = %d, want 25", applied.Effective())
 	}
 	res, err = eng.Tick(ctx)
 	if err != nil {
-		t.Fatalf("Tick(hard cap): %v", err)
+		t.Fatalf("Tick(25): %v", err)
 	}
-	if res.SlotLimit != 18 || len(res.Dispatched) != 5 || res.ActiveSlots != 18 || disp.calls != 18 {
-		t.Fatalf("hard-capped tick = %+v calls=%d", res, disp.calls)
+	if res.SlotLimit != 25 || len(res.Dispatched) != 12 || res.ActiveSlots != 25 || disp.calls != 25 {
+		t.Fatalf("no-cap tick = %+v calls=%d", res, disp.calls)
 	}
 
-	// Lowering desired is clamped to the floor 8; active=18 already exceeds it,
-	// so no further ticket may be claimed.
+	// Lowering desired below the 8 watermark is not floored; it is only a
+	// warning. Active work already exceeds it, so nothing new is claimed.
 	applied, err = s.SetSlotPolicy(ctx, SlotPolicy{Desired: 1})
 	if err != nil {
-		t.Fatalf("SetSlotPolicy(low): %v", err)
+		t.Fatalf("SetSlotPolicy(1): %v", err)
 	}
-	if applied.Effective() != DefaultMinSlots {
-		t.Fatalf("low policy effective = %d, want %d", applied.Effective(), DefaultMinSlots)
+	if applied.Effective() != 1 {
+		t.Fatalf("desired 1 effective = %d, want 1 (no 8 floor)", applied.Effective())
 	}
 	res, err = eng.Tick(ctx)
 	if err != nil {
-		t.Fatalf("Tick(floor): %v", err)
+		t.Fatalf("Tick(1): %v", err)
 	}
-	if res.SlotLimit != 8 || len(res.Dispatched) != 0 || res.ActiveSlots != 18 || disp.calls != 18 {
-		t.Fatalf("floor-capped tick = %+v calls=%d", res, disp.calls)
+	if res.SlotLimit != 1 || len(res.Dispatched) != 0 || res.ActiveSlots != 25 || disp.calls != 25 {
+		t.Fatalf("watermark tick = %+v calls=%d", res, disp.calls)
 	}
-	queued, err := s.List(ctx, StateQueued, 100)
+	if !res.SlotWatermarkLow || res.SlotWatermark != DefaultMinSlots {
+		t.Fatalf("watermark result = %+v, want low=%d watermark=%d", res, 1, DefaultMinSlots)
+	}
+	// The watermark is an event, not a truncation. Repeating the same low
+	// state must not append a duplicate event.
+	res, err = eng.Tick(ctx)
 	if err != nil {
+		t.Fatalf("Tick(1 repeat): %v", err)
+	}
+	var lowEvents int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE kind=?`, eventSlotWatermarkLow).Scan(&lowEvents); err != nil {
 		t.Fatal(err)
 	}
-	if len(queued) != 7 {
-		t.Fatalf("queued remaining = %d, want 7", len(queued))
+	if lowEvents != 1 {
+		t.Fatalf("watermark events = %d, want 1 (transition only)", lowEvents)
+	}
+
+	// A positive HardMax is an explicit measured hard limit and still caps.
+	applied, err = s.SetSlotPolicy(ctx, SlotPolicy{HardMax: 30, Desired: 99})
+	if err != nil {
+		t.Fatalf("SetSlotPolicy(explicit 30): %v", err)
+	}
+	if applied.Effective() != 30 {
+		t.Fatalf("explicit hard limit effective = %d, want 30", applied.Effective())
+	}
+	res, err = eng.Tick(ctx)
+	if err != nil {
+		t.Fatalf("Tick(explicit 30): %v", err)
+	}
+	if res.SlotLimit != 30 || len(res.Dispatched) != 5 || res.ActiveSlots != 30 || disp.calls != 30 {
+		t.Fatalf("explicit-cap tick = %+v calls=%d", res, disp.calls)
+	}
+	var wmState string
+	if err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key=?`, metaSlotWatermarkLow).Scan(&wmState); err != nil {
+		t.Fatal(err)
+	}
+	if wmState != "0" {
+		t.Fatalf("watermark state = %q, want cleared 0 after raising", wmState)
 	}
 }
 

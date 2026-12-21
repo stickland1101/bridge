@@ -143,14 +143,24 @@ func TestDecideEscapeIsAlways13(t *testing.T) {
 	}
 }
 
-func TestDecideHardFrameNeverExceeds18(t *testing.T) {
+func TestDecideNoDefaultCapButExplicitHardLimitStillCaps(t *testing.T) {
+	// A positive pair is an explicit measured hard limit, not a re-injected
+	// default: 99 does not widen anything, it simply is the configured cap.
 	pol := DefaultPolicy()
-	pol.UserMax = 99 // a mistaken config cannot widen the user frame
+	pol.UserMax = 99
 	pol.HardMax = 99
 	obs := withReady(baseObs(), 50, 5)
 	dec, _ := Decide(obs, pol, State{Target: 18}, obs.AtMS)
-	if dec.Clamped > 18 {
-		t.Fatalf("clamped=%d exceeds user frame 18", dec.Clamped)
+	if dec.Clamped != 19 {
+		t.Fatalf("clamped=%d, want 19: explicit 99 must not recreate an 18 cap", dec.Clamped)
+	}
+
+	pol = DefaultPolicy()
+	pol.HardMax = 20
+	dec, _ = Decide(obs, pol, State{Target: 20}, obs.AtMS)
+	if dec.Clamped != 20 || !dec.NeedsUserOrder || !HasReason(dec, ReasonNeedsUserOrder) {
+		t.Fatalf("clamped=%d needs=%v reasons=%s, want explicit cap 20 + needs_user_order",
+			dec.Clamped, dec.NeedsUserOrder, reasons(dec))
 	}
 }
 
@@ -175,10 +185,15 @@ func TestDecideBreakerHoldsDuringCooldown(t *testing.T) {
 	}
 }
 
-func TestPolicyNormalizeClampsIntoUserFrame(t *testing.T) {
+func TestPolicyNormalizeKeepsExplicitCapsAndWatermark(t *testing.T) {
 	p := Policy{Baseline: 30, Min: 1, HardMax: 50, UserMin: 8, UserMax: 18}.Normalize()
-	if p.Baseline != 18 || p.Min != 8 || p.HardMax != 18 {
-		t.Fatalf("normalized=%+v", p)
+	if p.Baseline != 18 || p.Min != 1 || p.HardMax != 50 || p.UserMax != 18 {
+		t.Fatalf("normalized=%+v, want baseline 18 (tightest explicit cap), min 1, hard 50, user 18", p)
+	}
+	// Zero caps stay unlimited; they are never back-filled with 18.
+	z := Policy{}.Normalize()
+	if z.HardMax != 0 || z.UserMax != 0 {
+		t.Fatalf("zero caps normalized to hard=%d user=%d, want 0/0", z.HardMax, z.UserMax)
 	}
 }
 
@@ -206,14 +221,15 @@ func TestPoolSplitKeepsCanaryReserved(t *testing.T) {
 	}
 }
 
-func TestDecideAboveHardMaxNeedsUserOrder(t *testing.T) {
+func TestDecideAbove18NeedsNoUserOrderWithoutCap(t *testing.T) {
 	obs := withReady(baseObs(), 30, 3)
 	dec, _ := Decide(obs, DefaultPolicy(), State{Target: 18}, obs.AtMS)
 	if dec.Desired <= 18 {
-		t.Fatalf("desired=%d want >18 to expose the hard frame", dec.Desired)
+		t.Fatalf("desired=%d want >18", dec.Desired)
 	}
-	if dec.Clamped != 18 || !dec.NeedsUserOrder || !HasReason(dec, ReasonNeedsUserOrder) {
-		t.Fatalf("clamped=%d needs=%v reasons=%s", dec.Clamped, dec.NeedsUserOrder, reasons(dec))
+	if dec.Clamped != dec.Desired || dec.NeedsUserOrder || HasReason(dec, ReasonNeedsUserOrder) {
+		t.Fatalf("clamped=%d desired=%d needs=%v reasons=%s, want no 18 cap and no user order",
+			dec.Clamped, dec.Desired, dec.NeedsUserOrder, reasons(dec))
 	}
 }
 

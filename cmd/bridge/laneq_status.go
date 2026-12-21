@@ -90,6 +90,8 @@ func laneqStatus(rest []string, dbPath, ledgerPath, sinkLedger string, jsonOut b
 				q.Stats.Completed, q.Stats.Cancelled, q.Stats.Expired, q.Stats.Failed, q.Stats.Unknown,
 				q.Stats.Depth, q.Stats.MaxDepth, q.Pause.Paused, statusOneLine(q.Pause.Reason),
 				q.Refill.Pending, q.Refill.RequestedAtMS, q.Refill.LastRefillAtMS)
+			fmt.Printf("slot: target=%d hard_max=%d min=%d desired=%d effective=%d watermark_low=%t\n",
+				q.Slot.Target, q.Slot.HardMax, q.Slot.Min, q.Slot.Desired, q.Slot.Effective(), q.Slot.BelowWatermark())
 		} else {
 			fmt.Printf("queue: status=invalid error=%s\n", statusOneLine(out.QueueError))
 		}

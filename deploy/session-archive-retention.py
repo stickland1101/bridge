@@ -45,6 +45,7 @@ DEFAULT_SETTLE_SECONDS = 1.0
 MAX_DAYS = 3650
 TAIL_WINDOW = 128 << 10
 HEAD_WINDOW = 64 << 10
+GZIP_LEVEL = 6
 ENV_DISABLED = "BRIDGE_SESSION_ARCHIVE_DISABLED"
 ENV_DAYS = "BRIDGE_SESSION_ARCHIVE_DAYS"
 ENV_SETTLE = "BRIDGE_SESSION_ARCHIVE_SETTLE_SECONDS"
@@ -314,8 +315,9 @@ def _gzip_archive(path, snap):
     hasher = hashlib.sha256()
     bytes_in = 0
     try:
-        with open(path, "rb") as src, \
-                gzip.GzipFile(filename=tmp_path, mode="wb", compresslevel=6,
+        with open(path, "rb") as src, open(tmp_path, "wb") as raw_dst, \
+                gzip.GzipFile(filename="", fileobj=raw_dst, mode="wb",
+                              compresslevel=GZIP_LEVEL,
                               mtime=int(st.st_mtime)) as dst:
             while True:
                 chunk = src.read(1 << 20)
@@ -357,6 +359,36 @@ def _gzip_archive(path, snap):
         except OSError:
             pass
         raise
+
+
+class _CountingWriter:
+    def __init__(self):
+        self.count = 0
+
+    def write(self, data):
+        self.count += len(data)
+        return len(data)
+
+    def flush(self):
+        pass
+
+
+def measure_gzip_size(path, mtime):
+    """Return exact gzip-6 byte size without writing to disk (dry-run)."""
+    sink = _CountingWriter()
+    with open(path, "rb") as src, \
+            gzip.GzipFile(filename="", fileobj=sink, mode="wb",
+                          compresslevel=GZIP_LEVEL, mtime=int(mtime)) as dst:
+        shutil_copyfileobj(src, dst)
+    return sink.count
+
+
+def shutil_copyfileobj(src, dst):
+    while True:
+        chunk = src.read(1 << 20)
+        if not chunk:
+            return
+        dst.write(chunk)
 
 
 def _classify(path, source, cfg, now):
