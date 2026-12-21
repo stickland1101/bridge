@@ -273,7 +273,7 @@ func (s *execSession) waitForTargets() {
 	ticket := taskqueue.Ticket{
 		ID: s.traceID, PID: os.Getpid(), StartTicks: taskqueue.SelfStartTicks(),
 		EstMB: s.estMB, Want: s.f.backend, Agent: s.f.agent,
-		Priority: s.f.queuePriority,
+		Priority: s.f.queuePriority, Phase: taskqueue.PhaseWaitingToken,
 	}
 	if s.f.queueDeadline > 0 {
 		ticket.DeadlineMS = time.Now().Add(s.f.queueDeadline).UnixMilli()
@@ -317,6 +317,7 @@ func (s *execSession) waitForTargets() {
 				continue
 			}
 			lastPos = -1
+			_ = queue.SetPhase(s.traceID, taskqueue.PhaseExec)
 		}
 		targets, chosen, err := execTargets(s.ctx, s.rt, s.mgr, s.opts, s.f.backend, s.f.fallback)
 		if err != nil {
@@ -324,7 +325,10 @@ func (s *execSession) waitForTargets() {
 		}
 		s.targets, s.chosen = targets, chosen
 		if len(targets) > 0 && queued {
+			_ = queue.SetPhase(s.traceID, taskqueue.PhaseExec)
 			_ = queue.Leave(s.traceID)
+		} else if len(targets) == 0 && queued {
+			_ = queue.SetPhase(s.traceID, taskqueue.PhaseWaitingToken)
 		}
 	}
 	if queued && len(s.targets) == 0 {

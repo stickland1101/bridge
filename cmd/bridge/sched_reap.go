@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/sched"
+	"github.com/stickland1101/bridge/internal/taskqueue"
 )
 
 type reapLogLine struct {
@@ -262,6 +263,7 @@ func newReapRunner(o reapOptions, policy sched.Policy) *reapRunner {
 		DisconnectProbes:    !o.noDisconnectProbes && reapBoolOr(policy.Reap.DisconnectProbes, true),
 		ProbeMinAge:         o.probeMinAge,
 		RemoteQueuedTimeout: o.remoteQueuedMinAge,
+		WaitingTokens:       taskqueue.Open("").WaitingTokenSet,
 	}
 	return r
 }

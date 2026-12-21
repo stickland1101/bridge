@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -706,6 +707,49 @@ func (c *Client) Exec(ctx context.Context, r ExecReq, onEvent func(Event)) (int,
 		return code, fmt.Errorf("exec on %s: stream read: %w", c.B.Name, err)
 	}
 	return code, nil
+}
+
+// SessionWithEnvTraced 在 SessionTraced 基础上把嵌套环境变量透传到执行端
+// （仅用于白名单键；值走 query，不写日志）。
+func (c *Client) SessionWithEnvTraced(ctx context.Context, cwd string, argv []string, trace string, env map[string]string) (*websocket.Conn, error) {
+	return c.sessionWithQuery(ctx, cwd, argv, envQuery(traceQuery(nil, trace), env))
+}
+
+// SessionResumableWithEnvTraced 是带嵌套环境透传的可恢复会话。
+func (c *Client) SessionResumableWithEnvTraced(ctx context.Context, cwd string, argv []string, trace string, env map[string]string) (*websocket.Conn, error) {
+	return c.sessionWithQuery(ctx, cwd, argv, envQuery(traceQuery(map[string]string{"resume": "1"}, trace), env))
+}
+
+func envQuery(extra map[string]string, env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return extra
+	}
+	out := make(map[string]string, len(extra)+1)
+	for k, v := range extra {
+		out[k] = v
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if k == "" || strings.ContainsAny(k, "=\x00\n\r") {
+			continue
+		}
+		if strings.ContainsAny(env[k], "\x00\n\r") {
+			continue
+		}
+		out["env"] = appendEnvQuery(out["env"], k+"="+env[k])
+	}
+	return out
+}
+
+func appendEnvQuery(prev, kv string) string {
+	if prev == "" {
+		return kv
+	}
+	return prev + "\n" + kv
 }
 
 // Session 建立双工会话，返回已连接的 WS。

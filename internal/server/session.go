@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -817,13 +818,19 @@ var errDuplicate = errors.New("duplicate session")
 // startSession 启动子进程并登记会话，first 是它的第一条附件——会话一出生就是
 // ACTIVE，不存在"有进程但还没人接"的中间态。调用方必须已经拿到会话槽位；
 // 失败时槽位由本函数归还，成功后由 run 在进程退出时归还。
-func (s *Server) startSession(id, token, commandID, cwd string, argv []string, trace string, resumable bool, first *attachment) (*session, error) {
+func (s *Server) startSession(id, token, commandID, cwd string, argv []string, trace string, resumable bool, first *attachment, nestedEnv map[string]string) (*session, error) {
 	if id == "" {
 		id = newID()
 	}
 	// 会话专属临时目录：Windows 原生 serve 没有 POSIX wrapper，只能在这里
 	// 直接写进子进程环境；同机多会话不再共用 %TEMP%。建目录失败只降级。
-	extraEnv := s.sessionTmpEnv(id)
+	extraEnv := map[string]string{}
+	for k, v := range nestedEnv {
+		extraEnv[k] = v
+	}
+	for k, v := range s.sessionTmpEnv(id) {
+		extraEnv[k] = v // 会话专属 TMPDIR 优先于外层嵌套值
+	}
 	// Real credential spawn gate at session start. It runs before the session
 	// manager lock and before startProc; a rejection releases the slot and
 	// returns an explicit start error (never falls back to a static PAT).
@@ -938,6 +945,54 @@ func (s *Server) LiveSessions() int {
 
 // ---- HTTP 入口 ----
 
+// sessionEnvFromQuery 解析嵌套环境透传参数 env（每项一个 K=V，多个用换行分隔）。
+// 仅接受配置 EnvPassthrough 里的键、嵌套桥接键（BRIDGE_*）或固定安全运行键；
+// 含密钥/令牌字样的键一律拒绝，且不记录值。server 自身 env 透传仍由
+// buildEnvHome 完成，这里只补“控制面客户端带来的外层环境”。
+func (s *Server) sessionEnvFromQuery(q url.Values) map[string]string {
+	raw := q["env"]
+	if len(raw) == 0 {
+		return nil
+	}
+	allowed := map[string]bool{
+		"NODE_OPTIONS": true, "UV_THREADPOOL_SIZE": true,
+		"LANG": true, "LC_ALL": true, "TZ": true,
+	}
+	for _, name := range s.cfg.EnvPassthrough {
+		if name = strings.TrimSpace(name); name != "" {
+			allowed[name] = true
+		}
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(strings.Join(raw, "\n"), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		if k == "" || strings.ContainsAny(k, "\x00\r\n \t=") {
+			continue
+		}
+		up := strings.ToUpper(k)
+		if strings.Contains(up, "SECRET") || strings.Contains(up, "TOKEN") ||
+			strings.Contains(up, "PASSWORD") || strings.Contains(up, "CREDENTIAL") ||
+			strings.HasSuffix(up, "_KEY") {
+			continue
+		}
+		if strings.HasPrefix(k, "BRIDGE_") {
+			allowed[k] = true
+		}
+		if !allowed[k] || strings.ContainsAny(v, "\x00\r\n") {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // handleSession 建立一条双工 stdio 会话（pi agent 走这里）。
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.AllowSession {
@@ -982,6 +1037,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	// 否则走旧式帧序列，旧 client / 旧部署字节级兼容。
 	resumable := q.Get("resume") == "1" && s.cfg.SessionDetachGrace > 0
 	trace := cleanTrace(q.Get("trace"))
+	nestedEnv := s.sessionEnvFromQuery(q)
 
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -991,9 +1047,9 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(proto.MaxFrame + 1024)
 
 	if resumable {
-		s.serveResumable(conn, cwd, argv, trace)
+		s.serveResumable(conn, cwd, argv, trace, nestedEnv)
 	} else {
-		s.serveLegacy(conn, cwd, argv, trace)
+		s.serveLegacy(conn, cwd, argv, trace, nestedEnv)
 	}
 }
 
@@ -1022,14 +1078,14 @@ func (s *Server) waitSlot(conn *websocket.Conn, notify bool, id, cwd string) err
 	return s.waitSessionSlotFor(ctx, id, cwd, onQueued)
 }
 
-func (s *Server) serveLegacy(conn *websocket.Conn, cwd string, argv []string, trace string) {
+func (s *Server) serveLegacy(conn *websocket.Conn, cwd string, argv []string, trace string, nestedEnv map[string]string) {
 	// 旧 client 不认识 Welcome 帧会直接忽略，所以排队反馈对它无害。
 	if err := s.waitSlot(conn, true, "", cwd); err != nil {
 		writeAndClose(conn, websocket.CloseTryAgainLater, "busy")
 		return
 	}
 	a := newAttachment(conn)
-	sess, err := s.startSession("", "", "", cwd, argv, trace, false, a)
+	sess, err := s.startSession("", "", "", cwd, argv, trace, false, a, nestedEnv)
 	if err != nil {
 		writeAndClose(conn, websocket.CloseInternalServerErr, err.Error())
 		return
@@ -1072,7 +1128,7 @@ func clipRejectReason(s string) string {
 	return s[:cut] + "…"
 }
 
-func (s *Server) serveResumable(conn *websocket.Conn, cwd string, argv []string, trace string) {
+func (s *Server) serveResumable(conn *websocket.Conn, cwd string, argv []string, trace string, nestedEnv map[string]string) {
 	reject := func(reason string) {
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		_ = conn.WriteMessage(websocket.BinaryMessage,
@@ -1137,7 +1193,7 @@ func (s *Server) serveResumable(conn *websocket.Conn, cwd string, argv []string,
 			writeAndClose(conn, websocket.CloseTryAgainLater, "busy")
 			return
 		}
-		sess, err = s.startSession(hello.SessionID, hello.ResumeToken, hello.CommandID, cwd, argv, trace, true, a)
+		sess, err = s.startSession(hello.SessionID, hello.ResumeToken, hello.CommandID, cwd, argv, trace, true, a, nestedEnv)
 		if errors.Is(err, errDuplicate) {
 			reject("duplicate_session")
 			return

@@ -1310,6 +1310,12 @@ func (m *Manager) colabAdmissionMem(c Candidate, now time.Time, sessionSlots boo
 	// 一律 UNKNOWN，保守放行（缺失不等于 0）。
 	acct := candidateMemAccount(c)
 	adm.MemSource = acct.Source
+	if !acct.Known && (estMB > 0 || reservedMB > 0) {
+		memAdmitLogger().Warn("mem_admit fail-open",
+			"event", "sched_admission_fail_open", "reason", "mem_unknown",
+			"backend", c.Name, "kind", label, "mem_source", acct.Source,
+			"est_mb", estMB, "reserved_mb", reservedMB)
+	}
 	if acct.Known && pol.MaxMemUsedPct > 0 {
 		usedPct := float64(acct.UsedMB) * 100 / float64(acct.TotalMB)
 		if usedPct > pol.MaxMemUsedPct {

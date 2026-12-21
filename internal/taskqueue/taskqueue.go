@@ -54,7 +54,15 @@ type Ticket struct {
 	Priority int `json:"priority,omitempty"`
 	// DeadlineMS 是绝对 unix 毫秒；超过后票据被回收（调用方也应停止等待）。
 	DeadlineMS int64 `json:"deadline_ms,omitempty"`
+	// Phase 分段：waiting_token（排队等槽/令牌，尚无 agent 进程）→ exec（已拿到槽位执行）。
+	// 空的旧票据按 waiting_token 处理。
+	Phase string `json:"phase,omitempty"`
 }
+
+const (
+	PhaseWaitingToken = "waiting_token"
+	PhaseExec         = "exec"
+)
 
 type fileFormat struct {
 	Version int      `json:"version"`
@@ -90,6 +98,9 @@ func (s *Store) Enqueue(t Ticket) (Ticket, error) {
 	if t.EnqueuedAt <= 0 {
 		t.EnqueuedAt = time.Now().UnixMilli()
 	}
+	if t.Phase == "" {
+		t.Phase = PhaseWaitingToken
+	}
 	var out Ticket
 	err := s.update(func(f *fileFormat) error {
 		for i := range f.Waiters {
@@ -108,6 +119,9 @@ func (s *Store) Enqueue(t Ticket) (Ticket, error) {
 				}
 				if t.DeadlineMS != 0 {
 					f.Waiters[i].DeadlineMS = t.DeadlineMS
+				}
+				if t.Phase != "" {
+					f.Waiters[i].Phase = t.Phase
 				}
 				out = f.Waiters[i]
 				return nil
@@ -179,6 +193,46 @@ func locateTicket(waiters []Ticket, id string) (head bool, pos, total int, err e
 }
 
 // Leave 移除票据；不存在视为成功。
+// SetPhase 更新票据分段（waiting_token → exec）；eq 不存在时返回 nil。
+func (s *Store) SetPhase(id, phase string) error {
+	return s.updateChanged(func(f *fileFormat) (bool, error) {
+		for i := range f.Waiters {
+			if f.Waiters[i].ID == id {
+				if f.Waiters[i].Phase == phase {
+					return false, nil
+				}
+				f.Waiters[i].Phase = phase
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+}
+
+// WaitingTokenSet 返回仍存活且处于 waiting_token 分段的票据 ID 集合。
+// 僵尸/过期票据不进入集合，供回收器豁免"排队中尚无 agent 进程"的连接。
+func (s *Store) WaitingTokenSet() map[string]bool {
+	out := map[string]bool{}
+	apps, err := s.Snapshot()
+	if err != nil {
+		return out
+	}
+	nowMS := time.Now().UnixMilli()
+	for _, t := range apps {
+		if t.Phase == PhaseExec {
+			continue
+		}
+		if t.DeadlineMS > 0 && nowMS > t.DeadlineMS {
+			continue
+		}
+		if !PIDAlive(t.PID, t.StartTicks) {
+			continue
+		}
+		out[strings.ToLower(strings.TrimSpace(t.ID))] = true
+	}
+	return out
+}
+
 func (s *Store) Leave(id string) error {
 	return s.update(func(f *fileFormat) error {
 		out := f.Waiters[:0]

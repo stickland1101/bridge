@@ -130,6 +130,10 @@ type ReapConfig struct {
 	RemoteQueuedTimeout time.Duration
 	CodegAPI            CodegConnectionAPI
 
+	// WaitingTokens 返回处于 waiting_token 分段且仍存活的排队 trace 集合。
+	// 命中的连接尚无 agent 进程属正常等待，豁免 queued 僵尸回收。
+	WaitingTokens func() map[string]bool
+
 	// 测试注入点。
 	Now         time.Time
 	Signaler    ReapSignaler
@@ -923,6 +927,9 @@ func reclaimProbeLeftovers(cfg ReapConfig, codegPID int, procs []reapProc, threa
 		prefix := id[:6]
 		if prefixCount[prefix] != 1 {
 			continue
+		}
+		if cfg.WaitingTokens != nil && cfg.WaitingTokens()[id] {
+			continue // 等待令牌（waiting_token）豁免：还没有拉起 agent 进程是预期状态
 		}
 		th, ok := threads[prefix]
 		if !ok || th.StartTicks == 0 {

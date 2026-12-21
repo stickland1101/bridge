@@ -634,10 +634,11 @@ func (r *shimRun) runRemoteSession(b client.Backend, c *client.Client, argv []st
 	backendName := b.Name
 	pc := sessionclient.Config{
 		Dial: func(ctx context.Context) (*websocket.Conn, error) {
+			env := nestedSessionEnv()
 			if resume {
-				return c.SessionResumableTraced(ctx, r.remoteCwd, dialArgv, r.traceID)
+				return c.SessionResumableWithEnvTraced(ctx, r.remoteCwd, dialArgv, r.traceID, env)
 			}
-			return c.SessionTraced(ctx, r.remoteCwd, dialArgv, r.traceID)
+			return c.SessionWithEnvTraced(ctx, r.remoteCwd, dialArgv, r.traceID, env)
 		},
 		Resume: resume,
 		Input:  r.stdinBuf,
@@ -1298,6 +1299,31 @@ const caShellScript = `for f in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert
 // 注入面：export 的键名是写死的白名单（NODE_OPTIONS/UV_THREADPOOL_SIZE/TMPDIR），
 // 值（控制面进程环境，运维可控；sessionsDir 来自 health）一律经 shSingleQuote
 // 转义；其余 argv 原样追加在 "sh" 之后，不进脚本正文。调用方禁止往脚本里拼用户输入。
+// nestedSessionEnv 收集需要跨会话继承到执行端的外层环境变量。键来自
+// BRIDGE_ENV_PASSTHROUGH（逗号分隔）加默认运行键；值只在内存中随 WS query
+// 发送，不写日志。密钥类键不继承。
+func nestedSessionEnv() map[string]string {
+	names := []string{"NODE_OPTIONS", "UV_THREADPOOL_SIZE", "LANG", "LC_ALL", "TZ"}
+	for _, n := range splitComma(os.Getenv("BRIDGE_ENV_PASSTHROUGH")) {
+		if n != "" {
+			names = append(names, n)
+		}
+	}
+	out := map[string]string{}
+	for _, k := range names {
+		up := strings.ToUpper(k)
+		if strings.Contains(up, "SECRET") || strings.Contains(up, "TOKEN") ||
+			strings.Contains(up, "PASSWORD") || strings.Contains(up, "CREDENTIAL") ||
+			strings.HasSuffix(up, "_KEY") {
+			continue
+		}
+		if v, ok := os.LookupEnv(k); ok && v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func remoteEnvArgv(argv []string, sessionsDir string) []string {
 	return remoteEnvArgvWithEnv(argv, sessionsDir, "")
 }
