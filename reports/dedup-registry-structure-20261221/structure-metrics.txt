@@ -1,0 +1,68 @@
+# bridge structure metrics
+root=/work/bridge-registry-1447
+
+## packages
+packages=100 go_files=1094 (prod=486 test=608) go_lines=328183
+prod_lines=185980 test_lines=142203
+
+## loc-top (top 10 by total Go lines, prod+test)
+  TOTAL    PROD    TEST PACKAGE
+  41512   19869   21643 github.com/stickland1101/bridge/cmd/acp-remote
+  37875   23326   14549 github.com/stickland1101/bridge/internal/dash
+  28354   17792   10562 github.com/stickland1101/bridge/cmd/bridge
+  27112   12497   14615 github.com/stickland1101/bridge/internal/credbroker
+  26412   14963   11449 github.com/stickland1101/bridge/internal/sched
+  10659    5601    5058 github.com/stickland1101/bridge/internal/lanequeue
+   9997    4827    5170 github.com/stickland1101/bridge/internal/server
+   9978    4919    5059 github.com/stickland1101/bridge/internal/sessionclient
+   9931    7122    2809 github.com/stickland1101/bridge/internal/bridgedb
+   9917    4171    5746 github.com/stickland1101/bridge/internal/relay
+
+## dependencies
+internal_edges=254 packages_with_edges=91
+-- top 10 fan-in (who is depended on) --
+  19 <- github.com/stickland1101/bridge/internal/fslock
+  12 <- github.com/stickland1101/bridge/internal/bridgedb
+  12 <- github.com/stickland1101/bridge/internal/client
+   8 <- github.com/stickland1101/bridge/internal/credbroker
+   8 <- github.com/stickland1101/bridge/internal/proto
+   7 <- github.com/stickland1101/bridge/internal/laneinbox
+   7 <- github.com/stickland1101/bridge/internal/remotepath
+   6 <- github.com/stickland1101/bridge/internal/credtools
+   6 <- github.com/stickland1101/bridge/internal/fsinfo
+   6 <- github.com/stickland1101/bridge/internal/procutil
+-- top 10 fan-out (who depends on many) --
+  57 -> github.com/stickland1101/bridge/cmd/bridge
+  28 -> github.com/stickland1101/bridge/cmd/acp-remote
+  27 -> github.com/stickland1101/bridge/internal/dash
+  14 -> github.com/stickland1101/bridge/internal/server
+   9 -> github.com/stickland1101/bridge/internal/dashcollect
+   7 -> github.com/stickland1101/bridge/internal/sched
+   6 -> github.com/stickland1101/bridge/internal/lanequeue
+   5 -> github.com/stickland1101/bridge/internal/lanelledger
+   5 -> github.com/stickland1101/bridge/internal/piauth
+   5 -> github.com/stickland1101/bridge/internal/router
+
+## dead-code suspicions
+packages_without_prod_importer=11 (test-only=2 no-importer=9)
+no-importer github.com/stickland1101/bridge/internal/infra2accept
+no-importer github.com/stickland1101/bridge/internal/mailbox
+no-importer github.com/stickland1101/bridge/internal/mcpregistry
+no-importer github.com/stickland1101/bridge/internal/memtune
+no-importer github.com/stickland1101/bridge/internal/mode
+no-importer github.com/stickland1101/bridge/internal/skills
+ test-only github.com/stickland1101/bridge/internal/testsock
+ test-only github.com/stickland1101/bridge/internal/v1ref
+no-importer github.com/stickland1101/bridge/test/a2a
+no-importer github.com/stickland1101/bridge/test/a2a/cmd/golden
+no-importer github.com/stickland1101/bridge/test/a2a/stub
+jscpd_baseline=/tmp/lane-registry-1447/inputs/jscpd/jscpd-baseline.json fingerprints=1324 pairs=1356 owner=bridge-duplicate-lane expires=2027-03-21
+jscpd_note=reused 7479 result; no full-repo rerun in this lane
+lifecycle_dead_code name=legacy-exec-session-path owner=serve evidence=internal/server/session.go:1005, internal/server/session.go:1018
+lifecycle_dead_code name=db-legacy-switches-enable-dual-write-read owner=db evidence=internal/bridgedb/config.go:20-37, cmd/bridge/db.go:252-253
+lifecycle_dead_code name=colab-pool-v1-expires-field owner=sched evidence=internal/sched/colab_pool.go:64, internal/sched/colab_pool.go:253
+lifecycle_dead_code name=cred-audit-jsonl-legacy owner=cred-broker evidence=internal/credbroker/audit.go:110, internal/dash/dash.go:475
+lifecycle_dead_code name=legacy-lanequeue-sqlite owner=lanequeue evidence=internal/lanequeue/store.go:124-135, 任务书
+lifecycle_dead_code name=dash-legacy-jsonl-import owner=dash evidence=cmd/bridge/db_dash_import.go:79-90, cmd/bridge/db.go:42
+lifecycle_dead_code name=events-table-unreferenced-kinds owner=db evidence=cmd/bridge/db.go:167-173, cmd/bridge/db.go:244-245
+lifecycle_dead_code_rows=7
