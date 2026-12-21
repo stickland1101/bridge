@@ -1,0 +1,73 @@
+$ go test ./cmd/acp-remote -run ^(TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled|TestNoAltSuspendEnvMappingAndCapRegistry)$ -count=1 -v -timeout 120s
+=== RUN   TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled
+[turn-retry] 2026-12-21T17:19:10Z trace=t-exhaust3 TURN-RETRY-CONFIG attempts=3 base=2m0s max=8m0s
+[dispatch-decision] 2026-12-21T17:19:10Z trace=t-exhaust3 stage=spawn outcome=select error_code=- backend=lease-a est_mb=200 reason=lease-a ok
+2026/12/21 17:19:10 exec start trace= pid=78063 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:10 exec start trace= pid=78062 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:10 exec exit trace= pid=78063 code=0 dur_ms=28
+[turn-retry] 2026-12-21T17:19:10Z trace=t-exhaust3 TURN-RETRY-TRACK method=session/new id=2 session=
+2026/12/21 17:19:10 exec exit trace= pid=78062 code=0 dur_ms=45
+2026/12/21 17:19:10 exec start trace= pid=78074 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:10 exec exit trace= pid=78074 code=0 dur_ms=52
+[dispatch-decision] 2026-12-21T17:19:10Z trace=t-exhaust3 stage=checkout outcome=ok error_code=- backend=lease-a path=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3784879266/002/remote-work
+2026/12/21 17:19:10 exec start trace= pid=78086 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:10 exec exit trace= pid=78086 code=0 dur_ms=8
+[dispatch-decision] 2026-12-21T17:19:10Z trace=t-exhaust3 stage=capability outcome=ok error_code=- backend=lease-a lease=
+2026/12/21 17:19:10 session start backend=lease-a pid=78092 id=32e0741938469e2e resumable=true cwd=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3784879266/002/remote-work trace=t-exhaust3
+[turn-retry] 2026-12-21T17:19:11Z trace=t-exhaust3 TURN-RETRY-UNTRACKED id=1 stopReason= hasError=false
+[turn-retry] 2026-12-21T17:19:11Z trace=t-exhaust3 TURN-RETRY-SESSION id=2 session=sid-int
+[turn-retry] 2026-12-21T17:19:11Z trace=t-exhaust3 TURN-RETRY-TRACK method=session/prompt id=3 session=sid-int held=false
+2026/12/21 17:19:11 exec start trace= pid=78117 cwd=/tmp argv0=/bin/sh
+[turn-retry] 2026-12-21T17:19:11Z trace=t-exhaust3 TURN-RETRY-NO-RETRY stopReason=end_turn cause= retryable=false attempts=0/3 session=true errTextLen=18 injected=false
+[turn-retry] 2026-12-21T17:19:11Z trace=t-exhaust3 TURN-RETRY-OUTCOME skipped attempts=0/3 session=sid-int rule=not-failed trace=t-exhaust3
+[dispatch-decision] 2026-12-21T17:19:11Z trace=t-exhaust3 stage=spawn outcome=migrate error_code=transport_abnormal_close backend=lease-a reason=ws read: websocket: close 1006 (abnormal closure): unexpected EOF
+2026/12/21 17:19:11 exec start trace= pid=78120 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:11 exec exit trace= pid=78117 code=0 dur_ms=34
+2026/12/21 17:19:11 session destroy backend=lease-a pid=78092 id=32e0741938469e2e reason=server shutdown
+2026/12/21 17:19:11 exec start trace= pid=78131 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:11 session end backend=lease-a pid=78092 code=0 cwd=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3784879266/002/remote-work id=32e0741938469e2e reason="server shutdown" attaches=1 age=0s trace=t-exhaust3
+2026/12/21 17:19:11 destroy cleanup backend=lease-a id=32e0741938469e2e leader=78092 reason=server shutdown dry_run=true escaped_killed=0 escaped_skipped=0 truncated=false
+[acp-remote] trace=t-exhaust3 MIGRATE phase=preserve-isolation-warn from=lease-a to=- dur=0s result=source lease unreachable at migration (trace=t-exhaust3): isolation dirs under /tmp/lane-* or /work/*-* on the old lease could NOT be harvested and may be lost with it; check the old host's same-named path before assuming work is gone
+[acp-remote] trace=t-exhaust3 MIGRATE phase=start from=lease-a to=colab-e dur=103ms result=transport_abnormal_close
+[acp-remote] trace=t-exhaust3 MIGRATE phase=prepare from=lease-a to=colab-e dur=2ms result=mkdir remote cwd: 503 Service Unavailable: no lease here
+2026/12/21 17:19:11 exec exit trace= pid=78120 code=137 dur_ms=105
+2026/12/21 17:19:11 exec exit trace= pid=78131 code=137 dur_ms=81
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=231ms result=elapsed=0s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=355ms result=elapsed=0s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=480ms result=elapsed=0s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=584ms result=elapsed=1s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=711ms result=elapsed=1s reason=全部候选不可用: colab-e: 已试过 suspend=true
+[acp-remote] trace=t-exhaust3 MIGRATE phase=noalt-wait from=lease-a to=- dur=835ms result=elapsed=1s reason=全部候选不可用: colab-e: 已试过 suspend=true
+2026/12/21 17:19:12 exec start trace= pid=78272 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:12 exec exit trace= pid=78272 code=0 dur_ms=19
+2026/12/21 17:19:12 exec start trace= pid=78276 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:12 exec exit trace= pid=78276 code=0 dur_ms=10
+2026/12/21 17:19:12 exec start trace= pid=78282 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:12 exec exit trace= pid=78282 code=0 dur_ms=9
+2026/12/21 17:19:12 exec start trace= pid=78284 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:12 exec exit trace= pid=78284 code=0 dur_ms=40
+2026/12/21 17:19:12 exec start trace= pid=78289 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:12 exec exit trace= pid=78289 code=0 dur_ms=22
+[acp-remote] trace=t-exhaust3 MIGRATE phase=preserve-warn from=colab-e to=lease-b dur=220ms result=no git snapshot captured (workspace is not a git repo or capture failed); no patch exported
+2026/12/21 17:19:12 exec start trace= pid=78291 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:12 exec exit trace= pid=78291 code=0 dur_ms=5
+2026/12/21 17:19:12 exec start trace= pid=78292 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:12 exec exit trace= pid=78292 code=0 dur_ms=13
+2026/12/21 17:19:12 exec start trace= pid=78294 cwd=/tmp argv0=/bin/sh
+2026/12/21 17:19:12 exec exit trace= pid=78294 code=12 dur_ms=28
+2026/12/21 17:19:12 session start backend=lease-b pid=78297 id=8c2a9c0c915e1d81 resumable=true cwd=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3784879266/002/remote-work trace=t-exhaust3
+[turn-retry] 2026-12-21T17:19:12Z trace=t-exhaust3 TURN-RETRY-RESUME session=sid-int cause=会话迁移：旧租约传输中断；注意：旧租约在迁移时不可达，你之前在 /tmp/lane-* 或 /work/*-* 隔离目录（含 git worktree）里留下的未提交工作无法确认是否保留（可能还在旧主机同名路径上）。请先向用户报告这一情况，不要假设工作还在、也不要重做一遍掩盖丢失。；远端 checkpoint 分支 refs/heads/wip/t-exhaust3 未能在目标租约恢复 dirty 态（原因：dirty_target） trace=t-exhaust3
+[acp-remote] trace=t-exhaust3 MIGRATE phase=resume from=- to=lease-b dur=0s result=continue prompt injected: in_flight_user
+[turn-retry] 2026-12-21T17:19:12Z trace=t-exhaust3 TURN-RETRY-TRACK method=session/prompt id=4 session=sid-int held=false
+[acp-remote] trace=t-exhaust3 MIGRATE phase=done from=colab-e to=lease-b dur=334ms result=resumed
+[acp-remote] trace=t-exhaust3 MIGRATE phase=died from=colab-e to=lease-b dur=335ms result=transport_abnormal_close
+2026/12/21 17:19:12 session destroy backend=lease-b pid=78297 id=8c2a9c0c915e1d81 reason=server shutdown
+2026/12/21 17:19:12 destroy cleanup backend=lease-b id=8c2a9c0c915e1d81 leader=78297 reason=server shutdown dry_run=true escaped_killed=0 escaped_skipped=0 truncated=false
+2026/12/21 17:19:12 session end backend=lease-b pid=78297 code=0 cwd=/tmp/TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancell3784879266/002/remote-work id=8c2a9c0c915e1d81 reason="server shutdown" attaches=1 age=0s trace=t-exhaust3
+--- PASS: TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled (1.66s)
+=== RUN   TestNoAltSuspendEnvMappingAndCapRegistry
+[turn-retry] 2026-12-21T17:19:12Z trace=t-runner TURN-RETRY-CONFIG attempts=3 base=2m0s max=8m0s
+--- PASS: TestNoAltSuspendEnvMappingAndCapRegistry (0.00s)
+PASS
+ok  	github.com/stickland1101/bridge/cmd/acp-remote	1.705s
+TARGET_TEST_RC=0

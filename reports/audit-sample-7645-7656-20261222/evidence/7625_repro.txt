@@ -1,0 +1,16 @@
+$ ./scripts/acceptance/pool-collapse-colabh-20261221/acceptance.sh --expect-pass
+OK   [F2P-1] TestAcceptanceLegacyBudgetDoesNotCollapseSuspendCap -> pass (期望 pass)
+OK   [F2P-2] TestAcceptanceFreshIdleLeaseNotStarvedByStableBusyPreference -> pass (期望 pass)
+OK   [F2P-3] TestAcceptanceSequentialChooseCollapsesOntoColabH -> pass (期望 pass)
+OK   [PROBE-1] TestAcceptanceKaggleTakeoverWhenColabSaturated -> pass (期望 pass)
+OK   [PROBE-2] TestAcceptanceSharedPortHidesFreshLeaseFromPool -> pass (期望 pass)
+acceptance: 全部符合期望（mode=expect-pass）
+ACCEPT_RC=0
+$ python3 scripts/validate-lifecycle-registry.py
+GREEN registry=docs/lifecycle-registry.md rows=87 cap=39 dead-code=7 dual-write=10 kill-switch=12 shadow=11 workaround=8
+REGISTRY_RC=0
+$ go build -o /work/audit-bins/audit7625-acp-remote ./cmd/acp-remote
+BUILD_ACP_RC=0
+$ go test ./internal/sched -count=1 -timeout 120s
+ok  	github.com/stickland1101/bridge/internal/sched	6.685s
+SCHED_TEST_RC=0

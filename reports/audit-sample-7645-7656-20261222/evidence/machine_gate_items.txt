@@ -1,0 +1,51 @@
+=== date
+2026-12-21T17:18:57Z
+=== remote ls-remote selected heads
+77e0890eb6fdac014be4b4c01e546ce9ca2fe1a2	refs/heads/beta
+bbd77e3aaa080107a4a9e2547fc9c4dc8462a16d	refs/heads/fix/audit-sample-7642-7653-20261222
+b4f1bc2ac8bf23c7f412cced9e8b98fa243ae4e1	refs/heads/fix/audit-sample-7645-7656-20261222
+3323f7134021b86db15c94252d8dd4a3e3afede7	refs/heads/fix/merge-owner-race-a-20261222
+d81c654cb9681b6614fa90e06da90f1d38c64613	refs/heads/fix/migration-exhausted-terminal4-20261221
+8c4708c45a3536e275a90869baad358699227ae0	refs/heads/fix/owner-entrypoint-race-b-20261221
+2fc3e39c8fd111998f2e4d8f648d9d6ce2f83f21	refs/heads/main
+=== 7645
+branch_remote=0 (0=absent)
+6217a43_in_beta=0
+main..6217a43=0	2
+6217a43..beta=0	1
+6217a43:reports/owner-entrypoint-race-a-20261221.md:4:Marker: `OWNER-ENTRYPOINT-RACE-A-DONE`
+ 13 files changed, 1006 insertions(+), 5 deletions(-)
+=== 7646
+8c4708c45a3536e275a90869baad358699227ae0	refs/heads/fix/owner-entrypoint-race-b-20261221
+main..8c4708c=0	9
+8c4708c:reports/owner-entrypoint-race-b-20261221.md:3:Marker: `OWNER-ENTRYPOINT-RACE-B-DONE`
+ 11 files changed, 1160 insertions(+), 3 deletions(-)
+17:+      # dash 内嵌 reconciler-owner 默认开启；off 为逃生开关（日志明示不启动）。
+18:+      BRIDGE_DASH_OWNER: "${BRIDGE_DASH_OWNER:-on}"
+31:+# 竞速 B 嵌入路线：bridge-dash 常驻进程默认内嵌同一个 reconciler-owner
+33:+# BRIDGE_DASH_OWNER_INTERVAL / BRIDGE_RECONCILER_INTERVAL 周期运行，默认 60s）。
+34:+# 与独立 reconciler-owner CLI 共用 <bridge.db>.owner-leader.lock 单写者锁，
+36:+# 逃生开关：BRIDGE_DASH_OWNER=off（关闭时显式日志“将不会启动”且不占锁）。
+48:+  -e BRIDGE_DASH_OWNER=${BRIDGE_DASH_OWNER:-on} \
+64:+# 内嵌 reconciler-owner 默认开；dash.env 可写 BRIDGE_DASH_OWNER=off 逃生关闭。
+65:+Environment=BRIDGE_DASH_OWNER=on
+=== 7656
+bbd77e3aaa080107a4a9e2547fc9c4dc8462a16d	refs/heads/fix/audit-sample-7642-7653-20261222
+main..bbd77e3=0	3
+bbd77e3:reports/audit-sample-7642-7653-20261222.md:145:AUDIT-SAMPLE-7642-7653-DONE
+ 13 files changed, 797 insertions(+)
+bbd77e3 audit: record post-push self-check for audit branch
+2e2893f audit: final report for sample 7642-7655 with verdicts and reproduced evidence
+c24be21 checkpoint: audit sample 7642-7655 gate0, evidence plan
+=== 7625
+d81c654cb9681b6614fa90e06da90f1d38c64613	refs/heads/fix/migration-exhausted-terminal4-20261221
+a03f6ba_ancestor=0
+a03f6ba..d81c654=0	5
+main..d81c654=26	8
+d81c654:reports/migration-exhausted-terminal4-20261221.md:3:- Marker: `MIGRATION-EXHAUSTED-TERMINAL4-DONE`
+d81c654:reports/migration-exhausted-terminal4-20261221.md:168:MIGRATION-EXHAUSTED-TERMINAL4-DONE
+ 20 files changed, 1411 insertions(+), 114 deletions(-)
+=== 7650/7652 cross-repo 403
+newapi object 1face392=fatal: git cat-file: could not get object info; rc=128
+colab object f113a73=fatal: Not a valid object name f113a73; rc=128
+colab object 8d151b6=fatal: Not a valid object name 8d151b6; rc=128

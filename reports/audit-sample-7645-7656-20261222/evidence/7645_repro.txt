@@ -1,0 +1,257 @@
+$ go build -o /work/audit-bins/audit7645-bridge ./cmd/bridge
+go: downloading github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+go: downloading gopkg.in/yaml.v3 v3.0.1
+go: downloading modernc.org/sqlite v1.64.0
+go: downloading golang.org/x/sys v0.49.0
+go: downloading golang.org/x/net v0.60.0
+go: downloading modernc.org/libc v1.80.1
+go: downloading github.com/dustin/go-humanize v1.1.0
+go: downloading github.com/google/uuid v1.6.0
+go: downloading modernc.org/mathutil v1.7.1
+go: downloading modernc.org/memory v1.12.1
+go: downloading github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
+BUILD_RC=0
+$ BRIDGE_BIN=/work/audit-bins/audit7645-bridge bash scripts/owner-entrypoint-race-a-smoke.sh
+fixture_work=/tmp/owner-race-a-smoke.EBJNIV
+db_before=ABSENT
+first_resident_healthcheck_rc=0
+second_owner_once_rc=1
+reconciler-owner: starting mode=shadow db=/tmp/owner-race-a-smoke.EBJNIV/state/bridge.db interval=60s
+bridge reconciler-owner serve: single-writer lock busy: another reconciler-owner is already running for /tmp/owner-race-a-smoke.EBJNIV/state/bridge.db (/tmp/owner-race-a-smoke.EBJNIV/state/bridge.db.reconciler-owner.lock)
+first_resident_sigterm_rc=0
+first_tick_log_lines:
+reconciler-owner shadow tick: db=/tmp/owner-race-a-smoke.EBJNIV/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797872834350-1bf2c69f5a11 desired=13 clamped=13 errors=0 mode=shadow
+seeded_sessions_leases_events=1,1,1_lane_queue_lane_bindings=1,1
+restart_sigterm_rc=0
+reconciler-owner shadow tick: db=/tmp/owner-race-a-smoke.EBJNIV/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797872836328-7426b2ba33de desired=13 clamped=13 errors=0 mode=shadow
+count lanes=1
+count lane_events=1
+count dynconc_ticks=2
+count dynconc_state=1
+count dynconc_metrics=8
+count lane_inbox=1
+count lane_evaluations=1
+count lane_queue=1
+count lane_bindings=1
+count sessions=1
+count leases=1
+count events=1
+distinct_dynconc_ticks=2
+restart_idempotent=PASS
+disabled_once_rc=0
+reconciler-owner: disabled via BRIDGE_RECONCILER_ENABLED=0; no ticks will run
+healthcheck-reconciler-owner: disabled via BRIDGE_RECONCILER_ENABLED
+disabled_healthcheck_rc=0
+SMOKE_PASS
+SMOKE_RC=0
+$ python3 deploy/test_owner_entrypoint_race_a.py
+{
+  "checks": [
+    {
+      "detail": "/tmp/tmpofsvsvm6/control.env",
+      "fatal": true,
+      "name": "control-env-exists",
+      "ok": true
+    },
+    {
+      "detail": "skip",
+      "fatal": true,
+      "name": "drain",
+      "ok": true
+    },
+    {
+      "detail": "immutable tag",
+      "fatal": true,
+      "name": "pulled:ghcr.io/stickland1101/bridge-control:sha-6e16c99",
+      "ok": true
+    },
+    {
+      "detail": "/tmp/tmpofsvsvm6/snapshot.json",
+      "fatal": true,
+      "name": "snapshot",
+      "ok": true
+    },
+    {
+      "detail": "container absent; --include-missing to create",
+      "fatal": false,
+      "name": "cred-broker:skipped",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "cred-lease:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "cred-lease:probe",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "relay:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "relay:probe",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "mcp-relay:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "mcp-relay:probe",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "mcp-bridge:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "mcp-bridge:probe",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "dash:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "dash:probe",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "dash-tasks:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "dash-tasks:probe",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "ui-proxy:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "ui-proxy:probe",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "a2a-server:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "a2a-server:probe",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "executor-link:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "executor-link:probe",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "transcript-sync:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "transcript-sync:probe",
+      "ok": true
+    },
+    {
+      "detail": "required default service absent; creating",
+      "fatal": false,
+      "name": "reconciler-owner:auto-create",
+      "ok": true
+    },
+    {
+      "detail": "healthy",
+      "fatal": true,
+      "name": "reconciler-owner:health",
+      "ok": true
+    },
+    {
+      "detail": "ok",
+      "fatal": true,
+      "name": "reconciler-owner:probe",
+      "ok": true
+    },
+    {
+      "detail": "11 service(s): ['cred-lease', 'relay', 'mcp-relay', 'mcp-bridge', 'dash', 'dash-tasks', 'ui-proxy', 'a2a-server', 'executor-link', 'transcript-sync', 'reconciler-owner']",
+      "fatal": true,
+      "name": "switch",
+      "ok": true
+    }
+  ],
+  "command": "switch",
+  "generated_at": "2026-12-21T17:07:19Z",
+  "image_env": {
+    "BRIDGE_CONTROL_IMAGE": "ghcr.io/stickland1101/bridge-control:sha-6e16c99"
+  },
+  "image_smoke": {},
+  "ok": true,
+  "preflight": {},
+  "schema": 1,
+  "services": [
+    "cred-broker",
+    "cred-lease",
+    "relay",
+    "mcp-relay",
+    "mcp-bridge",
+    "dash",
+    "dash-tasks",
+    "ui-proxy",
+    "a2a-server",
+    "executor-link",
+    "transcript-sync",
+    "reconciler-owner"
+  ],
+  "snapshot_path": "/tmp/tmpofsvsvm6/snapshot.json"
+}
+........
+----------------------------------------------------------------------
+Ran 8 tests in 1.187s
+
+OK
+DEPLOY_ENTRY_RC=0
+$ python3 deploy/test_reconciler_owner_deploy.py
+....

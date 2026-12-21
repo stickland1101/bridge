@@ -1,0 +1,43 @@
+=== 7656 target diff/marker/unique
+bbd77e3aaa080107a4a9e2547fc9c4dc8462a16d 2026-12-21T16:26:38+00:00 audit: record post-push self-check for audit branch
+main..bbd77e3=3
+ reports/audit-sample-7642-7653-20261222.md         | 145 +++++++++++++++++++++
+ .../audit-sample-7642-7653-20261222/CHECKPOINT.md  |  27 ++++
+ reports/audit-sample-7642-7653-20261222/PLAN.md    |  31 +++++
+ .../evidence/claims_7651.txt                       | 105 +++++++++++++++
+ .../evidence/gate0.txt                             |  57 ++++++++
+ .../evidence/machine_gate.txt                      | 117 +++++++++++++++++
+ .../evidence/post_push_selfcheck.txt               |  19 +++
+ .../evidence/receipts.txt                          |  20 +++
+ .../evidence/tests_7642.txt                        |  39 ++++++
+ .../evidence/tests_7651.txt                        |  74 +++++++++++
+ .../evidence/tests_7653.txt                        |  75 +++++++++++
+ .../evidence/tests_7655.txt                        |  47 +++++++
+ .../evidence/verify_selfcheck_compare.txt          |  41 ++++++
+ 13 files changed, 797 insertions(+)
+bbd77e3:reports/audit-sample-7642-7653-20261222.md:6:- 目标 marker：`AUDIT-SAMPLE-7642-7653-DONE`
+bbd77e3:reports/audit-sample-7642-7653-20261222.md:142:  - `git grep -n AUDIT-SAMPLE-7642-7653-DONE HEAD -- reports/audit-sample-7642-7653-20261222.md`
+bbd77e3:reports/audit-sample-7642-7653-20261222.md:145:AUDIT-SAMPLE-7642-7653-DONE
+=== 7656 migrate.py syntax recheck from local newapi object be666b5
+PY_COMPILE_BE666B5_RC=0
+SHOW_BASE_RC=128
+  File "/tmp/audit7656_migrate_1df6165.py", line 1
+    fatal: invalid object name '1df6165'.
+                   ^^^^^^
+SyntaxError: invalid syntax
+PY_COMPILE_BASE_RC=1
+=== cross-repo ls-remote current
+$ cd /work/newapi && git ls-remote --heads origin refs/heads/beta refs/heads/fix/newapi-gap93-20261221
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 403
+NEWAPI_LS_REMOTE_RC=128
+$ cd /work/colab-lab && git ls-remote --heads origin refs/heads/main refs/heads/beta refs/heads/fix/colab-beta-promote-check-20261221
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/colab-lab.git/': The requested URL returned error: 403
+COLAB_LS_REMOTE_RC=128
+=== local objects check
+fatal: git cat-file: could not get object info
+NEWAPI_GAP93_OBJ_RC=128
+fatal: Not a valid object name f113a73
+COLAB_F113A73_OBJ_RC=128
+fatal: Not a valid object name 8d151b6
+COLAB_LANE_OBJ_RC=128
+=== colab local report key lines
