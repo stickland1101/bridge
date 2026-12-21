@@ -1,0 +1,7 @@
+health 200 {"ok":true,"service":"one-agent-logs","schema":1,"ts":"2026-12-21T12:50:25.619Z","d1":true,"kv":true,"query_key_required":true,"sample_rate":1,"asset_sample_rate":0.05,"rows":0,"last_event_ms":null,"last_event_age_s":null}
+{"pi_log":1,"kind":"ingest","level":"info","msg":"batch accepted","written":1,"rejected":0,"trace_id":"874482b74577fd8103b1c76ede0f5054"}
+ingest 200 {"ok":true,"written":1,"rejected":0,"traceId":"874482b74577fd8103b1c76ede0f5054"}
+health2 200 {"ok":true,"service":"one-agent-logs","schema":1,"ts":"2026-12-21T12:50:25.727Z","d1":true,"kv":true,"query_key_required":true,"sample_rate":1,"asset_sample_rate":0.05,"rows":1,"last_event_ms":1797857425693,"last_event_age_s":0}
+query 200 {"ok":true,"schema":1,"from":1797853825744,"to":1797857425744,"limit":5,"offset":0,"total":1,"events":[{"id":1,"ts":"2026-12-21T12:50:25.693Z","ts_ms":1797857425693,"trace_id":"874482b74577fd8103b1c76ede0f5054","span_id":"4526e7b394d1b983","parent_span_id":null,"level":"info","kind":"client","route":"/api/logs/ingest","method":"POST","status":null,"dur_ms":null,"msg":"audit smoke event","attrs":{},"err":null,"colo":null,"ray":null,"client_hash":null,"ingest_src":"client","v":1}]}
+(node:36743) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)

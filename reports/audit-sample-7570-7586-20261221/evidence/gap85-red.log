@@ -1,0 +1,21 @@
+(node:23780) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+G6 · admin channel CRUD e2e (worker.fetch + in-process D1)
+[ssrf] note: SSRF_DNS_POST_RESOLVE is inactive on this runtime (non-Workers default); deployed Workers keep post-resolve DNS validation on unless it is explicitly disabled.
+  PASS admin gate: anonymous 401, normal user 403, no rows written
+  PASS create → detail → list: form values round-trip, key never echoed in full
+  PASS partial update: omitted fields stay, renamed channel keeps its key
+  FAIL empty key on update keeps the stored key and multi-key state
+       AssertionError [ERR_ASSERTION]: blank key must not wipe the pool
++ actual - expected
+
++ ''
+- 'sk-first\nsk-second'
+
+    at file:///tmp/lane-audit2018/newapi-smoke/tests/test_g6_admin_channel_crud_e2e.mjs:165:10
+    at async t (file:///tmp/lane-audit2018/newapi-smoke/tests/test_g6_admin_channel_crud_e2e.mjs:32:9)
+    at async file:///tmp/lane-audit2018/newapi-smoke/tests/test_g6_admin_channel_crud_e2e.mjs:151:1
+  PASS real key rotation replaces the pool and resets per-key state
+  PASS status toggle then delete: row and abilities gone, 404 afterwards, audits kept
+
+== RESULT: 5 passed, 1 failed ==
