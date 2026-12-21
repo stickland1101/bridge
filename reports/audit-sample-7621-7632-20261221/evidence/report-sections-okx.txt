@@ -1,0 +1,55 @@
+== complete135b settlement mentions
+5:- base: `main` @ `8a001674b4ea83a467041ecf115772507ded1592`；父 checkpoint complete135 @ `42ad3f0`
+23:- complete135：远端只有 `CHECKPOINT.md`+`PLAN.md`（`42ad3f0`），`migration_exhausted` 未结算；本支续做。
+117:1. **会话迁移 / 容器重置**：中途 `/work/okx` 回到 `main`、`/tmp` 清空；已从远端 `53182d7` 恢复本支并从远端分支重建去重集，checkpoint 已推 `3d41f40`。丢失的只是未推的中间证据，最终证据本轮全部重跑生成。
+139:## 自核
+142:- 最终头以 `git ls-remote origin refs/heads/fix/okx-complete135b-20261221` 为准：要求 ≠ 基线 `8a001674` 且独有提交 > 0；done 通知只在推送 + marker 之后发出。
+== complete135b settlement section heads
+1:# OKX-COMPLETE135B 结算
+10:## Gate0（正向检查，任一失败即 BLOCKED）
+21:## 前批结算核对
+27:## 去重
+33:## 本批结果
+47:## 本批 manifest（22 条）
+76:## 失败候选（20 条，未进 manifest）
+87:## pytest（rc verbatim）
+99:## 模块冒烟（模块 + 确切命令 + rc 原文）
+115:## 新问题
+123:## 全流程（资源、不存在怎么办、欠账）
+139:## 自核
+== crawl34 settlement heads
+1:# OKX crawl round 20261221-34 — SETTLEMENT
+13:## 1. Result summary
+54:## 2. Baseline and dedupe
+77:## 3. Code and test changes
+93:## 4. Raw verification (exact commands and raw rc)
+95:### Crawl
+111:### Pytest
+126:### Real module/tool smoke (startup + real API + save path)
+145:## 5. Full-process section
+147:### Resources
+160:### Absence handling
+172:### Debts -> PLAN
+188:### New problems (reported via `lane_notify`)
+== crawl34 report files
+reports/okx-crawl34-20261221/PLAN.md
+reports/okx-crawl34-20261221/SETTLEMENT.md
+reports/okx-crawl34-20261221/crawl.log
+reports/okx-crawl34-20261221/dedupe.json
+reports/okx-crawl34-20261221/duplicates.jsonl
+reports/okx-crawl34-20261221/gate0.txt
+reports/okx-crawl34-20261221/manifest.jsonl
+reports/okx-crawl34-20261221/pytest.log
+reports/okx-crawl34-20261221/smoke.log
+reports/okx-crawl34-20261221/summary.json
+reports/okx-crawl34-20261221/verify.log
+== crawl34 SETTLEMENT marker lines
+3:OKX-CRAWL34-DONE
+== integrate41b settlement heads
+1:# Settlement — OKX-INTEGRATE41B-DONE
+15:## Gate0 / 隔离 / 凭据
+22:## 去重与载荷选择（vs integrate40@0b2a81c）
+46:## pytest 与真实模块冒烟（命令 + rc 原文）
+70:## 新问题
+78:## 全流程
+100:## PR 描述（供合入 crawl 线，未在本 lane 创建/合并）

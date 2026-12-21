@@ -1,0 +1,6 @@
+## newapi ls-remote heads
+1df61657466f9ffc40f4c0c767005a9aacba5b01	refs/heads/beta
+3a389f57beff081939846b4ac9da753ab18e5562	refs/heads/fix/newapi-gap89b-20261221
+796b53670d6af55d85c3d86b08bcd74c8ebcc52b	refs/heads/fix/newapi-gap91-20261221
+c0b357adda8d753c804e88b477c53ddf0a729356	refs/heads/main
+rc=0

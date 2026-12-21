@@ -1,0 +1,171 @@
+== collected 2026-12-21T16:01:33Z host=446d0ea5206f
+== gate0
+hostname=446d0ea5206f
+control_plane=hcss-ecs-47d5
+hostname_not_control_plane=yes
+work_exists=yes
+bridge_git=true
+bridge_head=6e16c990f561f366b89eff60513c6ed94fa47a55
+origin=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+insteadOf:
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+df:
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  3.5G  105G   4% /
+overlay         108G  3.5G  105G   4% /
+historical_hostname_note=previous_lease_909b03a16153_then_migrated_446d0ea5206f
+== audit branch
+c34a32cdc975b9486c46759bfc0d4dfab0c1d956
+6e16c990f561f366b89eff60513c6ed94fa47a55
+== OKX ls-remote selected
+cdbf7bfa2bafee36159ec8762843e396e1f9ef92	refs/heads/beta
+a0d810bc8e65f45a1af10c56729e4ac7d290e0be	refs/heads/fix/okx-complete135b-20261221
+f82198ddd7ac7fd4bb84458a2f99ab47cff39a8f	refs/heads/fix/okx-crawl34-20261221
+53511d529c34a018b1f01994cec400f33f4c5b34	refs/heads/fix/okx-integrate41b-20261221
+8a001674b4ea83a467041ecf115772507ded1592	refs/heads/main
+-- complete135b rev-list origin/main..origin/fix/okx-complete135b-20261221 = 5; merge-base=8a001674b4ea83a467041ecf115772507ded1592
+-- crawl34 rev-list origin/main..origin/fix/okx-crawl34-20261221 = 14; merge-base=8a001674b4ea83a467041ecf115772507ded1592
+-- integrate41b rev-list origin/main..origin/fix/okx-integrate41b-20261221 = 1955; merge-base=8a001674b4ea83a467041ecf115772507ded1592
+complete135b log main..head:
+a0d810b complete135b: 22 strategy completions + HTF tail lookahead fix + settlement
+3d41f40 checkpoint(complete135b): recover lane after session migration
+53182d7 checkpoint(complete135b): dedupe recheck + real-market orig smoke in progress
+602e06d checkpoint(complete135b): Gate0 PASS + plan
+42ad3f0 checkpoint(complete135): Gate0 PASS + dedup union 649 + plan
+complete135b count beta..head: 5
+crawl34 log main..head:
+f82198d crawl34: record remote ls-remote self-check
+fa402b1 crawl34: fix settlement source-size note
+32ca41e crawl34: settlement + reports + landed 29 sources + OKX-CRAWL34-DONE
+3c2e060 crawl34: fresh deep-pagination surfaces + generic classifier (checkpoint)
+f26d410 crawl33: settlement + verify + OKX-CRAWL33-DONE
+daa181c crawl33: round 20261221-33 results (55 rows, 45 new, 44 sourced, 10 duplicates)
+39ee542 crawl33: round tool + fresh surfaces + crawl32-inclusive baseline tests
+930d906 crawl33: checkpoint - Gate0 + lane plan (round 20261221-33)
+27e22db crawl32: round 20261221-32 results (37 rows, 26 new, 11 duplicates)
+b9145ce crawl32: round tool, report-name hook, unmerged baseline loader
+d8a4b0b crawl31: fresh GitHub surfaces + deep paging + GitLab backfill + unmerged dedupe (round 20261221-31) OKX-CRAWL31-DONE
+7f5cf0d crawl31: checkpoint - lane/Gate0/base setup (round 20261221-31)
+09d6247 crawl29: fresh GitHub topic surfaces + in-flight dedupe (round 20261221-29) OKX-CRAWL29-DONE
+13af3e1 crawl(20261221-27): strategy batch 45 rows/32 new/31 files + settlement (OKX-CRAWL27-DONE)
+crawl34 count crawl33..head: 4
+crawl34 log crawl33..head:
+f82198d crawl34: record remote ls-remote self-check
+fa402b1 crawl34: fix settlement source-size note
+32ca41e crawl34: settlement + reports + landed 29 sources + OKX-CRAWL34-DONE
+3c2e060 crawl34: fresh deep-pagination surfaces + generic classifier (checkpoint)
+integrate41b count main..head: 1955
+integrate41b count integrate40..head: 53
+integrate41b payload count 8ec4f65: 51
+integrate41b diff shortstat:  883 files changed, 167022 insertions(+), 13 deletions(-)
+integrate41b diff name-status counts:
+A 875
+M 8
+markers exact:
+# complete135b OKX-COMPLETE135B-DONE filenames:
+reports/okx-complete135b-20261221/OKX-COMPLETE135B-DONE
+text hits:
+origin/fix/okx-complete135b-20261221:reports/okx-complete135b-20261221/OKX-COMPLETE135B-DONE:1:OKX-COMPLETE135B-DONE
+origin/fix/okx-complete135b-20261221:reports/okx-complete135b-20261221/SETTLEMENT.md:3:- marker: `OKX-COMPLETE135B-DONE`
+origin/fix/okx-complete135b-20261221:reports/okx-complete135b-20261221/index.json:6: "marker": "OKX-COMPLETE135B-DONE",
+# crawl34 OKX-CRAWL34-DONE filenames:
+NO_FILENAME
+text hits:
+origin/fix/okx-crawl34-20261221:reports/okx-crawl34-20261221/PLAN.md:7:- Target marker: `OKX-CRAWL34-DONE`
+origin/fix/okx-crawl34-20261221:reports/okx-crawl34-20261221/SETTLEMENT.md:3:OKX-CRAWL34-DONE
+origin/fix/okx-crawl34-20261221:reports/okx-crawl34-20261221/verify.log:4:marker=OKX-CRAWL34-DONE
+# integrate41b OKX-INTEGRATE41B-DONE filenames:
+OKX-INTEGRATE41B-DONE
+text hits:
+== integrate41b marker content
+OKX-INTEGRATE41B-DONE
+lane: integrate41b-20261221-2c8d21f8
+branch: fix/okx-integrate41b-20261221
+base: 0b2a81c6710b5e6b844091e5ac4011bfa166ab68 (fix/okx-integrate40-20261221)
+settlement: Settlement-OKX-INTEGRATE41B-20261221.md
+manifest: reports/okx-integrate41b-20261221/manifest.json
+smoke: reports/okx-integrate41b-20261221/smoke.log
+== crawl34 report tree
+reports/okx-crawl34-20261221/PLAN.md
+reports/okx-crawl34-20261221/SETTLEMENT.md
+reports/okx-crawl34-20261221/crawl.log
+reports/okx-crawl34-20261221/dedupe.json
+reports/okx-crawl34-20261221/duplicates.jsonl
+reports/okx-crawl34-20261221/gate0.txt
+reports/okx-crawl34-20261221/manifest.jsonl
+reports/okx-crawl34-20261221/pytest.log
+reports/okx-crawl34-20261221/smoke.log
+reports/okx-crawl34-20261221/summary.json
+reports/okx-crawl34-20261221/verify.log
+== complete135b marker content
+OKX-COMPLETE135B-DONE
+branch: fix/okx-complete135b-20261221
+base: 8a001674b4ea83a467041ecf115772507ded1592
+== newapi
+1df61657466f9ffc40f4c0c767005a9aacba5b01	refs/heads/beta
+3a389f57beff081939846b4ac9da753ab18e5562	refs/heads/fix/newapi-gap89b-20261221
+796b53670d6af55d85c3d86b08bcd74c8ebcc52b	refs/heads/fix/newapi-gap91-20261221
+c0b357adda8d753c804e88b477c53ddf0a729356	refs/heads/main
+gap89b count beta..head=3 vs main=446
+gap89b log beta..head:
+3a389f5 docs(gap89b): settlement - NEWAPI-GAP89B-DONE
+a20c7fe fix(gap89b): honor numeric admin user status; repair payment e2e snapshot
+a6afc85 docs(gap89): checkpoint - gate0, dedup gap80-88
+gap89b claimed 1939846 cat-file:
+fatal: Not a valid object name 1939846
+gap91 count beta..head=3 vs main=446
+gap91 log beta..head:
+796b536 docs(gap91): settlement report NEWAPI-GAP91-DONE
+91eb67c fix(gap91): feed settled relay usage into affinity cache stats
+671cd77 test(gap91): reproduce zero affinity usage tokens across relay bills
+newapi report tree:
+reports/newapi-gap89b-20261221.md
+reports/newapi-gap91-20261221.md
+gap89b report tail:
+- `git ls-remote origin refs/heads/fix/newapi-gap89b-20261221` 返回 `a20c7fe…`（基线 `a6afc85` 之后，独有提交 > 0）。
+- 本报告提交后最终头以 `lane_notify done` 携带的 commit 和最后一次 `ls-remote` 为准。
+- 未推送/合并 `beta`、`main`；未部署。
+
+## 5. 新问题节
+
+1. **会话迁移丢失隔离目录**：`/tmp/lane-gap89b/newapi` 被迁移清掉，靠 preserve patch 恢复；恢复后重新验证，不把旧结论当现跑。
+2. **payment verifier 快照缺文件**：已修（复制 `src/jwt_secret.js`）；修复前 worker 启动 rc=2。
+3. **整树 unit 红**：Cohere rerank 期望仍假设只有 type 34；Bedrock（33）已注册 rerank。属既有基线，未在本 lane 修，记入欠账。
+4. **完整 payment suite UNKNOWN**：修好启动后，`SKIP_FULL_BACKTEST=1` 的 suite 在 15 分钟上限被驱动杀掉（`suite exit null`），
+   最后日志停在 waffo-pancake subscription 用例附近；已通过的计划/余额/渠道回调等断言未报产品失败，但整轮不能算 PASS。
+5. **broker 推送 520**：瞬时错误，重试成功；不是代码失败。
+
+## 6. 全流程：资源清单 / 不存在怎么办 / 欠账
+
+| 资源 | 现场 | 处理 / 不存在怎么办 | 欠账 |
+| --- | --- | --- | --- |
+| 隔离 clone `/tmp/lane-gap89b/newapi` | 迁移后丢失 | 从 `/work/newapi` 重新隔离 clone，fetch `a6afc85`；不写共享 checkout | 无 |
+| preserve `/tmp/lane-gap89b/.bridge-preserve/4a8ef5b9` | 存在 | `git apply` patch；untracked 按清单重建 | 无 |
+| 远端分支 | 存在 | 只推 `fix/newapi-gap89b-20261221` | `beta`/`main` 合并与部署不在本 lane |
+| `node_modules` / wrangler | 重建后缺失 | `npm ci` rc=0；`wrangler 4.162.0`、workerd 可用 | 无（不提交） |
+| 本地 D1 | 临时 | verifier 在 `/tmp/.pi/agent/sessions/tmp/ie-verify` 建一次性 persist + schema + seed | 生产 D1 未触碰 |
+| `lane-inbox` | 控制面工具 | 用 `lane_notify` start/milestone/done | 无 |
+| `PLAN` 文件 | 当前树无可读 PLAN | 以 G6 台账（`reports/newapi-entry-switch-20261218.md` §4.5）和 gap80-88 去重为准 | 需要控制面提供最新 PLAN |
+| 部署 / canary / 背压 | 不执行 | 只推分支 | UNKNOWN |
+
+## 7. 结论
+
+G6 管理端用户 CRUD 的 status 契约已用真实 HTTP e2e 红→绿验证，分支已推并自核。整树 unit 的 Cohere 红和
+完整 payment suite 的 15 分钟上限保持 UNKNOWN，未伪装为 PASS；本 lane 不合并、不部署。
+gap91 report grep:
+1:# NEWAPI GAP-91 结算报告：relay 结算后补写 affinity usage token 计数
+3:- 标记：`NEWAPI-GAP91-DONE`
+9:## Gate0 / 环境
+22:## 缺口选择与去重
+46:## 失败验收原文（实现前）
+73:## 根因与修复
+92:## 测试（隔离目录内实跑）
+123:## 冒烟节（修改模块真实调用）
+142:## 全流程节
+152:  和 preserve bundle 完成避重取证并如实记录为 UNKNOWN；临时冒烟脚本与状态放在 `/tmp`，
+162:## 新问题
+173:## 残余与边界
+181:NEWAPI-GAP91-DONE

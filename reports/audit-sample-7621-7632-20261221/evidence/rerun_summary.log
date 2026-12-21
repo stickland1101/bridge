@@ -1,0 +1,100 @@
+# Audit rerun / smoke evidence summary (lane 97ecbb1e)
+# Gateway/session migration lost raw /tmp/audit-7621 logs; below are the exact commands
+# and terminal outputs preserved from the isolation-worktree runs performed before migration.
+# Post-migration ref/marker/diff/gate raw outputs are in machine_gate.log and newapi_diff.log.
+
+## 7621 okx complete135b @ a0d810bc (base main 8a001674)
+# pre-migration diff stat:
+#   77 files changed, 15847 insertions(+), 2 deletions(-)
+#   22 strategy completions + HTF tail lookahead_off fix + settlement
+$ PYTHONPATH=. pytest -q tests/test_pine_htf.py
+5 skipped in 15.06s
+rc=0
+# skipped because worktree lacked node/node_modules (pinets) and data/ market parquet
+$ PYTHONPATH=. pytest -q
+94 passed, 5 skipped in 64.42s
+rc=0
+# independent node smoke importing node/mdata_provider.mjs directly:
+# call resample(candles, daily spec, horizon=<current chart time>) on trailing partial day bucket
+# vs old behavior without horizon:
+node_smoke_rc=0
+OK resample lookahead_off tail bucket: {"fixed_close":100,"fixed_unclosed":true,"old_close":200}
+# conclusion: code fix is real and executable; settlement's 99 passed/5 passed full env was NOT reproduced here.
+
+## 7632 okx crawl34 @ f82198dd (base crawl33 f26d410)
+# pre-migration diff stat vs f26d410:
+#   45 files changed, 13753 insertions(+), 35 deletions(-)
+#   commit stats 32ca41e: 44 files changed, 13037 insertions(+), 52 deletions(-)
+$ PYTHONPATH=. pytest -q tests/test_crawl34.py
+10 passed in 5.55s
+rc=0
+$ PYTHONPATH=. pytest -q
+125 passed, 5 skipped in 44.31s
+rc=0
+# marker check: git ls-tree -r --name-only origin/fix/okx-crawl34-20261221 | grep OKX-CRAWL34-DONE
+# => NO_FILENAME (only text in SETTLEMENT.md / PLAN.md / verify.log)
+# verify.log excerpt:
+#   marker=OKX-CRAWL34-DONE
+#   unique_commits_vs_baseline=3
+#   unique_commits_gt_zero=yes
+#   marker_on_remote=1
+# actual rev-list count crawl33(f26d410)..head(f82198d) = 4
+
+## 7616 okx integrate41b @ 53511d52 (base integrate40 0b2a81c)
+# rev-list integrate40..head = 53 (payload 8ec4f65 = 51 + 2 docs commits)
+# diff shortstat integrate40..head: 883 files changed, 167022 insertions(+), 13 deletions(-)
+# name-status counts: A 875, M 8
+$ PYTHONPATH=. pytest -q tests/test_validate.py tests/test_crawl27.py tests/test_crawl29.py tests/test_crawl31.py tests/test_crawl32.py tests/test_pine_htf.py tests/test_api.py tests/test_stability.py tests/test_fingerprint.py
+97 passed, 5 skipped in 14.70s
+rc=0
+# branch smoke.log (read, not re-executed in full by auditor):
+#   135 passed, 5 skipped PYTEST_RC=0
+#   tests/test_ingest_p4f_verify.py 17 skipped P4F_RC=0
+#   tools/okx_online_validate_batchCH.py verify -> pool_sha_verified 10 / 10; BATCHCH_VERIFY_RC=0
+
+## 7630 newapi gap91 @ 796b5367 (base beta 1df6165)
+$ node tests/test_gap091_affinity_usage_e2e.mjs
+4 passed, 0 failed
+rc=0
+$ node tests/test_gap051_channel_affinity.mjs
+8 passed, 0 failed
+rc=0
+$ node tests/test_channel_affinity_keep_disabled.mjs
+5 passed, 0 failed
+rc=0
+$ node tests/test_admin_affinity_ui.mjs
+rc=0
+$ node tests/test_gap032.mjs
+17 passed, 0 failed
+rc=0
+$ node tests/test_gap032_route_matrix.mjs
+10 passed, 0 failed
+rc=0
+# diff beta..head: 6 files changed, 444 insertions(+), 9 deletions(-)
+# files: package.json M, reports/newapi-gap91-20261221.md A, src/channel_affinity.js M,
+#        src/gap032.js M, src/index.js M, tests/test_gap091_affinity_usage_e2e.mjs A
+
+## 7622 newapi gap89b @ actual 3a389f57 (claimed 1939846 INVALID)
+# rev-list beta(1df6165)..head = 3; vs main = 446
+# diff beta..head: 6 files changed, 305 insertions(+), 2 deletions(-)
+# files: package.json M, reports/newapi-gap89-20261221.md A, reports/newapi-gap89b-20261221.md A,
+#        src/index.js M (+12), tests/test_admin_user_crud_e2e.mjs A (+99),
+#        tests/verify_subscription_payment.mjs M (+3)
+# claimed head check:
+$ git cat-file -t 1939846
+fatal: Not a valid object name 1939846
+# target e2e attempt: setsid node tests/verify_subscription_payment.mjs --server
+# printed run id + verifier at http://127.0.0.1:41517 + "applying schema.sql + seed to the throw-away D1"
+# then no BASE= within 90s; killed via SIGTERM; target e2e = UNKNOWN (not PASS)
+# related suites:
+$ node tests/test_gap030_user_fields.mjs   # Worker routes 8 passed; 22 passed; rc=0
+$ node tests/test_admin_frontend.mjs       # 42 passed (live checks skipped without ADMIN_BASE); rc=0
+$ node tests/test_admin_core_react_logic.mjs # ok (types=45, sections=8, fields=93); rc=0
+$ node tests/test_gap029_2fa_admin.mjs     # 19 passed; rc=0
+$ node tests/test_gap034_kv_invalidation.mjs # 6 passed; rc=0
+$ npm ci
+added 37 packages in 1m
+rc=0
+# warnings: esbuild@0.28.2 and workerd@1.20261113.1 install scripts not covered by allowScripts
+$ ./node_modules/.bin/wrangler --version
+4.162.0

@@ -1,0 +1,18 @@
+## bridge ls-remote audit heads
+60f5be5ab536ae8fab91d8ec751282579476152b	refs/heads/fix/audit-machine-gate2-20261221
+ed8b64df17be56ca13f53ff0a2c1ed1bb9341231	refs/heads/fix/audit-sample-7570-7586-20261221
+993ff885328c0e013ce62f413c58e3512cfab603	refs/heads/fix/audit-sample-7571-7574-20261221
+5eff1cd3624fe9d91c1dc041fb345dfbb0458204	refs/heads/fix/audit-sample-7572-7597b-20261221
+c46f84328d9f6f66275a1333213f6dbb900cd0e0	refs/heads/fix/audit-sample-7576-7589-20261221
+d806e50a62778e778dc8cc5f3f7a74419d5da802	refs/heads/fix/audit-sample-7578-7595-20261221
+637966a7f1b53e2c336db8e05bad9facccdf60b9	refs/heads/fix/audit-sample-7587-7592-20261221
+5e481edfe8dca7bf59ed5950c6adf99808ae6351	refs/heads/fix/audit-sample-7594-7599-20261221
+56b8219d306aeaf7175a445ff8cd0abeb2dbf77b	refs/heads/fix/audit-sample-7600-7617-20261221
+13044f62aa966030edc13aeb518aa3449344dcf7	refs/heads/fix/audit-sample-7603-7618-20261221
+7b9fc63f0b37653543edecfeed5198e9b79dade7	refs/heads/fix/audit-sample-7613-7637-20261221
+c34a32cdc975b9486c46759bfc0d4dfab0c1d956	refs/heads/fix/audit-sample-7621-7632-20261221
+4865b98141004de0a31db65a9562762ca37d987b	refs/heads/fix/audit-sample-7624-20261221
+f421338f9ca78a4e22d3ecceaf075be948a6eec6	refs/heads/fix/audit-sample-7626-7635-20261221
+d35e67a62d90522b66be75e847713750e9e33b13	refs/heads/fix/audit-true-verify-20261218
+4d86ff5a10fce5dc6e8d709ba33853fd9bca04d3	refs/heads/fix/zombie-session-audit-20261218
+rc=0

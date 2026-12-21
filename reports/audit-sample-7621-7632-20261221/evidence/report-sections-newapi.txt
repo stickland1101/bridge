@@ -1,0 +1,17 @@
+== gap89b report self-check/head lines
+3:- 标记：`NEWAPI-GAP89B-DONE`
+25:续跑前先 `git ls-remote` 核对远端支头 = `a6afc85`，与 checkpoint 报告一致后才继续。
+98:- checkpoint `a20c7fe` 已推；推送首轮遇 broker HTTP 520，重试一次成功。
+99:- `git ls-remote origin refs/heads/fix/newapi-gap89b-20261221` 返回 `a20c7fe…`（基线 `a6afc85` 之后，独有提交 > 0）。
+100:- 本报告提交后最终头以 `lane_notify done` 携带的 commit 和最后一次 `ls-remote` 为准。
+103:## 5. 新问题节
+112:## 6. 全流程：资源清单 / 不存在怎么办 / 欠账
+== gap91 report self-check/head lines
+3:- 标记：`NEWAPI-GAP91-DONE`
+18:| lane inbox | `HOME=/tmp` 且 `~/.local/state/bridge` 不存在，inbox 不可读；改用远端分支 / `ls-remote` / preserve bundle 取证 | UNKNOWN（已降级取证） |
+123:## 冒烟节（修改模块真实调用）
+142:## 全流程节
+151:  `~/.local/state/bridge/lane-inbox` 不存在，无法按 inbox 避重，已用远端分支、`ls-remote`
+152:  和 preserve bundle 完成避重取证并如实记录为 UNKNOWN；临时冒烟脚本与状态放在 `/tmp`，
+162:## 新问题
+181:NEWAPI-GAP91-DONE

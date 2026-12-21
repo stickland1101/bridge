@@ -1,0 +1,62 @@
+== gap89b branch base beta 1df6165..3a389f57
+ 6 files changed, 305 insertions(+), 2 deletions(-)
+M	package.json
+A	reports/newapi-gap89-20261221.md
+A	reports/newapi-gap89b-20261221.md
+M	src/index.js
+A	tests/test_admin_user_crud_e2e.mjs
+M	tests/verify_subscription_payment.mjs
+== gap89b a6afc85..head
+ 6 files changed, 245 insertions(+), 2 deletions(-)
+M	package.json
+M	reports/newapi-gap89-20261221.md
+A	reports/newapi-gap89b-20261221.md
+M	src/index.js
+A	tests/test_admin_user_crud_e2e.mjs
+M	tests/verify_subscription_payment.mjs
+== gap89b commit stats
+a6afc85 docs(gap89): checkpoint - gate0, dedup gap80-88
+
+ reports/newapi-gap89-20261221.md | 60 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 60 insertions(+)
+a20c7fe fix(gap89b): honor numeric admin user status; repair payment e2e snapshot
+
+ package.json                          |  3 +-
+ src/index.js                          | 12 ++++-
+ tests/test_admin_user_crud_e2e.mjs    | 99 +++++++++++++++++++++++++++++++++++
+ tests/verify_subscription_payment.mjs |  3 ++
+ 4 files changed, 115 insertions(+), 2 deletions(-)
+3a389f5 docs(gap89b): settlement - NEWAPI-GAP89B-DONE
+
+ reports/newapi-gap89-20261221.md  |   2 +
+ reports/newapi-gap89b-20261221.md | 128 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 130 insertions(+)
+== gap91 1df6165..796b536
+ 6 files changed, 444 insertions(+), 9 deletions(-)
+M	package.json
+A	reports/newapi-gap91-20261221.md
+M	src/channel_affinity.js
+M	src/gap032.js
+M	src/index.js
+A	tests/test_gap091_affinity_usage_e2e.mjs
+== gap91 commit stats
+671cd77 test(gap91): reproduce zero affinity usage tokens across relay bills
+
+ tests/test_gap091_affinity_usage_e2e.mjs | 214 +++++++++++++++++++++++++++++++
+ 1 file changed, 214 insertions(+)
+91eb67c fix(gap91): feed settled relay usage into affinity cache stats
+
+ package.json            |  2 +-
+ src/channel_affinity.js | 23 +++++++++++++++++------
+ src/gap032.js           |  5 +++--
+ src/index.js            | 28 ++++++++++++++++++++++++++++
+ 4 files changed, 49 insertions(+), 9 deletions(-)
+796b536 docs(gap91): settlement report NEWAPI-GAP91-DONE
+
+ reports/newapi-gap91-20261221.md | 181 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 181 insertions(+)
+== gap89b marker hits in report
+3:- 标记：`NEWAPI-GAP89B-DONE`
+== gap91 marker hits in report
+3:- 标记：`NEWAPI-GAP91-DONE`
+181:NEWAPI-GAP91-DONE

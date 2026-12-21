@@ -1,0 +1,17 @@
+hostname=446d0ea5206f
+control_plane=hcss-ecs-47d5
+hostname_not_control_plane=yes
+work_exists=yes
+bridge_git=true
+bridge_head=6e16c990f561f366b89eff60513c6ed94fa47a55
+origin=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+insteadOf:
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+df:
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  3.5G  105G   4% /
+overlay         108G  3.5G  105G   4% /
+historical_hostname_note=previous_lease_909b03a16153_then_migrated_446d0ea5206f
