@@ -1,9 +1,0 @@
-{
-  "version": 1,
-  "tokens": {
-    "stickland1101/bridge.git": "/home/collin/.local/state/bridge/cred-broker/lease-bridge.token",
-    "stickland1101/colab-lab.git": "/home/collin/.local/state/bridge/cred-broker/lease-colab-lab.token",
-    "stickland1101/one-agent.git": "/home/collin/.local/state/bridge/cred-broker/lease-one-agent.token",
-    "stickland1101/newapi.git": "/home/collin/.local/state/bridge/cred-broker/lease-newapi.token"
-  }
-}

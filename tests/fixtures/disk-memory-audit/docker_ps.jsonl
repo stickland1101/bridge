@@ -1,3 +1,0 @@
-{"ID":"c1","Image":"bridge-control:20261217","State":"running","Names":"bridge-relay","CreatedAt":"2026-12-17 10:00:00 +0000 UTC"}
-{"ID":"c2","Image":"bridge-control:20261216","State":"exited","Names":"bridge-relay-old","CreatedAt":"2026-12-16 10:00:00 +0000 UTC"}
-{"ID":"c3","Image":"bridge-lane:20261217","State":"running","Names":"bridge-lane-live","CreatedAt":"2026-12-17 11:00:00 +0000 UTC"}

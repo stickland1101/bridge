@@ -1,9 +1,0 @@
-[Unit]
-Description=tunnel watchdog - restart bridge-runner if agent not registered on relay
-Documentation=https://github.com/stickland1101/bridge
-After=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/tunnel-watchdog
-TimeoutStartSec=30

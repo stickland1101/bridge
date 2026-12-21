@@ -1,7 +1,0 @@
-ok  	github.com/stickland1101/bridge/internal/lanequeue	3.561s
-ok  	github.com/stickland1101/bridge/internal/dash	13.098s
-ok  	github.com/stickland1101/bridge/cmd/bridge	27.894s
-TEST_RC:0
-VET_RC:0
-BUILD_RC:0
-BUILD_OK

@@ -1,5 +1,0 @@
-{
-  "step": "remove template-skill picked by repo-URL import (save API to drop reference, then delete overlay dir)",
-  "http": 200,
-  "response_ok": true
-}

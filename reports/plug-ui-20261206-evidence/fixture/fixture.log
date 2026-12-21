@@ -1,4 +1,0 @@
-{"ts": 1796497775, "level": "INFO", "provider": "acme", "backend": "acme-a", "kind": "resident", "event": "onboard", "msg": "acme provider onboarded (fixture)"}
-{"ts": 1796497895, "level": "INFO", "provider": "acme", "backend": "acme-a", "event": "register", "session_id": "s-fix-1", "msg": "acme-a registered"}
-2026-12-05 19:12:05 backend=acme-a drain requested for rotation
-2026-12-05 19:12:25 ERROR websocket dial failed backend=mystery-9

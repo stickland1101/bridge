@@ -1,2 +1,0 @@
-[57ED4DA36CBC0279CB8E2CDAF3EDC44F] GET http://viewer:viewer@127.0.0.1:18765/ (Document) 200
-[15119.2] GET http://127.0.0.1:18765/favicon.ico (Other) 204
