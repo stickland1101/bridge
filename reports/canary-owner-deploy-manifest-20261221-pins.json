@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "components": {
+    "bridge_image": {
+      "probe": "docker-image",
+      "source": "bridge-control:local",
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "acp_remote": {
+      "probe": "file",
+      "source": "/home/collin/.local/share/codeg/acp-binaries/pi-remote",
+      "version": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "lease_bin": {
+      "probe": "file",
+      "source": "/data/lease/bin/bridge",
+      "version": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "local_bin": {
+      "probe": "file",
+      "source": "/usr/local/bin/bridge",
+      "version": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "colab_harness": {
+      "probe": "file",
+      "source": "/work/colab-lab/harness",
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    }
+  }
+}

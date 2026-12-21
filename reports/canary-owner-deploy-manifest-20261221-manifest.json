@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "created_at": "2026-12-21T12:24:59Z",
+  "release_id": "canary-owner-deploy-20261221",
+  "components": {
+    "bridge_image": {
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "acp_remote": {
+      "version": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "lease_bin": {
+      "version": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "local_bin": {
+      "version": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    },
+    "colab_harness": {
+      "tag": "UNKNOWN",
+      "sha256": "UNKNOWN"
+    }
+  },
+  "config": {
+    "keys": []
+  },
+  "known_good": null,
+  "rollback": {
+    "point": {
+      "captured_at": "2026-12-21T12:24:59Z",
+      "kind": "git-commit",
+      "point_version": 1,
+      "previous_components": {},
+      "previous_config_keys": [],
+      "previous_known_good": null,
+      "previous_manifest": null,
+      "previous_manifest_sha256": "UNKNOWN",
+      "previous_release_id": "main-f3d96344f2c4",
+      "reason": "rollback commit pinned; no deployed baseline manifest captured, artifact values stay UNKNOWN",
+      "rollback_commit": "f3d96344f2c4161f9efa5454f066d4bbc948657c",
+      "status": "UNKNOWN"
+    }
+  },
+  "pins": {
+    "bridge_image": {
+      "probe": "docker-image",
+      "source": "bridge-control:local"
+    },
+    "acp_remote": {
+      "probe": "file",
+      "source": "/home/collin/.local/share/codeg/acp-binaries/pi-remote"
+    },
+    "lease_bin": {
+      "probe": "file",
+      "source": "/data/lease/bin/bridge"
+    },
+    "local_bin": {
+      "probe": "file",
+      "source": "/usr/local/bin/bridge"
+    },
+    "colab_harness": {
+      "probe": "file",
+      "source": "/work/colab-lab/harness"
+    }
+  }
+}
