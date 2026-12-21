@@ -37,6 +37,14 @@ PY
 
 ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
 
+seed_home() {
+  local home="$1"
+  mkdir -p "$home/.config/bridge" "$home/.local/state/bridge/lane-inbox"
+  for f in backends.json placement.json sched.json logsources.json; do
+    printf '{}\n' > "$home/.config/bridge/$f"
+  done
+}
+
 seed_dispatch() {
   local state="$1" lane="$2"
   mkdir -p "$state/lane-inbox"
@@ -87,9 +95,8 @@ start_dash() {
         -creds-broker-socket "$home/.local/state/bridge/cred-broker/admin.sock" \
         -trust-proxy-auth >"$log" 2>&1
   ) &
-  local pid=$!
-  PIDS+=("$pid")
-  echo "$pid"
+  LAST_PID=$!
+  PIDS+=("$LAST_PID")
 }
 
 stop_dash() {
@@ -110,7 +117,7 @@ table_counts() {
 import sqlite3, sys, os
 p=sys.argv[1]
 if not os.path.exists(p):
-    print("db_exists=False")
+    print("db_exists=False lanes=0 lane_events=0 dynconc_ticks=0 dynconc_state=0 dynconc_metrics=0 sessions=0 leases=0 events=0")
     sys.exit(0)
 con=sqlite3.connect("file:"+p+"?mode=ro", uri=True)
 tables=["lanes","lane_events","dynconc_ticks","dynconc_state","dynconc_metrics","sessions","leases","events"]
@@ -145,9 +152,10 @@ check() {
 S1="$TMP/cold"
 mkdir -p "$S1/.config/bridge" "$S1/.local/state/bridge"
 seed_dispatch "$S1/.local/state/bridge" "lane-embedded-coldstart-20261221"
+seed_home "$S1"
 P1=$(free_port); L1="$TMP/s1.log"
 echo "=== scenario=default-on-cold-start port=$P1 state=$S1 ==="
-PID1=$(start_dash "$S1" "$P1" "$L1" default)
+start_dash "$S1" "$P1" "$L1" default; PID1=$LAST_PID
 check "s1 dash /healthz responds 200" wait_http "$P1"
 check "s1 embedded tick log present" wait_log "$L1" "reconciler-owner embedded shadow tick"
 check "s1 shadow mode logged" grep -q "mode=shadow" "$L1"
@@ -179,7 +187,7 @@ SEED=$(table_counts "$S1/.local/state/bridge/bridge.db")
 echo "s2_seeded_counts: $SEED"
 P2=$(free_port); L2="$TMP/s2.log"
 echo "=== scenario=restart-idempotence port=$P2 same_state=$S1 ==="
-PID2=$(start_dash "$S1" "$P2" "$L2" default)
+start_dash "$S1" "$P2" "$L2" default; PID2=$LAST_PID
 check "s2 dash /healthz responds 200" wait_http "$P2"
 check "s2 tick log present after restart" wait_log "$L2" "reconciler-owner embedded shadow tick"
 RC2=$(stop_dash "$PID2")
@@ -199,10 +207,11 @@ check "s2 events preserved =1" test "$(kv "$C2" events)" = "1"
 # ---------- Scenario 3: switch off ----------
 S3="$TMP/off"
 mkdir -p "$S3/.config/bridge" "$S3/.local/state/bridge"
+seed_home "$S3"
 seed_dispatch "$S3/.local/state/bridge" "lane-embedded-off-20261221"
 P3=$(free_port); L3="$TMP/s3.log"
 echo "=== scenario=switch-off BRIDGE_DASH_OWNER=off port=$P3 state=$S3 ==="
-PID3=$(start_dash "$S3" "$P3" "$L3" off BRIDGE_DASH_OWNER=off)
+start_dash "$S3" "$P3" "$L3" off BRIDGE_DASH_OWNER=off; PID3=$LAST_PID
 check "s3 dash /healthz responds 200" wait_http "$P3"
 sleep 1
 RC3=$(stop_dash "$PID3")
@@ -220,13 +229,14 @@ done
 # ---------- Scenario 4: two instances single writer + failover ----------
 S4="$TMP/leader"
 mkdir -p "$S4/.config/bridge" "$S4/.local/state/bridge"
+seed_home "$S4"
 seed_dispatch "$S4/.local/state/bridge" "lane-embedded-leader-20261221"
 P4A=$(free_port); P4B=$(free_port); L4A="$TMP/s4a.log"; L4B="$TMP/s4b.log"
 echo "=== scenario=two-instance-single-writer ports=$P4A,$P4B state=$S4 ==="
-PID4A=$(start_dash "$S4" "$P4A" "$L4A" default)
+start_dash "$S4" "$P4A" "$L4A" default; PID4A=$LAST_PID
 check "s4 instance A health" wait_http "$P4A"
 check "s4 instance A leader tick" wait_log "$L4A" "reconciler-owner embedded shadow tick"
-PID4B=$(start_dash "$S4" "$P4B" "$L4B" default)
+start_dash "$S4" "$P4B" "$L4B" default; PID4B=$LAST_PID
 check "s4 instance B health" wait_http "$P4B"
 check "s4 instance B follower log" wait_log "$L4B" "follower: leader lock busy"
 sleep 1.2
@@ -245,7 +255,7 @@ check "s4 single writer lane_events=1 (no duplicate events)" test "$(kv "$C4" la
 
 # ---------- Scenario 5: invalid switch loud fail ----------
 S5="$TMP/invalid"
-mkdir -p "$S5/.config/bridge" "$S5/.local/state/bridge"
+seed_home "$S5"
 P5=$(free_port); L5="$TMP/s5.log"
 echo "=== scenario=invalid-switch BRIDGE_DASH_OWNER=bogus port=$P5 ==="
 (
