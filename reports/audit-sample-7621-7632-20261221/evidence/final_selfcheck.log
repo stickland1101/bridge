@@ -1,0 +1,17 @@
+== post-push self-check 2026-12-21T16:08:44Z host=446d0ea5206f
+branch=fix/audit-sample-7621-7632-20261221
+report_commit_A=afc05319ba45ee0cd03f7effbf5d1cc7587f58de
+push_A_rc=0
+To https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+   c34a32c..afc0531  HEAD -> fix/audit-sample-7621-7632-20261221
+ls_remote_A:
+afc05319ba45ee0cd03f7effbf5d1cc7587f58de	refs/heads/fix/audit-sample-7621-7632-20261221
+baseline_main=6e16c990f561f366b89eff60513c6ed94fa47a55
+unique_vs_main=2
+head_ne_baseline=yes
+marker_hit:
+HEAD:reports/audit-sample-7621-7632-20261221.md:4:Marker: `AUDIT-SAMPLE-7621-7632-DONE`
+HEAD:reports/audit-sample-7621-7632-20261221.md:175:  `origin/main..HEAD` > 0，头内 marker `AUDIT-SAMPLE-7621-7632-DONE` 存在；
+HEAD:reports/audit-sample-7621-7632-20261221.md:182:AUDIT-SAMPLE-7621-7632-DONE
+HEAD:reports/audit-sample-7621-7632-20261221/PLAN.md:3:- 任务：`AUDIT-SAMPLE-7621-7632-DONE`，独立只读抽核 5 条新结算路径。
+note=this evidence-only follow-up commit is pushed next and the final remote head is re-checked by ls-remote before lane_notify done
