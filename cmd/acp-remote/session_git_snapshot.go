@@ -97,6 +97,14 @@ type snapshotRepo struct {
 	Skipped            []snapshotSkipped `json:"skipped,omitempty"`
 	IsWorktree         bool              `json:"is_worktree,omitempty"`
 	GitDir             string            `json:"git_dir,omitempty"`
+	// 周期 checkpoint 自动推支状态（由 session_checkpoint.go 写入）。
+	CheckpointRef         string `json:"checkpoint_ref,omitempty"`
+	CheckpointCommit      string `json:"checkpoint_commit,omitempty"`
+	CheckpointAt          int64  `json:"checkpoint_at,omitempty"`
+	CheckpointFingerprint string `json:"checkpoint_fingerprint,omitempty"`
+	// checkpointPaths 是本次快照中通过凭据/大文件/二进制过滤的安全改动
+	// 路径（不落盘，仅供同轮 checkpoint push 使用）。
+	checkpointPaths []string
 }
 
 // snapshotExecer 是抓远端快照需要的最小能力（*client.Client 满足）。
@@ -469,6 +477,27 @@ printf '\n@ENDDIFF\n'`
 	if len(repo.Untracked) > 0 || len(repo.UntrackedContents) > 0 {
 		repo.Dirty = true
 	}
+	// 只有已通过 classifySnapshotPath 过滤的安全路径才允许进 checkpoint。
+	safePaths := map[string]bool{}
+	for _, p := range diffPaths {
+		if rel, ok := safeRelPath(p); ok && rel != "" {
+			safePaths[rel] = true
+		}
+	}
+	for _, f := range repo.UntrackedContents {
+		if rel, ok := safeRelPath(f.Path); ok && rel != "" {
+			safePaths[rel] = true
+		}
+	}
+	paths := make([]string, 0, len(safePaths))
+	for p := range safePaths {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	if len(paths) > maxCheckpointPaths {
+		paths = paths[:maxCheckpointPaths]
+	}
+	repo.checkpointPaths = paths
 	return repo, nil
 }
 
@@ -839,7 +868,9 @@ func snapshotRepoToGitSnapshot(r snapshotRepo) *gitSnapshot {
 		Untracked:          append([]string(nil), r.Untracked...),
 		UntrackedTruncated: r.UntrackedTruncated,
 		UntrackedContents:  append([]snapshotFile(nil), r.UntrackedContents...),
-		At:                 time.Now().Unix(),
+		CheckpointRef:      r.CheckpointRef, CheckpointCommit: r.CheckpointCommit,
+		CheckpointAt: r.CheckpointAt, CheckpointFingerprint: r.CheckpointFingerprint,
+		At: time.Now().Unix(),
 	}
 }
 
@@ -891,9 +922,6 @@ func restoreSnapshotRepo(ctx context.Context, tgt isoTarget, repo snapshotRepo, 
 			targetHead = strings.TrimSpace(out)
 		}
 	}
-	// 复用既有 preserveGitWork：导出 manifest/work.patch/untracked.txt 到
-	// <repo>/.bridge-preserve/<trace>/，HEAD 一致且未截断才 git apply。
-	pres, perr := preserveGitWork(ctx, tgt, repo.Path, snap, trace, "")
 	addWarn := func(w string) {
 		w = strings.TrimSpace(w)
 		if w == "" || strings.Contains(w, "their contents travel only via workspace sync") {
@@ -906,6 +934,25 @@ func restoreSnapshotRepo(ctx context.Context, tgt isoTarget, repo snapshotRepo, 
 		}
 		warns = append(warns, w)
 	}
+	// 周期 checkpoint 分支优先：只有当快照 fingerprint 与 checkpoint 对应
+	// 内容一致（或旧快照未带 fingerprint）时才尝试，避免节流窗口内用旧
+	// checkpoint 覆盖更新的控制面快照。
+	checkpointCurrent := repo.CheckpointRef != "" &&
+		(repo.CheckpointFingerprint == "" || repo.CheckpointFingerprint == snapshotRepoCheckpointFingerprint(repo))
+	if repo.Dirty && checkpointCurrent {
+		ckCommit, ok, reason, cerr := restoreCheckpointRefOnTarget(ctx, tgt, repo.Path, repo.Head, repo.CheckpointRef)
+		if cerr != nil {
+			addWarn(fmt.Sprintf("checkpoint restore %s: %v", repo.Path, cerr))
+		} else if ok {
+			rec := []string{fmt.Sprintf("checkpoint 分支恢复目录 %s（ref=%s commit=%s）", repo.Path, repo.CheckpointRef, short12(ckCommit))}
+			return true, nil, warns, rec
+		} else if reason != "" && reason != "unchanged" && reason != "fetch_failed" && reason != "head_mismatch" && reason != "dirty_target" {
+			addWarn(fmt.Sprintf("checkpoint restore %s skipped: %s", repo.Path, reason))
+		}
+	}
+	// 复用既有 preserveGitWork：导出 manifest/work.patch/untracked.txt 到
+	// <repo>/.bridge-preserve/<trace>/，HEAD 一致且未截断才 git apply。
+	pres, perr := preserveGitWork(ctx, tgt, repo.Path, snap, trace, "")
 	if perr != nil {
 		msg := perr.Error()
 		// HEAD 不一致/截断是预期内的降级：patch 已落盘，转成 warning 与
@@ -1012,6 +1059,8 @@ func restoreGitSnapshotIsolation(ctx context.Context, tgt isoTarget, snap *gitSn
 			DiffStat: snap.DiffStat, Diff: snap.Diff, DiffTruncated: snap.Truncated,
 			Untracked: snap.Untracked, UntrackedTruncated: snap.UntrackedTruncated,
 			UntrackedContents: snap.UntrackedContents,
+			CheckpointRef:     snap.CheckpointRef, CheckpointCommit: snap.CheckpointCommit,
+			CheckpointAt: snap.CheckpointAt, CheckpointFingerprint: snap.CheckpointFingerprint,
 		}}
 	}
 	if len(repos) == 0 {

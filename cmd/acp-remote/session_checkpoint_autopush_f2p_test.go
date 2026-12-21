@@ -55,6 +55,9 @@ func TestF2PCheckpointAutoPushSurvivesLeaseDeath(t *testing.T) {
 	if out, err := exec.Command("git", "init", "--bare", "-q", origin).CombinedOutput(); err != nil {
 		t.Fatalf("init bare: %v\n%s", err, out)
 	}
+	if out, err := exec.Command("git", "--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/main").CombinedOutput(); err != nil {
+		t.Fatalf("set bare HEAD: %v\n%s", err, out)
+	}
 	if out, err := exec.Command("git", "init", "-q", lease).CombinedOutput(); err != nil {
 		t.Fatalf("init lease: %v\n%s", err, out)
 	}
@@ -134,7 +137,7 @@ func TestF2PCheckpointAutoPushSurvivesLeaseDeath(t *testing.T) {
 	s.gitSync(context.Background(), c, "tick")
 
 	ref := "refs/heads/wip/lane-ckpt-red"
-	remote := runGitAt(origin, "ls-remote", "origin", ref)
+	remote := runGitAt(origin, "ls-remote", origin, ref)
 	if strings.TrimSpace(remote) == "" {
 		t.Fatalf("FAIL_TO_PASS: no checkpoint ref %s pushed to origin after dirty lane workspace sync; unpushed changes would be lost on lease death", ref)
 	}

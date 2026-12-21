@@ -1281,6 +1281,10 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			r.logf("MIGRATE-PRESERVE-GIT-SNAPSHOT trace=%s to=%s path=%s repos=%d at=%d",
 				r.cfg.trace, tgtName, snapPath, len(snap.Repos), snap.At)
 			isoRes, isoErr = restoreGitSnapshotIsolation(r.ctx, c, snap, r.cfg.trace, snapPath)
+		} else if isoHarvest.Unreachable {
+			isoRes, isoErr = r.restoreCheckpointOnRecovery(r.ctx, c)
+			r.logf("MIGRATE-PRESERVE-CHECKPOINT trace=%s to=%s restored=%d err=%v",
+				r.cfg.trace, tgtName, len(isoRes.Restored), isoErr)
 		} else {
 			isoRes, isoErr = restoreIsolationWork(r.ctx, c, isoHarvest, r.cfg.trace)
 		}
