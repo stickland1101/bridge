@@ -110,6 +110,36 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# mergegate: when the 7464 whole-tree gate exists, check.sh calls it instead
+# of defining a second build/vet gate.
+# ---------------------------------------------------------------------------
+mg="$tmp/mergegate"
+mk_fixture "$mg"
+mkdir -p "$mg/scripts"
+cat >"$mg/scripts/merge-gate.sh" <<'EOF'
+#!/usr/bin/env bash
+out="$(dirname "$0")/merge-gate.called"
+printf 'args=%s\n' "$*" >"$out"
+echo "MERGE_GATE=PASS"
+exit 0
+EOF
+chmod +x "$mg/scripts/merge-gate.sh"
+out="$tmp/mergegate.out"
+rc=$(run_check "$mg" "$out" --profile merge --json "$tmp/mergegate.json")
+echo "CASE mergegate: rc=$rc"
+if [ "$rc" -eq 0 ] && json_ok "$tmp/mergegate.json" '
+names = [x["name"] for x in r["cases"]]
+assert "go-whole-tree" in names, names
+assert "go-build" not in names and "go-vet" not in names, names
+c = [x for x in r["cases"] if x["name"] == "go-whole-tree"][0]
+assert c["status"] == "PASS", c
+' >/dev/null 2>"$tmp/mergegate.json.err" && [ -s "$mg/scripts/merge-gate.called" ]; then
+  pass "mergegate: delegated to scripts/merge-gate.sh (go-whole-tree PASS, no parallel build/vet case)"
+else
+  bad "mergegate rc=$rc"; cat "$out" "$tmp/mergegate.json.err" 2>/dev/null | tail -20
+fi
+
+# ---------------------------------------------------------------------------
 # badpkg: whole-tree build catches two package names in one dir
 # ---------------------------------------------------------------------------
 badpkg="$tmp/badpkg"

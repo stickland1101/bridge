@@ -165,7 +165,7 @@ record_case() { # name module status duration_ms rc log command detail
 
 note_case() { # name module status detail [rc]
   local name="$1" module="$2" status="$3" detail="$4" rc="${5:-0}"
-  local log="$ARTIFACT_DIR/logs/${name//\//_}.log"
+  local log="$ARTIFACT_DIR/logs/$(printf '%s-%s' "$name" "$module" | tr '/: ' '___').log"
   printf '%s\n' "$detail" >"$log"
   [ "$status" = PASS ] && rc=0
   [ "$status" = FAIL ] && rc=1
@@ -278,7 +278,7 @@ if [ "$PROFILE" != nightly ]; then
           AFFECTED_MODE=full-fallback
           AFFECTED_REASON="Go-affecting non-Go change '$f': full fallback"
           break ;;
-        cmd/*|internal/*|test/*|tests/*|deploy/*)
+        cmd/*|internal/*|test/*|deploy/*)
           case "$f" in *.go) ;; *)
             AFFECTED_MODE=full-fallback
             AFFECTED_REASON="non-Go change under a Go tree '$f': full fallback"
