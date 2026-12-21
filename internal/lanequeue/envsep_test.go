@@ -272,8 +272,17 @@ func TestHTTPDispatcherBacktestPayload(t *testing.T) {
 
 func TestBacktestDepthHardLimit(t *testing.T) {
 	dir := t.TempDir()
+	// 0 = unlimited: the old 64-slot invented ceiling must not reject an
+	// explicit depth.
+	if _, err := Open(Options{
+		Path: filepath.Join(dir, "q.db"), MaxBacktestDepth: 65,
+		LedgerPath: filepath.Join(dir, "dispatches.jsonl"),
+	}); err != nil {
+		t.Fatalf("default hard limit rejected explicit depth: %v", err)
+	}
+	// An explicit positive hard limit is still enforced.
 	_, err := Open(Options{
-		Path: filepath.Join(dir, "q.db"), MaxBacktestDepth: DefaultHardMaxBacktestDepth + 1,
+		Path: filepath.Join(dir, "q2.db"), MaxBacktestDepth: 65, HardMaxBacktestDepth: 64,
 		LedgerPath: filepath.Join(dir, "dispatches.jsonl"),
 	})
 	if !errors.Is(err, ErrInvalid) {

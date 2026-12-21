@@ -44,12 +44,15 @@ const (
 
 // Defaults from the internal lane-queue investigation (docs/lane-queue-internal-20261216.md).
 const (
-	DefaultMaxDepth     = 0
-	DefaultHardMaxDepth = 512
+	DefaultMaxDepth = 0
+	// DefaultHardMaxDepth is 0: no bridge-invented ceiling. A positive value
+	// is an explicit measured/operator hard limit.
+	DefaultHardMaxDepth = 0
 	// Backtest tickets have their own queue quota so a pile of backtests can
 	// never consume the production lane queue depth.
-	DefaultMaxBacktestDepth     = 0
-	DefaultHardMaxBacktestDepth = 64
+	DefaultMaxBacktestDepth = 0
+	// DefaultHardMaxBacktestDepth is 0: no bridge-invented ceiling.
+	DefaultHardMaxBacktestDepth = 0
 	DefaultTTL                  = 45 * time.Minute
 	DefaultGrantLease           = 2 * time.Minute
 	// DefaultDispatchedTTL bounds how long a ticket may sit in dispatched
@@ -110,10 +113,13 @@ type Options struct {
 	MaxDepth         int
 	HardMaxDepth     int
 	MaxBacktestDepth int
-	DefaultTTL       time.Duration
-	LedgerPath       string
-	EnvPolicy        envsep.Policy
-	Now              func() time.Time
+	// HardMaxBacktestDepth is an explicit ceiling for MaxBacktestDepth.
+	// 0 means unlimited; a positive value is an operator/measured limit.
+	HardMaxBacktestDepth int
+	DefaultTTL           time.Duration
+	LedgerPath           string
+	EnvPolicy            envsep.Policy
+	Now                  func() time.Time
 	// UnifiedPath enables a best-effort shadow mirror into the unified DB.
 	// Empty keeps phase-1 behavior unchanged; legacy SQLite stays authoritative.
 	UnifiedPath string
@@ -139,14 +145,17 @@ func normalizeOptions(o Options) Options {
 	if o.Path == "" {
 		o.Path = DefaultPath()
 	}
-	if o.HardMaxDepth <= 0 {
-		o.HardMaxDepth = DefaultHardMaxDepth
+	if o.HardMaxDepth < 0 {
+		o.HardMaxDepth = 0
 	}
 	if o.MaxDepth < 0 {
 		o.MaxDepth = 0
 	}
 	if o.MaxBacktestDepth < 0 {
 		o.MaxBacktestDepth = 0
+	}
+	if o.HardMaxBacktestDepth < 0 {
+		o.HardMaxBacktestDepth = 0
 	}
 	o.EnvPolicy = o.EnvPolicy.Normalize()
 	if o.DefaultTTL <= 0 {
@@ -276,12 +285,12 @@ type Store struct {
 // across processes.
 func Open(opts Options) (*Store, error) {
 	opts = normalizeOptions(opts)
-	if opts.MaxDepth > opts.HardMaxDepth {
+	if opts.HardMaxDepth > 0 && opts.MaxDepth > opts.HardMaxDepth {
 		return nil, fmt.Errorf("%w: max_depth %d exceeds hard limit %d", ErrInvalid, opts.MaxDepth, opts.HardMaxDepth)
 	}
-	if opts.MaxBacktestDepth > DefaultHardMaxBacktestDepth {
+	if opts.HardMaxBacktestDepth > 0 && opts.MaxBacktestDepth > opts.HardMaxBacktestDepth {
 		return nil, fmt.Errorf("%w: max_backtest_depth %d exceeds hard limit %d",
-			ErrInvalid, opts.MaxBacktestDepth, DefaultHardMaxBacktestDepth)
+			ErrInvalid, opts.MaxBacktestDepth, opts.HardMaxBacktestDepth)
 	}
 	abs, err := filepath.Abs(opts.Path)
 	if err != nil {
