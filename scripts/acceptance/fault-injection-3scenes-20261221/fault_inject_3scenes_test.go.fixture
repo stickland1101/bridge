@@ -1,0 +1,292 @@
+package main
+
+// Fault-injection acceptance fixture (three synthetic scenes).
+//
+// Injected into cmd/acp-remote by
+// scripts/acceptance-fault-injection-3scenes-20261221.sh via `go test -overlay`.
+// It stays outside the package tree so the same fixture can run against the
+// current code without changing production sources.
+//
+// Scenes:
+//  1 pool-all-dead   every backend unreachable/empty candidate -> the spawn
+//                    queues (resumable), never a fake OK and never cancelled.
+//  2 deploy-window   cred-broker absent / capability_unavailable -> hold with
+//                    backoff, do not hand out a lease and drop the session
+//                    (the 6246 shape).
+//  3 broker-death    probe transient -> bounded backoff retry; only a
+//                    deterministic class (or the budget) is terminal.
+//
+// Every fake backend is loopback/httptest or a throw-away unix socket under
+// t.TempDir(); nothing here talks to a production control plane or lease pool.
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stickland1101/bridge/internal/preflight"
+	"github.com/stickland1101/bridge/internal/sched"
+)
+
+// fiRunner builds the smallest acpRunner that reaches the admission and probe
+// retry paths. HOME is redirected so suspended-session bookkeeping is local.
+func fiRunner(t *testing.T, trace string) *acpRunner {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BRIDGE_DISPATCH_RECHECK", "20ms")
+	r := &acpRunner{
+		ctx: context.Background(),
+		f:   &acpFlags{},
+		cfg: &acpConfig{trace: trace},
+		dh:  newDeferredHandshake(),
+	}
+	r.logf = func(format string, args ...any) { t.Logf(format, args...) }
+	return r
+}
+
+// Scene 1: the pool is completely dead. Admission must reject every target
+// (no fake OK), then keep rechecking and resume once one backend recovers.
+func TestAcceptanceFaultInjectPoolQueuesThenResumes(t *testing.T) {
+	r := fiRunner(t, "fi-pool-all-dead")
+	now := time.Now()
+	dead := []preflight.Target{
+		{Reason: "colab-a: lease draining", Lease: sched.ColabLease{Backend: "colab-a", Status: "active", Draining: true, ExpiresAt: now.Add(time.Hour).Unix()}},
+		{Reason: "colab-b: lease expired", Lease: sched.ColabLease{Backend: "colab-b", Status: "active", ExpiresAt: now.Add(-time.Minute).Unix()}},
+		{Reason: "colab-c: lease degraded", Lease: sched.ColabLease{Backend: "colab-c", Status: "degraded"}},
+	}
+	kept, dropped := dispatchAdmissible(dead, now)
+	if len(kept) != 0 {
+		t.Fatalf("FAKE-OK: all-dead pool admitted %d target(s): %+v", len(kept), kept)
+	}
+	if len(dropped) != len(dead) {
+		t.Fatalf("all-dead pool dropped=%v, want one classified reason per lease (%d)", dropped, len(dead))
+	}
+
+	var calls atomic.Int32
+	r.admitFn = func(preflight.Options) []preflight.Target {
+		// Two empty rechecks model the all-dead window; the third admits.
+		if calls.Add(1) < 3 {
+			return nil
+		}
+		return []preflight.Target{{Reason: "pool recovered", Lease: sched.ColabLease{Backend: "colab-a", Status: "active"}}}
+	}
+	start := time.Now()
+	_, targets, _ := r.awaitAdmission(time.Now().Add(5*time.Second), nil, strings.Join(dropped, "; "))
+	elapsed := time.Since(start)
+	if len(targets) != 1 {
+		t.Fatalf("RESUME: got %d target(s) after the pool recovered, want 1", len(targets))
+	}
+	if got := calls.Load(); got < 3 {
+		t.Fatalf("admission rechecked %d time(s), want >= 3 (backoff loop, no busy spin)", got)
+	}
+	if elapsed < 40*time.Millisecond {
+		t.Fatalf("resumed after %s, faster than two 20ms rechecks", elapsed)
+	}
+	if r.ctx.Err() != nil {
+		t.Fatalf("spawn context was cancelled while queued: %v", r.ctx.Err())
+	}
+}
+
+// Scene 1 (bounded side): with the whole pool still dead at the deadline the
+// queue ends with no target and keeps the rejection reason. It must not invent
+// a target and must not return before the budget.
+func TestAcceptanceFaultInjectPoolBoundedNoFakeOK(t *testing.T) {
+	r := fiRunner(t, "fi-pool-all-dead-bounded")
+	r.admitFn = func(preflight.Options) []preflight.Target { return nil }
+	start := time.Now()
+	_, targets, rejected := r.awaitAdmission(time.Now().Add(150*time.Millisecond), nil, "all backends unreachable")
+	elapsed := time.Since(start)
+	if len(targets) != 0 {
+		t.Fatalf("FAKE-OK: %d target(s) from an all-dead pool", len(targets))
+	}
+	if elapsed < 120*time.Millisecond {
+		t.Fatalf("returned after %s, before the 150ms queue deadline", elapsed)
+	}
+	if rejected == "" {
+		t.Fatalf("rejection reason was lost while queueing")
+	}
+}
+
+// Scene 2: deploy window. While the cred-broker admin socket is absent a
+// queued spawn must be held (backoff), not handed a lease that can only burn
+// capability_unavailable and drop the session (6246). When the broker comes
+// back the same spawn resumes.
+func TestAcceptanceFaultInjectDeployResumes(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "admin.sock")
+	r := fiRunner(t, "fi-deploy-window")
+	r.credDispatch = &credDispatchIssuer{cfg: credDispatchConfig{AdminSocket: sock}}
+	if reason := r.credPlaneUnavailableReason(); reason == "" {
+		t.Fatalf("absent admin socket must be a deploy-window reason")
+	}
+
+	ready := make(chan net.Listener, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		l, err := net.Listen("unix", sock)
+		if err != nil {
+			ready <- nil
+			return
+		}
+		ready <- l
+	}()
+
+	one := []preflight.Target{{Reason: "lease ok", Lease: sched.ColabLease{Backend: "colab-a", Status: "active"}}}
+	start := time.Now()
+	_, targets, _ := r.awaitAdmission(time.Now().Add(3*time.Second), one, "deploy window")
+	elapsed := time.Since(start)
+	l := <-ready
+	if l != nil {
+		defer l.Close()
+	}
+	if len(targets) != 1 {
+		t.Fatalf("DROPPED: queued spawn got %d target(s) after the broker returned, want 1", len(targets))
+	}
+	if elapsed < 90*time.Millisecond {
+		t.Fatalf("admitted after %s while the broker was still down", elapsed)
+	}
+}
+
+// Scene 2 (bounded side): a real outage still ends the hold at the queue
+// deadline with zero targets, i.e. the caller can surface an explicit
+// queue-exhausted error instead of cancelling silently. No lease is burned
+// during the window.
+func TestAcceptanceFaultInjectDeployBounded(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "admin.sock")
+	r := fiRunner(t, "fi-deploy-window-bounded")
+	r.credDispatch = &credDispatchIssuer{cfg: credDispatchConfig{AdminSocket: sock}}
+	one := []preflight.Target{{Reason: "lease ok", Lease: sched.ColabLease{Backend: "colab-a", Status: "active"}}}
+	start := time.Now()
+	_, targets, _ := r.awaitAdmission(time.Now().Add(150*time.Millisecond), one, "deploy window")
+	elapsed := time.Since(start)
+	if len(targets) != 0 {
+		t.Fatalf("BURN: %d target(s) handed out while the broker was down", len(targets))
+	}
+	if elapsed < 120*time.Millisecond {
+		t.Fatalf("hold ended after %s, before the 150ms deadline", elapsed)
+	}
+}
+
+// Scene 2 (edge): an unix socket path above the kernel limit (108 bytes) is a
+// configuration error. It must not be mistaken for "broker ready": that hands
+// a lease to a spawn whose capability issuance can only fail, the 6246 shape.
+// The current classifier only recognizes ENOENT/ECONNREFUSED/EAGAIN/timeout, so
+// this case is expected to stay red until a follow-up lane changes production.
+func TestAcceptanceFaultInjectDeployLongSocketPathNoBurn(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), strings.Repeat("x", 120), "admin.sock")
+	if len(sock) <= 108 {
+		t.Fatalf("fixture socket path is %d bytes, want > 108 to force the kernel error: %s", len(sock), sock)
+	}
+	r := fiRunner(t, "fi-deploy-long-path")
+	r.credDispatch = &credDispatchIssuer{cfg: credDispatchConfig{AdminSocket: sock}}
+	one := []preflight.Target{{Reason: "lease ok", Lease: sched.ColabLease{Backend: "colab-a", Status: "active"}}}
+	_, targets, _ := r.awaitAdmission(time.Now().Add(150*time.Millisecond), one, "deploy window long path")
+	if len(targets) != 0 {
+		t.Fatalf("BURN: %d target(s) handed out although the broker socket is unusable (len=%d); credPlaneUnavailableReason treats a non-transient dial error as ready", len(targets), len(sock))
+	}
+}
+
+// Scene 3: broker death. Transport/5xx/429 classes are transient and get a
+// bounded exponential backoff; 4xx denials/missing/invalid are deterministic
+// and terminal. A real (fake) probe endpoint proves the classification on the
+// wire, and beginRepoProbeRetry proves the retry budget is finite.
+func TestAcceptanceFaultInjectBrokerDeath(t *testing.T) {
+	t.Setenv("BRIDGE_REPO_PROBE_RETRY_BUDGET", "150ms")
+	t.Setenv("BRIDGE_REPO_PROBE_RETRY_ATTEMPTS", "50")
+	t.Setenv("BRIDGE_SESSION_MIGRATE_TAKEOVER_DELAY", "20ms")
+	r := fiRunner(t, "fi-broker-death")
+
+	for _, st := range []int{408, 425, 429, 500, 502, 503, 504} {
+		if got := classifyRepoProbeStatus(st); got != credRepoProbeClassTransient {
+			t.Fatalf("status %d classified %q, want transient", st, got)
+		}
+	}
+	for _, st := range []int{400, 401, 403, 404, 410, 422} {
+		if got := classifyRepoProbeStatus(st); got == credRepoProbeClassTransient {
+			t.Fatalf("deterministic status %d classified transient: retry would be unbounded", st)
+		}
+	}
+
+	// Deterministic class never enters the retry gate.
+	det := &credRepoProbeFailure{FailureClass: credRepoProbeClassDenied}
+	if det.transient() {
+		t.Fatalf("deterministic denial marked transient")
+	}
+
+	// Backoff is exponential and capped.
+	d1 := repoProbeRetryDelay(2*time.Second, 1)
+	d2 := repoProbeRetryDelay(2*time.Second, 2)
+	d3 := repoProbeRetryDelay(2*time.Second, 3)
+	if !(d1 < d2 && d2 < d3) {
+		t.Fatalf("backoff not growing: %s %s %s", d1, d2, d3)
+	}
+	if capped := repoProbeRetryDelay(2*time.Second, 20); capped != 30*time.Second {
+		t.Fatalf("backoff cap = %s, want 30s", capped)
+	}
+
+	// Fake probe backend: 503 -> transient, 200 advertisement -> OK,
+	// 401 -> deterministic denied.
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch hits.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"broker restarting"}`))
+		case 2:
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+			_, _ = w.Write([]byte("001e# service=git-upload-pack\n0000"))
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer srv.Close()
+
+	repo := "stickland1101/bridge.git"
+	first := probeDispatchRepoInfoRefs(context.Background(), srv.URL, "fixture-token", repo)
+	if first.OK || first.FailureClass != credRepoProbeClassTransient {
+		t.Fatalf("503 probe = ok=%v class=%q, want transient failure", first.OK, first.FailureClass)
+	}
+	second := probeDispatchRepoInfoRefs(context.Background(), srv.URL, "fixture-token", repo)
+	if !second.OK {
+		t.Fatalf("200 advertisement probe failed: class=%q detail=%s", second.FailureClass, second.Detail)
+	}
+	third := probeDispatchRepoInfoRefs(context.Background(), srv.URL, "fixture-token", repo)
+	if third.OK || third.FailureClass != credRepoProbeClassDenied {
+		t.Fatalf("401 probe = ok=%v class=%q, want deterministic denied", third.OK, third.FailureClass)
+	}
+
+	// Transient broker death is retried with growing waits until the budget is
+	// spent; it must terminate, not retry forever.
+	var waits []time.Duration
+	transient := &credRepoProbeFailure{FailureClass: credRepoProbeClassTransient}
+	for i := 0; i < 50; i++ {
+		attempt, _, wait, ok := r.beginRepoProbeRetry(transient, "colab-a")
+		if !ok {
+			break
+		}
+		if attempt < 2 {
+			t.Fatalf("retry attempt = %d, want >= 2 (initial attempt is 1)", attempt)
+		}
+		if wait <= 0 {
+			t.Fatalf("retry wait = %s, want a positive backoff", wait)
+		}
+		waits = append(waits, wait)
+		time.Sleep(wait)
+	}
+	if len(waits) == 0 {
+		t.Fatalf("transient broker death got no retry at all")
+	}
+	if len(waits) > 10 {
+		t.Fatalf("retries not bounded: %d waits %v", len(waits), waits)
+	}
+	for i := 1; i < len(waits); i++ {
+		if waits[i] < waits[i-1] {
+			t.Fatalf("backoff shrank: %v", waits)
+		}
+	}
+}
