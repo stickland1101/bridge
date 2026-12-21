@@ -158,36 +158,38 @@ case "$ACTION" in
     set +e
     run_jscpd --baseline "$tmp_base" --update-baseline || jscpd_rc=$?
     set -e
-    added=$(jq -n --slurpfile old "$old_fp" --slurpfile new "$tmp_base" '([$new[0].fingerprints | keys[]] - [$old[0] | keys[]]) | length')
-    removed=$(jq -n --slurpfile old "$old_fp" --slurpfile new "$tmp_base" '([$old[0] | keys[]] - [$new[0].fingerprints | keys[]]) | length')
-    rm -f "$old_fp"
-    today=$(date -u +%F)
-    expires=$(date -u -d "+$REVIEW_DAYS days" +%F)
-    jq \
-      --arg owner "$OWNER" \
-      --arg reviewed "$today" \
-      --arg expires "$expires" \
-      --arg tool "jscpd $REQUIRED_JSCPD_VERSION" \
-      '{
-        version: (.version // 2),
-        fingerprints: (.fingerprints // {}),
-        _meta: {
-          schema: "jscpd-shadow-baseline-meta/v1",
-          tool: $tool,
-          owner: $owner,
-          reviewed_at: $reviewed,
-          expires_at: $expires,
-          update_command: "scripts/jscpd-shadow.sh --update-baseline",
-          check_command: "scripts/jscpd-shadow.sh [--strict]",
-          fingerprint: "jscpd clone fingerprint: file pair + matched content; line-number shifts keep it stable (covered by scripts/jscpd-shadow-selftest.sh)",
-          note: "Updating accepts every current clone as baselined. Review the listed new clones before refreshing."
-        }
-      }' "$tmp_base" >"$BASELINE.tmp.$$"
-    mv "$BASELINE.tmp.$$" "$BASELINE"
-    baseline_present=1
-    baseline_count=$(jq '.fingerprints | length' "$BASELINE")
-    baseline_reviewed=$(jq -r '._meta.reviewed_at' "$BASELINE")
-    baseline_expires=$(jq -r '._meta.expires_at' "$BASELINE")
+    if ((jscpd_rc == 0)); then
+      added=$(jq -n --slurpfile old "$old_fp" --slurpfile new "$tmp_base" '([$new[0].fingerprints | keys[]] - [$old[0] | keys[]]) | length')
+      removed=$(jq -n --slurpfile old "$old_fp" --slurpfile new "$tmp_base" '([$old[0] | keys[]] - [$new[0].fingerprints | keys[]]) | length')
+      rm -f "$old_fp"
+      today=$(date -u +%F)
+      expires=$(date -u -d "+$REVIEW_DAYS days" +%F)
+      jq \
+        --arg owner "$OWNER" \
+        --arg reviewed "$today" \
+        --arg expires "$expires" \
+        --arg tool "jscpd $REQUIRED_JSCPD_VERSION" \
+        '{
+          version: (.version // 2),
+          fingerprints: (.fingerprints // {}),
+          _meta: {
+            schema: "jscpd-shadow-baseline-meta/v1",
+            tool: $tool,
+            owner: $owner,
+            reviewed_at: $reviewed,
+            expires_at: $expires,
+            update_command: "scripts/jscpd-shadow.sh --update-baseline",
+            check_command: "scripts/jscpd-shadow.sh [--strict]",
+            fingerprint: "jscpd clone fingerprint: file pair + matched content; line-number shifts keep it stable (covered by scripts/jscpd-shadow-selftest.sh)",
+            note: "Updating accepts every current clone as baselined. Review the listed new clones before refreshing."
+          }
+        }' "$tmp_base" >"$BASELINE.tmp.$$"
+      mv "$BASELINE.tmp.$$" "$BASELINE"
+      baseline_present=1
+      baseline_count=$(jq '.fingerprints | length' "$BASELINE")
+      baseline_reviewed=$(jq -r '._meta.reviewed_at' "$BASELINE")
+      baseline_expires=$(jq -r '._meta.expires_at' "$BASELINE")
+    fi
     ;;
   check)
     if ((baseline_present)); then
