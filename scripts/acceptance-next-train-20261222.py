@@ -404,10 +404,17 @@ def fingerprint(db_paths: list[Path]) -> dict[str, object]:
             out[key + ":counts"] = None
             continue
         counts: dict[str, object] = {}
+        watched = tuple(dict.fromkeys(
+            PIPELINE_TABLES + BRIDGE_POSITIVE_TABLES + BRIDGE_GROWTH_TABLES + OWNER_TABLES))
         try:
-            names = [r[0] for r in con.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
-            for name in names:
+            names = {r[0] for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            # Only the acceptance tables are counted: a full scan of every
+            # production table would be unbounded work for a canary probe.
+            for name in watched:
+                if name not in names:
+                    counts[name] = "<missing>"
+                    continue
                 try:
                     counts[name] = con.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
                 except sqlite3.Error as exc:
