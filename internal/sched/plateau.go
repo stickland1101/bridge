@@ -231,6 +231,10 @@ type AdmitResult struct {
 	// ReservationID 是本次准入写入的在途预留；调用方最终没有派发时应
 	// 调 ReleaseReservation，避免幽灵预留占账本。
 	ReservationID string
+	// FailOpen 表示本次准入因信息缺失/账本不可用而放行，并已记入
+	// fail-open 计数（不是静默放行）。
+	FailOpen       bool
+	FailOpenReason string
 }
 
 // AdmissionLedger 是平台期账本。一个进程通常只用一个实例；跨进程共享的
@@ -254,6 +258,12 @@ type AdmissionLedger struct {
 	lastCalAt     time.Time
 	calSuppressed int
 	calSummary    bool
+
+	// fail-open 记账：每次因缺失/故障放行都累加计数并保留原因与时间，
+	// 供 Status 展示与日志检索；不是静默放行。
+	failOpenCount      uint64
+	failOpenLastMS     int64
+	failOpenLastReason string
 
 	// Path 为空时的进程内令牌/预留状态（测试/单进程调用）。
 	stateMu   sync.Mutex
@@ -555,8 +565,11 @@ func (l *AdmissionLedger) Admit(req AdmitRequest, usage LocalUsage) AdmitResult 
 		return res
 	}
 	if usage.MemAvailMB <= 0 {
-		// 没有实时内存遥测时不凭预设成本自设准入上限。
+		// 没有实时内存遥测时不凭预设成本自设准入上限，但必须记账。
 		res.Admitted = true
+		res.FailOpen = true
+		res.FailOpenReason = "mem_unknown"
+		l.recordFailOpen(res.FailOpenReason, now)
 		return res
 	}
 	base := usage.MemAvailMB - req.ReserveMB
@@ -567,7 +580,7 @@ func (l *AdmissionLedger) Admit(req AdmitRequest, usage LocalUsage) AdmitResult 
 		res.Message = fmt.Sprintf("headroom %dMB − 本次 %dMB < 门 %dMB", base, cost, res.GateMB)
 		return l.reject(res, req, now)
 	}
-	reason, msg, ledgerMB, plateauN, adapterN, tok, resID := l.reserveAndConsume(
+	reason, msg, ledgerMB, plateauN, adapterN, tok, resID, failOpenReason := l.reserveAndConsumeAccounted(
 		req, snap.TotalMB, snap.PlateauN, snap.Adapters, base, cost, now)
 	res.LedgerMB, res.PlateauN, res.Adapters = ledgerMB, plateauN, adapterN+snap.Shims
 	res.ProjectedMB = base - ledgerMB
@@ -586,6 +599,10 @@ func (l *AdmissionLedger) Admit(req AdmitRequest, usage LocalUsage) AdmitResult 
 	}
 	res.Admitted = true
 	res.ReservationID = resID
+	if failOpenReason != "" {
+		res.FailOpen = true
+		res.FailOpenReason = failOpenReason
+	}
 	if req.Kind == AdmissionKindWake {
 		res.Tokens = tok.tokens
 	}
@@ -611,28 +628,47 @@ func (l *AdmissionLedger) reject(res AdmitResult, req AdmitRequest, now time.Tim
 	return res
 }
 
+// recordFailOpen 记录一次 fail-open 准入（内存未知或账本状态不可用）。
+func (l *AdmissionLedger) recordFailOpen(reason string, now time.Time) {
+	if now.IsZero() {
+		now = l.now()
+	}
+	l.mu.Lock()
+	l.failOpenCount++
+	l.failOpenLastMS = now.UnixMilli()
+	l.failOpenLastReason = reason
+	count := l.failOpenCount
+	l.mu.Unlock()
+	l.logger().Warn("sched admission fail-open accounted",
+		"event", "sched_admission_fail_open", "reason", reason,
+		"fail_open_count", count, "at", now.Unix())
+}
+
 // AdmissionStatus 是 sched status 的账本视图。
 type AdmissionStatus struct {
 	Enabled bool `json:"enabled"`
 	// Adapters 是全部 adapter 类进程（含 shim）；NodeAdapters 只含非 shim
 	// 的 node adapter，保留旧口径给名额/兼容消费方。
-	Adapters        int     `json:"adapters"`
-	NodeAdapters    int     `json:"node_adapters"`
-	Shims           int     `json:"shims"`
-	PlateauAdapters int     `json:"plateau_adapters"`
-	LedgerMB        int64   `json:"ledger_mb"`
-	ShimMB          int64   `json:"shim_mb"`
-	MemAvailMB      int64   `json:"mem_avail_mb"`
-	ReserveMB       int64   `json:"reserve_mb"`
-	ProjectedMB     int64   `json:"projected_mb"`
-	HeadroomMB      int64   `json:"headroom_mb"`
-	GateMB          int64   `json:"gate_mb"`
-	Tokens          float64 `json:"tokens"`
-	WakeBurst       int     `json:"wake_burst"`
-	WakeRateS       int     `json:"wake_rate_s"`
-	LedgerPath      string  `json:"ledger_path,omitempty"`
-	SampleErr       string  `json:"sample_err,omitempty"`
-	Fallback        int     `json:"fallback"`
+	Adapters           int     `json:"adapters"`
+	NodeAdapters       int     `json:"node_adapters"`
+	Shims              int     `json:"shims"`
+	PlateauAdapters    int     `json:"plateau_adapters"`
+	LedgerMB           int64   `json:"ledger_mb"`
+	ShimMB             int64   `json:"shim_mb"`
+	MemAvailMB         int64   `json:"mem_avail_mb"`
+	ReserveMB          int64   `json:"reserve_mb"`
+	ProjectedMB        int64   `json:"projected_mb"`
+	HeadroomMB         int64   `json:"headroom_mb"`
+	GateMB             int64   `json:"gate_mb"`
+	Tokens             float64 `json:"tokens"`
+	WakeBurst          int     `json:"wake_burst"`
+	WakeRateS          int     `json:"wake_rate_s"`
+	LedgerPath         string  `json:"ledger_path,omitempty"`
+	SampleErr          string  `json:"sample_err,omitempty"`
+	Fallback           int     `json:"fallback"`
+	FailOpenCount      uint64  `json:"fail_open_count"`
+	LastFailOpenMS     int64   `json:"last_fail_open_ms,omitempty"`
+	LastFailOpenReason string  `json:"last_fail_open_reason,omitempty"`
 	// AdaptersStatus 显式区分真实 0、数据源未接通（no_data）、扫描失败
 	// （error）和 cgroup 未知退回全机（degraded）；缺失/失败不当 0。
 	AdaptersStatus string `json:"adapters_status"`
@@ -659,6 +695,11 @@ func (l *AdmissionLedger) Status(usage LocalUsage, reserveMB int64, now time.Tim
 		AdaptersStatus: adaptersStatus, AdaptersErr: adaptersErr,
 		ScanFilter: usage.ScanFilter, MemStatus: memStatus,
 	}
+	l.mu.Lock()
+	st.FailOpenCount = l.failOpenCount
+	st.LastFailOpenMS = l.failOpenLastMS
+	st.LastFailOpenReason = l.failOpenLastReason
+	l.mu.Unlock()
 	if usage.MemAvailMB > 0 {
 		st.HeadroomMB = usage.MemAvailMB - reserveMB
 		st.ProjectedMB = st.HeadroomMB - st.LedgerMB

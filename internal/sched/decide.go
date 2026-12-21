@@ -169,6 +169,9 @@ func queueLocalCode(pol Policy, g localGate) string {
 	if !g.AdapterFits && !localMemFits(g.HeadroomMB, g.AdapterCostMB) {
 		return WaitReasonAdapterBudget
 	}
+	if g.BudgetCode != "" {
+		return g.BudgetCode
+	}
 	if !g.LocalFits && g.PlateauReason != "" {
 		return g.PlateauReason
 	}
@@ -197,8 +200,21 @@ type Candidate struct {
 	// CgroupKnown 表示执行端真的读到了自己的 cgroup。false 时 MemWorkingMB
 	// 等数字不可信（旧执行端不报或容器内解析失败），展示要写 "-"。
 	CgroupKnown bool
-	Load1       float64
-	CPU         int
+	// InstanceID/BootID 是去重身份：同一台机器即使有多个 backend 别名
+	// （colab/colab-e、kaggle 三名两台）也只算一次。任一为空时不参与
+	// 去重（UNKNOWN 不等于同一台）。
+	InstanceID string
+	BootID     string
+	// Aliases 是去重时合并进来的其它 backend 名，仅作别名展示。
+	Aliases []string
+	// MemSource 是内存帧来源（cgroup/meminfo/windows/...）。MemStale=true
+	// 表示帧已过期：数字视为 UNKNOWN，准入保守放行而不是拿旧值拒绝。
+	MemSource string
+	MemStale  bool
+	Load1     float64
+	CPU       int
+	// LoadPerCPU 是 load1/CPU 的归一化值（帧原样上报）。
+	LoadPerCPU  float64
 	Sessions    int64
 	MaxSessions int
 	// FreeSessions 是执行端自报的动态空闲会话数（新执行端才报；旧执行端为 0）。
@@ -206,6 +222,11 @@ type Candidate struct {
 	// MaxSessions-Sessions 为准（见 poolScore）。
 	FreeSessions   int
 	PressureFull10 float64
+	// PressureSome10 / PressureCPUSome10 / PressureCPUFull10 是 PSI 帧字段；
+	// 缺失保持 0（旧执行端），准入只把已上报的值当证据。
+	PressureSome10    float64
+	PressureCPUSome10 float64
+	PressureCPUFull10 float64
 	// MemOOMKills 是执行端自报的累计 cgroup OOM kill 计数，用于连续溢出
 	// 降级（新 kill 才推进计数，历史累计不重复计）。
 	MemOOMKills uint64
@@ -347,6 +368,8 @@ type Decision struct {
 	// LocalWorkingKnown 表示 LocalWorkingMB 是实测还是读不到。读不到时
 	// 展示要写 "-"，不能把"没读到"显示成 0MB。
 	LocalWorkingKnown bool
+	LocalWeightedMB   int64
+	LocalCPUCores     float64
 	// ForgetAffinity 表示本次决策认定持久 affinity 已失效（后端退役、
 	// 不具备运行该 agent 的能力、或用户 pin 到本地），调用方应删除记录。
 	ForgetAffinity bool
@@ -562,6 +585,9 @@ type decideState struct {
 	cls                                string
 	localCost, adapterCost, remoteCost int64
 	cliCount, adapterCount             int
+	localWeightMB                      int64
+	localCPUCores                      float64
+	budgetCode                         string
 	headroom                           int64
 	localNeed                          int64 // 本地落点要的 headroom（新建：localCost+safety；恢复：resumeCost+resumeSafety）
 	pressureHigh                       bool
@@ -628,6 +654,8 @@ func newDecideState(m *Manager, lf *leasesFile, req Request, usage LocalUsage, a
 		LocalAdapters:     adapterCount,
 		LocalWorkingMB:    usage.Cgroup.WorkingMB,
 		LocalWorkingKnown: usage.Cgroup.Readable(),
+		LocalWeightedMB:   s.localWeightMB,
+		LocalCPUCores:     s.localCPUCores,
 	}
 
 	s.pressureHigh = pol.Local.PressureFullLimit > 0 &&
@@ -663,13 +691,15 @@ func newDecideState(m *Manager, lf *leasesFile, req Request, usage LocalUsage, a
 			s.reservationID = ar.ReservationID
 		}
 	}
-	s.localFits = s.adapterFits &&
+	s.localWeightMB, s.localCPUCores, s.budgetCode =
+		localBudgetCheck(pol, lf, usage, cls, localCost, req.Resume, s.now)
+	s.localFits = s.adapterFits && s.budgetCode == "" &&
 		(pol.Local.MaxLocalCLI <= 0 || cliCount < pol.Local.MaxLocalCLI) &&
 		localMemFits(headroom, localCost+pol.Local.SafetyMB)
 	if req.Resume {
 		// 恢复会话不新增 adapter，只追加一个 CLI；按内存而不是名额判断，
 		// 否则 codeg 会对被拒的恢复会话反复重试。
-		s.localFits = s.adapterFits &&
+		s.localFits = s.adapterFits && s.budgetCode == "" &&
 			localMemFits(headroom, pol.Local.ResumeCostMB+pol.Local.ResumeSafetyMB)
 	}
 
@@ -893,6 +923,7 @@ func (s *decideState) queueGate() localGate {
 		LocalFits:      s.localFits,
 		PlateauReason:  s.plateauReason,
 		PlateauWhy:     s.plateauWhy,
+		BudgetCode:     s.budgetCode,
 	}
 }
 
@@ -1055,6 +1086,7 @@ type localGate struct {
 	// 平台期账本拒绝原因（reason code + 中文/结构化说明）。
 	PlateauReason string
 	PlateauWhy    string
+	BudgetCode    string
 }
 
 // queueReason 把「排队」的真实原因写清楚。
@@ -1077,6 +1109,10 @@ func queueReason(cls string, pol Policy, g localGate, cands []Candidate, rejecte
 			g.AdapterCostMB, g.HeadroomMB)
 	} else if !g.AdapterFits && g.PlateauWhy != "" {
 		fmt.Fprintf(&b, "（%s）", g.PlateauWhy)
+	} else if !g.LocalFits && g.BudgetCode == WaitReasonResourcePressureCPU {
+		fmt.Fprintf(&b, "（本机 CPU 核加权预算已满）")
+	} else if !g.LocalFits && g.BudgetCode == WaitReasonResourcePressureMem && localMemFits(g.HeadroomMB, g.LocalNeedMB) {
+		fmt.Fprintf(&b, "（本机加权 MB 预算已满）")
 	} else if !g.LocalFits && !localMemFits(g.HeadroomMB, g.LocalNeedMB) {
 		fmt.Fprintf(&b, "（本机内存余量不足：本地 %s 需 %dMB，只剩 %dMB）",
 			cls, g.LocalNeedMB, g.HeadroomMB)
@@ -1295,6 +1331,58 @@ func candidateHeadrooms(c Candidate) (host, cg int64) {
 
 // localMemFits 用真实余量判断能否再放一个本地会话：未知水位（<0）不设上限，
 // 实测 0 表示已耗尽，其余要求余量 >= 需求。
+// localBudgetCheck 计算加权 MB 与 CPU 核预算 usage，并返回是否超限的
+// 等待原因码。0 表示对应预算不限；权重缺省时 MB 用 AgentCostMB，CPU 用 1 核。
+func localBudgetCheck(pol Policy, lf *leasesFile, usage LocalUsage, cls string, localCostMB int64, resume bool, now time.Time) (int64, float64, string) {
+	weightMB := func(agent string) int64 {
+		agent = Class(agent)
+		if v := pol.Local.AgentWeightMB[agent]; v > 0 {
+			return v
+		}
+		if v := pol.Local.AgentCostMB[agent]; v > 0 {
+			return v
+		}
+		return pol.localCost(agent)
+	}
+	cpuCores := func(agent string) float64 {
+		agent = Class(agent)
+		if v, ok := pol.Local.AgentCPUCores[agent]; ok && v >= 0 {
+			return v
+		}
+		return 1
+	}
+	reqMB := weightMB(cls)
+	if reqMB <= 0 {
+		reqMB = localCostMB
+	}
+	if resume && pol.Local.ResumeCostMB > 0 {
+		reqMB = pol.Local.ResumeCostMB
+	}
+	totalMB := reqMB
+	totalCPU := cpuCores(cls)
+	for _, l := range lf.Leases {
+		if !pidAlive(l.PID, l.StartTicks) {
+			continue
+		}
+		if l.Mode == "local" {
+			cost := l.EstLocalMB
+			if cost <= 0 {
+				cost = weightMB(l.Agent)
+			}
+			totalMB += cost
+			totalCPU += cpuCores(l.Agent)
+		}
+	}
+	totalCPU += pol.Local.AdapterCPUCores * float64(usage.AdapterCount)
+	if pol.Local.MaxLocalMB > 0 && totalMB > pol.Local.MaxLocalMB {
+		return totalMB, totalCPU, WaitReasonResourcePressureMem
+	}
+	if pol.Local.MaxLocalCPUCores > 0 && totalCPU > pol.Local.MaxLocalCPUCores {
+		return totalMB, totalCPU, WaitReasonResourcePressureCPU
+	}
+	return totalMB, totalCPU, ""
+}
+
 func localMemFits(headroomMB, needMB int64) bool {
 	if headroomMB < 0 {
 		return true

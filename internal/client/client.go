@@ -286,6 +286,13 @@ type Health struct {
 	PressureFull10 float64 `json:"pressure_full10,omitempty"`
 	Load1          float64 `json:"load1,omitempty"`
 	CPU            int     `json:"cpu,omitempty"`
+	// 内存帧口径：空串=旧执行端。cgroup 是实测硬限；meminfo 退化读侧可见。
+	MemSource         string  `json:"mem_source,omitempty"`
+	PressureCPUSome10 float64 `json:"pressure_cpu_some10,omitempty"`
+	PressureCPUFull10 float64 `json:"pressure_cpu_full10,omitempty"`
+	LoadPerCPU        float64 `json:"load_per_cpu,omitempty"`
+	BootID            string  `json:"boot_id,omitempty"`
+	DiskSource        string  `json:"disk_source,omitempty"`
 
 	// —— 运行时租约（Colab 等临时执行端自报；普通执行端为空）——
 	// Kind 来自 backends.json，其余来自执行端 /v1/health。
@@ -309,6 +316,17 @@ type Health struct {
 	// 避免上层去匹配错误字符串。成功时两者均为零值。
 	StatusCode int    `json:"-"`
 	Failure    string `json:"-"`
+}
+
+// MemTelemetryStale reports whether this health row's telemetry has an
+// explicit capture timestamp older than staleAfter. Missing timestamps and
+// legacy payloads return false: old executors keep their previous accounting
+// instead of being silently treated as UNKNOWN.
+func (h Health) MemTelemetryStale(now time.Time, staleAfter time.Duration) bool {
+	if h.Telemetry == nil || h.Telemetry.CapturedAtMS == nil {
+		return false
+	}
+	return telemetry.Evaluate(*h.Telemetry, now, staleAfter).Stale
 }
 
 // Health.Failure 的取值。

@@ -33,6 +33,7 @@ import (
 	"github.com/stickland1101/bridge/internal/sessionfile"
 	"github.com/stickland1101/bridge/internal/sessionlog"
 	"github.com/stickland1101/bridge/internal/sessiontmp"
+	"github.com/stickland1101/bridge/internal/sysprobe"
 )
 
 // cmdShim 是 codeg 侧 PI_ACP_PI_COMMAND 的落点。
@@ -639,6 +640,7 @@ func (r *shimRun) runRemoteSession(b client.Backend, c *client.Client, argv []st
 			return c.SessionTraced(ctx, r.remoteCwd, dialArgv, r.traceID)
 		},
 		Resume: resume,
+		Env:    nestedEnvFrom(os.Getenv),
 		Input:  r.stdinBuf,
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
@@ -931,6 +933,11 @@ const (
 // 宁可降级到本地/下一个后端，也不要产出空回复。
 func ensureRemoteDisk(ctx context.Context, c *client.Client, backend, remoteOS, remoteHome, sessionsRoot string, logf *logger) bool {
 	si := c.SysInfo(ctx)
+	if si.DiskSource == sysprobe.DiskSourceUnknown {
+		// Kaggle 的磁盘是宿主机幻象：明确标 UNKNOWN，绝不拿它做硬过滤。
+		logf.Printf("DISK-UNKNOWN backend=%s path=%s source=%s（不参与硬过滤）", backend, si.HomePath, si.DiskSource)
+		return true
+	}
 	if !si.OK || si.HomeTotal == 0 {
 		return true // 拿不到画像就不拦，保持原行为
 	}
@@ -948,8 +955,8 @@ func ensureRemoteDisk(ctx context.Context, c *client.Client, backend, remoteOS, 
 	if !si.OK || si.HomeTotal == 0 {
 		return true
 	}
-	if si.HomeFree < diskHardMB {
-		logf.Printf("SESSION-REFUSE-DISK backend=%s path=%s free=%dMB (<%dMB)", backend, si.HomePath, si.HomeFree, diskHardMB)
+	if allow, why := sysprobe.DiskGate(si.HomeTotal, si.HomeFree, si.DiskSource, diskHardMB); !allow {
+		logf.Printf("SESSION-REFUSE-DISK backend=%s path=%s free=%dMB (<%dMB, %s)", backend, si.HomePath, si.HomeFree, diskHardMB, why)
 		return false
 	}
 	logf.Printf("DISK-RECLAIMED backend=%s free=%dMB", backend, si.HomeFree)

@@ -31,6 +31,12 @@ type CodegConnection struct {
 	ID        string `json:"id"`
 	AgentType string `json:"agent_type"`
 	Status    string `json:"status"`
+	// WaitingToken 由 codeg 标记：连接在等模型/令牌配额，不是死进程，
+	// 僵尸回收必须豁免，避免把正常的等待误当残留断开。
+	WaitingToken bool `json:"waiting_token,omitempty"`
+	// WaitPhase 可选：waiting_token | waiting_exec | executing。空时按 Status
+	// 前缀/值兜底分类，旧执行端字段缺失保持原有判定。
+	WaitPhase string `json:"wait_phase,omitempty"`
 }
 
 // CodegSessionSnapshot 是 /api/acp_get_session_snapshot 的最小子集：

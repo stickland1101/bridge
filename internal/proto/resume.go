@@ -38,6 +38,10 @@ type Hello struct {
 	// CommandID 用于 attach 幂等：同一 command_id 的重复 Hello 不重复建会话。
 	CommandID string `json:"command_id,omitempty"`
 	StdinAck  bool   `json:"stdin_ack,omitempty"`
+	// Env 是嵌套会话要继承的显式环境变量（JSON object 编码为字符串，保持
+	// Hello 可比较的旧测试契约）。仅首次创建会话时由服务端合并进子进程
+	// 环境；重连忽略，避免改变已运行进程的环境。
+	Env string `json:"env,omitempty"`
 }
 
 // Welcome 是服务端对 Hello 的响应，决定续传还是全量重载。
@@ -106,6 +110,30 @@ func HelloFrame(h Hello) []byte         { return jsonFrame(TypeHello, h) }
 func WelcomeFrame(w Welcome) []byte     { return jsonFrame(TypeWelcome, w) }
 func HeartbeatFrame(h Heartbeat) []byte { return jsonFrame(TypeHeartbeat, h) }
 func SnapshotFrame(s Snapshot) []byte   { return jsonFrame(TypeSnapshot, s) }
+
+// EncodeHelloEnv 把嵌套环境变量编码进 Hello.Env；空 map 返回空串。
+func EncodeHelloEnv(env map[string]string) string {
+	if len(env) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// DecodeHelloEnv 解析 Hello.Env；坏 JSON 返回 nil（调用方按无 env 处理）。
+func DecodeHelloEnv(raw string) map[string]string {
+	if raw == "" {
+		return nil
+	}
+	var out map[string]string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	return out
+}
 
 func ParseHello(data []byte) (Hello, error) {
 	var v Hello

@@ -44,6 +44,8 @@ type CgroupStats struct {
 	OOMKills       uint64  // memory.events oom_kill
 	PressureFull10 float64 // memory.pressure full avg10（百分比）
 	PressureSome10 float64 // memory.pressure some avg10
+	// PressureOK 区分“PSI 真的是 0”与“没有 memory.pressure 文件”。
+	PressureOK bool
 }
 
 // Readable 报告这次采样是否真的读到了 cgroup。
@@ -113,15 +115,19 @@ func ReadCgroupAt(root, want string) CgroupStats {
 // readCgroupAt 把 /proc 的两份输入也参数化，纯函数式便于测试。
 func readCgroupAt(root, want, procCgroupFile, mountinfoFile string) CgroupStats {
 	dir, rel, note, err := resolveCgroupDirAt(root, want, procCgroupFile, mountinfoFile)
-	st := CgroupStats{Path: rel, Note: note}
 	if err != nil {
-		st.Unknown = err.Error()
-		return st
+		return CgroupStats{Path: rel, Note: note, Unknown: err.Error()}
 	}
+	return readCgroupDir(dir, rel, note)
+}
 
+// readCgroupDir 读一个已经解析好的 cgroup 目录。Colab 的已知挂载点
+// （/var/colab/cgroup/jupyter-children）可以直接走这里，不必再经过
+// /proc/self/cgroup 的路径映射；解析与读取因此可以分别测试。
+func readCgroupDir(dir, rel, note string) CgroupStats {
+	st := CgroupStats{Path: rel, Note: note}
 	current, ok := readMemMBOK(filepath.Join(dir, "memory.current"))
 	if !ok {
-		st.Path = rel
 		st.Unknown = fmt.Sprintf("memory.current 读不到（%s）", filepath.Join(dir, "memory.current"))
 		return st
 	}
@@ -138,7 +144,10 @@ func readCgroupAt(root, want, procCgroupFile, mountinfoFile string) CgroupStats 
 	}
 	high, max, oom := readMemEvents(filepath.Join(dir, "memory.events"))
 	st.HighEvents, st.MaxEvents, st.OOMKills = high, max, oom
-	st.PressureSome10, st.PressureFull10 = readPressure(filepath.Join(dir, "memory.pressure"))
+	if _, err := os.Stat(filepath.Join(dir, "memory.pressure")); err == nil {
+		st.PressureSome10, st.PressureFull10 = readPressure(filepath.Join(dir, "memory.pressure"))
+		st.PressureOK = true
+	}
 	return st
 }
 

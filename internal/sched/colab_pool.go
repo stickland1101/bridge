@@ -913,6 +913,9 @@ func (m *Manager) poolDecidePinMem(cands []Candidate, inflight map[string]int, r
 // （unix 秒），对窗口内刚被选中的租约应用轮转折扣。纯函数，不写文件。
 func (m *Manager) poolDecidePinMemRecent(cands []Candidate, inflight map[string]int, reservedMB map[string]int64, estMB int64, now time.Time,
 	sessionSlots bool, pin *PinLease, pinMode string, pinAffinity float64, recent map[string]int64) poolOutcome {
+	// 别名重复台（colab/colab-e、kaggle 三名两台）只按 instance+boot 算一次，
+	// 否则同一台机器的内存在候选集里被算两遍。
+	cands = DedupeCandidates(cands)
 	out := poolOutcome{label: poolLabel(cands)}
 	// pinCode 是 strict 候选过滤（pin 面）产生的原因码，与逐台硬门的候选级
 	// 原因码（out.rejectCode）分开收集，只在没有任何候选级码时才回退使用。
@@ -970,18 +973,12 @@ func (m *Manager) poolDecidePinMemRecent(cands []Candidate, inflight map[string]
 		}
 	}
 	for _, c := range cands {
-		n := 0
-		if inflight != nil {
-			n = inflight[c.Name]
-		}
+		n := inflightForAliases(inflight, c)
 		// 在途数折进 Sessions：槽位门限（colabAdmission 内）与打分都按
 		// “已用 + 在途”算，burst 里后到的派发自动避开刚被占的租约。
 		adj := c
 		adj.Sessions = c.Sessions + int64(n)
-		var rmb int64
-		if reservedMB != nil {
-			rmb = reservedMB[c.Name]
-		}
+		rmb := reservedForAliases(reservedMB, c)
 		adm := m.colabAdmissionMem(adj, now, sessionSlots, estMB, rmb)
 		if adm.OverflowState != "" && adm.OverflowState != OverflowStateNone {
 			if out.overflowState == "" || OverflowStateRank(adm.OverflowState) > OverflowStateRank(out.overflowState) ||

@@ -913,7 +913,9 @@ type ColabAdmission struct {
 	MemEstMB       int64 // 本次会话采用的 est（画像 p90 与声明值取大）
 	MemReservedMB  int64 // 该后端在途预留的 est_mb 合计
 	MemProjectedMB int64 // 已用 + 预留合计 + 本次 est 的投影值
-	MemLimitMB     int64 // MaxMemUsedPct × MemTotal 的上限
+	MemLimitMB     int64 // MaxMemUsedPct × 内存口径上限（cgroup 硬限优先）
+	// MemSource 是本次判定用的内存来源：cgroup|meminfo|stale|unknown。
+	MemSource string
 	// —— 连续溢出降级（PLAN §5） ——
 	OverflowState     string
 	OverflowFailures  int
@@ -1304,27 +1306,32 @@ func (m *Manager) colabAdmissionMem(c Candidate, now time.Time, sessionSlots boo
 		}
 	}
 
-	if c.MemTotalMB > 0 && c.MemAvailMB > 0 {
-		usedPct := float64(c.MemTotalMB-c.MemAvailMB) * 100 / float64(c.MemTotalMB)
-		if pol.MaxMemUsedPct > 0 && usedPct > pol.MaxMemUsedPct {
-			return reject(WaitReasonResourcePressureMem, fmt.Sprintf("%s memory %.0f%% > %.0f%%", label, usedPct, pol.MaxMemUsedPct))
+	// 内存口径：cgroup 实测硬限优先；meminfo 只在退化了才用；stale/缺失
+	// 一律 UNKNOWN，保守放行（缺失不等于 0）。
+	acct := candidateMemAccount(c)
+	adm.MemSource = acct.Source
+	if acct.Known && pol.MaxMemUsedPct > 0 {
+		usedPct := float64(acct.UsedMB) * 100 / float64(acct.TotalMB)
+		if usedPct > pol.MaxMemUsedPct {
+			return reject(WaitReasonResourcePressureMem, fmt.Sprintf("%s memory %.0f%% > %.0f%%（%s）",
+				label, usedPct, pol.MaxMemUsedPct, acct.Source))
 		}
 	}
 	// MEM-1 投影准入门：已用 + 在途预留合计 + 本次 est 不超过 MaxMemUsedPct×总内存。
-	// estMB/reservedMB 都为 0 时与旧行为逐字一致（不触发投影门）。
-	if pol.MaxMemUsedPct > 0 && c.MemTotalMB > 0 && (estMB > 0 || reservedMB > 0) {
-		used := c.MemTotalMB - c.MemAvailMB
+	// estMB/reservedMB 都为 0 时与旧行为一致（不触发投影门）。
+	if pol.MaxMemUsedPct > 0 && acct.Known && (estMB > 0 || reservedMB > 0) {
+		used := acct.UsedMB
 		projected := used + reservedMB + estMB
-		limit := int64(float64(c.MemTotalMB) * pol.MaxMemUsedPct / 100)
+		limit := int64(float64(acct.TotalMB) * pol.MaxMemUsedPct / 100)
 		adm.MemEstMB, adm.MemReservedMB = estMB, reservedMB
 		adm.MemProjectedMB, adm.MemLimitMB = projected, limit
 		if cooldownReason == "" {
-			logMemAdmit(c.Name, label, projected <= limit, used, reservedMB, estMB, projected, limit, c.MemTotalMB, pol.MaxMemUsedPct)
+			logMemAdmit(c.Name, label, projected <= limit, used, reservedMB, estMB, projected, limit, acct.TotalMB, pol.MaxMemUsedPct, acct.Source)
 		}
 		if projected > limit {
 			return reject(WaitReasonResourcePressureMem, fmt.Sprintf(
-				"%s memory projected %dMB (used %d + reserved %d + est %d) > limit %dMB (%.0f%% of %dMB)",
-				label, projected, used, reservedMB, estMB, limit, pol.MaxMemUsedPct, c.MemTotalMB))
+				"%s memory projected %dMB (used %d + reserved %d + est %d) > limit %dMB (%.0f%% of %dMB, %s)",
+				label, projected, used, reservedMB, estMB, limit, pol.MaxMemUsedPct, acct.TotalMB, acct.Source))
 		}
 	}
 	if pol.MaxLoadPerCPU > 0 && c.CPU > 0 && c.Load1 > float64(c.CPU)*pol.MaxLoadPerCPU {
@@ -2015,10 +2022,10 @@ var memAdmitLogger = logx.Default
 
 // logMemAdmit 输出 MEM-1 投影准入的结构化判定日志（放行/拒绝原因、投影值、
 // 预留合计、画像 est、上限），供验收与影子对照直接 grep。
-func logMemAdmit(backend, label string, admitted bool, used, reservedMB, estMB, projected, limit, totalMB int64, maxPct float64) {
+func logMemAdmit(backend, label string, admitted bool, used, reservedMB, estMB, projected, limit, totalMB int64, maxPct float64, source string) {
 	memAdmitLogger().Info("mem_admit",
 		"backend", backend, "kind", label, "admitted", admitted,
 		"used_mb", used, "reserved_mb", reservedMB, "est_mb", estMB,
 		"projected_mb", projected, "limit_mb", limit,
-		"mem_total_mb", totalMB, "max_mem_used_pct", maxPct)
+		"mem_total_mb", totalMB, "max_mem_used_pct", maxPct, "mem_source", source)
 }

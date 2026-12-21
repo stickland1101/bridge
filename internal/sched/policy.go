@@ -48,6 +48,19 @@ type LocalPolicy struct {
 	SafetyMB int64 `json:"safety_mb"`
 	// MaxLocalCLI 是本地 agent CLI 名额（“本地只留一个”）。
 	MaxLocalCLI int `json:"max_local_cli"`
+	// MaxLocalMB 是本地加权 MB 预算（按租约成本/AgentCostMB 求和，而非个数）；
+	// 0 表示不限。预算为显式配置，默认不设自设上限。
+	MaxLocalMB int64 `json:"max_local_mb"`
+	// AgentWeightMB 是加权预算里每个 agent 类别的 MB 权重；缺省回落到
+	// AgentCostMB/默认本地成本。
+	AgentWeightMB map[string]int64 `json:"agent_weight_mb"`
+	// MaxLocalCPUCores 是本地 CPU 核预算：按 lease 的 agent 权重求和，
+	// 0 表示不限。
+	MaxLocalCPUCores float64 `json:"max_local_cpu_cores"`
+	// AgentCPUCores 是每个 agent 类别占用的 CPU 核权重；缺省 1 核。
+	AgentCPUCores map[string]float64 `json:"agent_cpu_cores"`
+	// AdapterCPUCores 是每个本地 adapter 占用的 CPU 核权重；缺省 0（只看 CLI）。
+	AdapterCPUCores float64 `json:"adapter_cpu_cores"`
 	// MaxLocalAdapters 已废弃：2026-11-24 起 adapter 预算只看内存（headroom + PSI），
 	// 不再按个数限制。字段保留只为兼容旧配置文件；adapter 个数仍会统计进观测。
 	MaxLocalAdapters int `json:"max_local_adapters"`
@@ -584,6 +597,15 @@ func (p *Policy) normalize() {
 	if p.Local.MaxLocalCLI < 0 {
 		p.Local.MaxLocalCLI = 0
 	}
+	if p.Local.MaxLocalMB < 0 {
+		p.Local.MaxLocalMB = 0
+	}
+	if p.Local.MaxLocalCPUCores < 0 {
+		p.Local.MaxLocalCPUCores = 0
+	}
+	if p.Local.AdapterCPUCores < 0 {
+		p.Local.AdapterCPUCores = 0
+	}
 	if p.Local.MaxLocalAdapters < 0 {
 		p.Local.MaxLocalAdapters = 0
 	}
@@ -595,6 +617,12 @@ func (p *Policy) normalize() {
 	}
 	if p.Local.AgentCostMB == nil {
 		p.Local.AgentCostMB = map[string]int64{}
+	}
+	if p.Local.AgentWeightMB == nil {
+		p.Local.AgentWeightMB = map[string]int64{}
+	}
+	if p.Local.AgentCPUCores == nil {
+		p.Local.AgentCPUCores = map[string]float64{}
 	}
 	if p.Local.AdapterCostMB == nil {
 		p.Local.AdapterCostMB = map[string]int64{}

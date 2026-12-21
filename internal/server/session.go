@@ -817,13 +817,13 @@ var errDuplicate = errors.New("duplicate session")
 // startSession 启动子进程并登记会话，first 是它的第一条附件——会话一出生就是
 // ACTIVE，不存在"有进程但还没人接"的中间态。调用方必须已经拿到会话槽位；
 // 失败时槽位由本函数归还，成功后由 run 在进程退出时归还。
-func (s *Server) startSession(id, token, commandID, cwd string, argv []string, trace string, resumable bool, first *attachment) (*session, error) {
+func (s *Server) startSession(id, token, commandID, cwd string, argv []string, trace string, resumable bool, env map[string]string, first *attachment) (*session, error) {
 	if id == "" {
 		id = newID()
 	}
 	// 会话专属临时目录：Windows 原生 serve 没有 POSIX wrapper，只能在这里
 	// 直接写进子进程环境；同机多会话不再共用 %TEMP%。建目录失败只降级。
-	extraEnv := s.sessionTmpEnv(id)
+	extraEnv := mergeSessionEnv(s.sessionTmpEnv(id), env)
 	// Real credential spawn gate at session start. It runs before the session
 	// manager lock and before startProc; a rejection releases the slot and
 	// returns an explicit start error (never falls back to a static PAT).
@@ -892,6 +892,52 @@ func (s *Server) startSession(id, token, commandID, cwd string, argv []string, t
 	go sess.stdinLoop()
 	go sess.run()
 	return sess, nil
+}
+
+// mergeSessionEnv 合并会话专属 env 与嵌套 env：会话专属 TMP/TEMP/TMPDIR
+// 优先，调用方同名键不覆盖隔离目录。
+func mergeSessionEnv(base, env map[string]string) map[string]string {
+	clean := sanitizeSessionEnv(env)
+	if len(clean) == 0 {
+		return base
+	}
+	if base == nil {
+		base = map[string]string{}
+	}
+	for k, v := range clean {
+		if _, reserved := base[k]; !reserved {
+			base[k] = v
+		}
+	}
+	return base
+}
+
+// sanitizeSessionEnv 过滤嵌套 env：只接受合法变量名/无 NUL 值，并限制
+// 键数与总字节，避免异常 Hello 把子进程环境污染或撑爆。
+func sanitizeSessionEnv(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	total := 0
+	for k, v := range in {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, '\x00') {
+			continue
+		}
+		valid := true
+		for i, r := range k {
+			if !(r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (i > 0 && r >= '0' && r <= '9')) {
+				valid = false
+				break
+			}
+		}
+		if !valid || len(out) >= 64 || total+len(k)+len(v) > 32<<10 {
+			continue
+		}
+		out[k] = v
+		total += len(k) + len(v)
+	}
+	return out
 }
 
 // sessionTmpEnv 返回会话专属的 TMP/TEMP/TMPDIR。目录建在 pi sessions 根下，
@@ -1029,7 +1075,7 @@ func (s *Server) serveLegacy(conn *websocket.Conn, cwd string, argv []string, tr
 		return
 	}
 	a := newAttachment(conn)
-	sess, err := s.startSession("", "", "", cwd, argv, trace, false, a)
+	sess, err := s.startSession("", "", "", cwd, argv, trace, false, nil, a)
 	if err != nil {
 		writeAndClose(conn, websocket.CloseInternalServerErr, err.Error())
 		return
@@ -1137,7 +1183,7 @@ func (s *Server) serveResumable(conn *websocket.Conn, cwd string, argv []string,
 			writeAndClose(conn, websocket.CloseTryAgainLater, "busy")
 			return
 		}
-		sess, err = s.startSession(hello.SessionID, hello.ResumeToken, hello.CommandID, cwd, argv, trace, true, a)
+		sess, err = s.startSession(hello.SessionID, hello.ResumeToken, hello.CommandID, cwd, argv, trace, true, proto.DecodeHelloEnv(hello.Env), a)
 		if errors.Is(err, errDuplicate) {
 			reject("duplicate_session")
 			return

@@ -166,10 +166,19 @@ func (l *AdmissionLedger) readState() ledgerFile {
 	return f
 }
 
-// reserveAndConsume 在锁内判断在途门限，并为本次准入写预留（唤醒同时扣
-// 令牌）。返回拒绝原因 / 本次之前的在途合计 / 本次之前的平台期数。
+// reserveAndConsume 保留既有 7 返回值签名（测试/兼容调用方），fail-open
+// 原因由 reserveAndConsumeAccounted 透出；两者共用同一实现。
 func (l *AdmissionLedger) reserveAndConsume(req AdmitRequest, liveMB int64, livePlateau, liveAdapters int,
 	baseMB, costMB int64, now time.Time) (reason, msg string, ledgerMB int64, plateauN, adapterN int, tok tokenConsume, resID string) {
+	reason, msg, ledgerMB, plateauN, adapterN, tok, resID, _ = l.reserveAndConsumeAccounted(
+		req, liveMB, livePlateau, liveAdapters, baseMB, costMB, now)
+	return
+}
+
+// reserveAndConsumeAccounted 在锁内判断在途门限，并为本次准入写预留（唤醒
+// 同时扣令牌）。返回拒绝原因 / 在途合计 / 平台期数 / fail-open 原因。
+func (l *AdmissionLedger) reserveAndConsumeAccounted(req AdmitRequest, liveMB int64, livePlateau, liveAdapters int,
+	baseMB, costMB int64, now time.Time) (reason, msg string, ledgerMB int64, plateauN, adapterN int, tok tokenConsume, resID string, failOpenReason string) {
 	p := l.currentPolicy()
 	burst := p.wakeBurst()
 	rate := p.wakeRate()
@@ -220,14 +229,16 @@ func (l *AdmissionLedger) reserveAndConsume(req AdmitRequest, liveMB int64, live
 		tok.ok = true
 	})
 	if err != nil {
+		failOpenReason = "state_unavailable: " + err.Error()
+		l.recordFailOpen(failOpenReason, now)
 		l.logger().Warn("sched admission state unavailable, failing open",
 			"event", "sched_admission_state", "path", l.Path, "err", err.Error())
-		return "", "", liveMB, livePlateau, liveAdapters, tokenConsume{ok: true, tokens: float64(burst)}, ""
+		return "", "", liveMB, livePlateau, liveAdapters, tokenConsume{ok: true, tokens: float64(burst)}, "", failOpenReason
 	}
 	if reason != "" {
-		return reason, msg, ledgerMB, plateauN, adapterN, tok, ""
+		return reason, msg, ledgerMB, plateauN, adapterN, tok, "", ""
 	}
-	return "", "", ledgerMB, plateauN, adapterN, tok, resID
+	return "", "", ledgerMB, plateauN, adapterN, tok, resID, ""
 }
 
 // ReleaseReservation 删除一条在途预留。Decide 在“准入通过、但最终决定排队/

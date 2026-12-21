@@ -46,6 +46,10 @@ type Config struct {
 	// 为假时走旧式直通：不握手、不重连。
 	Resume bool
 
+	// Env 是嵌套会话首次创建时要继承的显式环境变量；随 Hello 发送，
+	// 服务端仅在新会话启动时合并，重连不改变已运行进程的环境。
+	Env map[string]string
+
 	// ResumeFrom 是跨进程唤醒时从持久状态恢复的执行端会话凭据
 	//（HIB-WAKE-FIX）。非空时首帧 Hello 直接带 SessionID + ResumeToken，
 	// 让执行端把新 adapter 接回挂起前的会话（服务端 attach 时会 thaw）。
@@ -1281,6 +1285,9 @@ func (p *pump) handshake(c *conn) (wel proto.Welcome, legacy bool, err error) {
 		// 时会把令牌与它自己生成的令牌比较，判定 bad_resume_token 并拒绝。
 		// 旧 shim 的做法就是首帧不带令牌；这里保持一致，靠 command_id 实现幂等。
 		hello.CommandID = "create-" + p.id
+		if len(p.cfg.Env) > 0 {
+			hello.Env = proto.EncodeHelloEnv(p.cfg.Env)
+		}
 	}
 	if err := c.write(proto.HelloFrame(hello)); err != nil {
 		return wel, false, fmt.Errorf("send hello: %w", err)

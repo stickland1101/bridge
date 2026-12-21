@@ -165,20 +165,25 @@ type ReapAction struct {
 
 // ReapReport 是一次回收的结果。命令层再补 headroom/adapter 计数。
 type ReapReport struct {
-	CodegPID         int          `json:"codeg_pid"`
-	Cgroup           string       `json:"cgroup,omitempty"` // 实际扫描的 cgroup（Docker 部署下由 codeg 进程反查得到）
-	Scanned          int          `json:"scanned"`
-	Adapters         int          `json:"adapters"`
-	Groups           int          `json:"groups"`
-	Active           int          `json:"active"`
-	Kept             int          `json:"kept"`
-	Eligible         int          `json:"eligible"`
-	Killed           int          `json:"killed"`
-	Sigkilled        int          `json:"sigkilled"`
-	Skipped          int          `json:"skipped"`
-	Zombies          int          `json:"zombies"`
-	Queued           int          `json:"queued"`
-	RemoteQueued     int          `json:"remote_queued"`
+	CodegPID         int    `json:"codeg_pid"`
+	Cgroup           string `json:"cgroup,omitempty"` // 实际扫描的 cgroup（Docker 部署下由 codeg 进程反查得到）
+	Scanned          int    `json:"scanned"`
+	Adapters         int    `json:"adapters"`
+	Groups           int    `json:"groups"`
+	Active           int    `json:"active"`
+	Kept             int    `json:"kept"`
+	Eligible         int    `json:"eligible"`
+	Killed           int    `json:"killed"`
+	Sigkilled        int    `json:"sigkilled"`
+	Skipped          int    `json:"skipped"`
+	Zombies          int    `json:"zombies"`
+	Queued           int    `json:"queued"`
+	RemoteQueued     int    `json:"remote_queued"`
+	WaitToken        int    `json:"wait_token"`
+	WaitExec         int    `json:"wait_exec"`
+	Executing        int    `json:"executing"`
+	WaitTokenExempt  int    `json:"wait_token_exempt"`
+	phaseSeen        map[string]bool
 	Probes           int          `json:"probes"`
 	Disconnected     int          `json:"disconnected"`
 	Actions          []ReapAction `json:"actions,omitempty"`
@@ -1024,6 +1029,34 @@ func reapPlausibleAdapter(p *reapProc) bool {
 	return false
 }
 
+// 等待/执行分段常量。waiting_token 表示在模型配额/令牌上等待，连接可能
+// 暂时没有任何本地进程活动，但它不是僵尸；waiting_exec 在排队等执行槽位；
+// executing 已进入执行态，不能按“排队空转”回收。
+const (
+	WaitPhaseToken     = "waiting_token"
+	WaitPhaseExec      = "waiting_exec"
+	WaitPhaseExecuting = "executing"
+)
+
+// ClassifyWaitPhase 把 codeg 连接分段为 waiting_token / waiting_exec /
+// executing / unknown。显式字段优先，其次 status；未知返回 "" 保持旧判定。
+func ClassifyWaitPhase(c CodegConnection) string {
+	p := strings.ToLower(strings.TrimSpace(c.WaitPhase))
+	if p == "" {
+		p = strings.ToLower(strings.TrimSpace(c.Status))
+	}
+	if c.WaitingToken || p == WaitPhaseToken || strings.HasPrefix(p, "waiting_token") {
+		return WaitPhaseToken
+	}
+	if p == WaitPhaseExec || strings.HasPrefix(p, "waiting_exec") {
+		return WaitPhaseExec
+	}
+	if p == WaitPhaseExecuting || strings.HasPrefix(p, "executing") {
+		return WaitPhaseExecuting
+	}
+	return ""
+}
+
 // reclaimZombieConnections 回收“codeg 线程还在、adapter 已死”的连接。
 //
 // 复现路径：adapter 被 kill 后，它的某个后代（继承了 ACP stdout 管道）仍活着，
@@ -1077,6 +1110,11 @@ func reclaimZombieConnections(cfg ReapConfig, codegPID int, procs []reapProc, th
 		}
 		if reapZombieSpawningStatus[strings.ToLower(strings.TrimSpace(c.Status))] {
 			continue
+		}
+		phase := ClassifyWaitPhase(c)
+		rep.notePhase(id, phase)
+		if phase == WaitPhaseToken {
+			continue // waiting_token：在等令牌配额，不是僵尸
 		}
 		prefix := id[:6]
 		if prefixCount[prefix] != 1 {
@@ -1184,6 +1222,14 @@ func reclaimQueueTimeouts(cfg ReapConfig, codegPID int, procs []reapProc, thread
 		if reapZombieSpawningStatus[strings.ToLower(strings.TrimSpace(c.Status))] {
 			continue // 正在 spawn/握手的连接可能还没拉起 agent，不能判为排队空转
 		}
+		phase := ClassifyWaitPhase(c)
+		rep.notePhase(id, phase)
+		switch phase {
+		case WaitPhaseToken:
+			continue // waiting_token 豁免，不计排队空转
+		case WaitPhaseExecuting:
+			continue // 正在执行，不按排队空转回收
+		}
 		prefix := id[:6]
 		if prefixCount[prefix] != 1 {
 			continue
@@ -1213,7 +1259,7 @@ func reclaimQueueTimeouts(cfg ReapConfig, codegPID int, procs []reapProc, thread
 			if time.Duration(age)*time.Second < cfg.RemoteQueuedTimeout {
 				continue
 			}
-			reason = fmt.Sprintf("queued(remote): adapter silent %ds, no traffic from remote agent", cfg.RemoteQueuedTimeout/time.Second)
+			reason = fmt.Sprintf("queued(remote,%s): adapter silent %ds, no traffic from remote agent", phaseOrUnknown(phase), cfg.RemoteQueuedTimeout/time.Second)
 		} else {
 			if reapAgentAlive(procs, codegPID, id) {
 				continue // agent 还活着：健康会话
@@ -1221,7 +1267,7 @@ func reclaimQueueTimeouts(cfg ReapConfig, codegPID int, procs []reapProc, thread
 			if time.Duration(age)*time.Second < cfg.QueuedTimeout {
 				continue
 			}
-			reason = "queued: adapter alive but agent process gone"
+			reason = fmt.Sprintf("queued(%s): adapter alive but agent process gone", phaseOrUnknown(phase))
 		}
 		rep.Queued++
 		if remote {
@@ -1255,6 +1301,36 @@ func reclaimQueueTimeouts(cfg ReapConfig, codegPID int, procs []reapProc, thread
 			metrics.ReapQueued()
 		}
 	}
+}
+
+// notePhase 记录每条连接只一次的分段计数（僵尸与排队两阶段共用）。
+func (r *ReapReport) notePhase(id, phase string) {
+	if phase == "" {
+		return
+	}
+	if r.phaseSeen == nil {
+		r.phaseSeen = map[string]bool{}
+	}
+	if r.phaseSeen[id] {
+		return
+	}
+	r.phaseSeen[id] = true
+	switch phase {
+	case WaitPhaseToken:
+		r.WaitToken++
+		r.WaitTokenExempt++
+	case WaitPhaseExec:
+		r.WaitExec++
+	case WaitPhaseExecuting:
+		r.Executing++
+	}
+}
+
+func phaseOrUnknown(p string) string {
+	if p == "" {
+		return "unknown"
+	}
+	return p
 }
 
 // reapAgentAlive 判断某个连接是否还有非 adapter 的存活进程（agent/CLI/shim）。

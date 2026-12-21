@@ -18,15 +18,41 @@ type ExecutorTelemetry struct {
 	MemAvailOK bool
 	Load1      float64
 	Load1OK    bool
+	// 帧来源与压力读数：Source 为空表示旧口径（未采集）。
+	MemSource       string
+	CgroupPath      string
+	MemPressureSome float64
+	MemPressureFull float64
+	MemPressureOK   bool
+	CPUPressureSome float64
+	CPUPressureFull float64
+	CPUPressureOK   bool
+	LoadPerCPU      float64
+	BootID          string
 }
 
-// ReadExecutorTelemetry reads /proc/meminfo and /proc/loadavg through the
-// existing platform probes. Unix implementations may synthesize windows
-// equivalents; the ok flags still reflect the chosen mem function.
+// ReadExecutorTelemetry reads one memory frame (cgroup first, meminfo fallback
+// with an explicit source) plus /proc/loadavg. The ok flags preserve
+// readability: a missing/unreadable value is ok=false, while a real zero
+// (for example available memory 0) keeps ok=true.
 func ReadExecutorTelemetry() ExecutorTelemetry {
 	var t ExecutorTelemetry
-	t.MemTotalMB, t.MemTotalOK = memTotalMBChecked()
-	t.MemAvailMB, t.MemAvailOK = memAvailableMBChecked()
+	f := ReadMemoryFrame(MemoryFrameInputs{})
+	t.MemSource = f.Source
+	t.CgroupPath = f.CgroupPath
+	t.MemPressureSome = f.PressureMemSome10
+	t.MemPressureFull = f.PressureMemFull10
+	t.MemPressureOK = f.PressureMemOK
+	t.CPUPressureSome = f.PressureCPUSome10
+	t.CPUPressureFull = f.PressureCPUFull10
+	t.CPUPressureOK = f.PressureCPUOK
+	t.LoadPerCPU = f.LoadPerCPU
+	t.BootID = f.BootID
+	switch f.Source {
+	case MemSourceCgroup, MemSourceMeminfo, MemSourceWindows:
+		t.MemTotalMB, t.MemTotalOK = f.TotalMB, true
+		t.MemAvailMB, t.MemAvailOK = f.AvailMB, true
+	}
 	if v, err := load1Checked("/proc/loadavg"); err == nil {
 		t.Load1, t.Load1OK = v, true
 	}

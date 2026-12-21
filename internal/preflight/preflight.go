@@ -30,6 +30,7 @@ import (
 	"github.com/stickland1101/bridge/internal/executor"
 	"github.com/stickland1101/bridge/internal/router"
 	"github.com/stickland1101/bridge/internal/sched"
+	"github.com/stickland1101/bridge/internal/telemetry"
 )
 
 // Options 描述一次提交。
@@ -945,31 +946,40 @@ func pinLeaseForSampledRow(mgr *sched.Manager, kind, rowName string, h client.He
 func leasedAdmission(mgr *sched.Manager, kind string, b client.Backend, h client.Health,
 	now time.Time, needSession bool) sched.ColabAdmission {
 	c := sched.Candidate{
-		Name:           b.Name,
-		Healthy:        true,
-		Saturated:      h.MaxSessions > 0 && h.Sessions >= int64(h.MaxSessions),
-		Priority:       b.Priority,
-		CanSession:     b.Session,
-		MemTotalMB:     h.MemTotalMB,
-		MemAvailMB:     h.MemAvailMB,
-		MemWorkingMB:   h.MemWorkingMB,
-		MemHighMB:      h.MemHighMB,
-		MemMaxMB:       h.MemMaxMB,
-		Load1:          h.Load1,
-		CPU:            h.CPU,
-		Sessions:       h.Sessions,
-		MaxSessions:    h.MaxSessions,
-		FreeSessions:   h.FreeSessions,
-		PressureFull10: h.PressureFull10,
-		MemOOMKills:    h.MemOOMKills,
-		Kind:           b.Kind,
-		RuntimeTier:    sched.RuntimeTierOfKind(kind, h.RuntimeKind),
-		Provider:       b.Provider,
-		RuntimeKind:    h.RuntimeKind,
-		RuntimeID:      h.RuntimeID,
-		LeaseStatus:    h.LeaseStatus,
-		LeaseExpiresAt: h.LeaseExpiresAt,
-		Accelerator:    h.Accelerator,
+		Name:              b.Name,
+		Healthy:           true,
+		Saturated:         h.MaxSessions > 0 && h.Sessions >= int64(h.MaxSessions),
+		Priority:          b.Priority,
+		CanSession:        b.Session,
+		MemTotalMB:        h.MemTotalMB,
+		MemAvailMB:        h.MemAvailMB,
+		MemWorkingMB:      h.MemWorkingMB,
+		MemHighMB:         h.MemHighMB,
+		MemMaxMB:          h.MemMaxMB,
+		CgroupKnown:       sched.CgroupTrusted(h.CgroupReadable, h.MemWorkingMB, h.MemHighMB, h.MemMaxMB),
+		InstanceID:        h.RuntimeID,
+		BootID:            h.BootID,
+		MemSource:         h.MemSource,
+		MemStale:          h.MemTelemetryStale(now, telemetry.DefaultStaleAfter),
+		Load1:             h.Load1,
+		CPU:               h.CPU,
+		LoadPerCPU:        h.LoadPerCPU,
+		Sessions:          h.Sessions,
+		MaxSessions:       h.MaxSessions,
+		FreeSessions:      h.FreeSessions,
+		PressureFull10:    h.PressureFull10,
+		PressureSome10:    h.PressureSome10,
+		PressureCPUSome10: h.PressureCPUSome10,
+		PressureCPUFull10: h.PressureCPUFull10,
+		MemOOMKills:       h.MemOOMKills,
+		Kind:              b.Kind,
+		RuntimeTier:       sched.RuntimeTierOfKind(kind, h.RuntimeKind),
+		Provider:          b.Provider,
+		RuntimeKind:       h.RuntimeKind,
+		RuntimeID:         h.RuntimeID,
+		LeaseStatus:       h.LeaseStatus,
+		LeaseExpiresAt:    h.LeaseExpiresAt,
+		Accelerator:       h.Accelerator,
 	}
 	if mgr == nil {
 		return sched.ColabAdmission{Admitted: true, RemainingS: -1, Reason: kind + " ready", Code: sched.WaitReasonOK}
@@ -1168,7 +1178,7 @@ func leasedPoolTarget(ctx context.Context, rt *router.Router, mgr *sched.Manager
 				continue
 			}
 		}
-		cand := leaseCandidate(b, pr.h, pr.lease, tierByLease[pr.lease.Backend])
+		cand := leaseCandidate(b, pr.h, pr.lease, tierByLease[pr.lease.Backend], now)
 		// PIN-1 prefer：命中 pin 的候选带上亲和奖励（成本项，不改候选集）。
 		if opts.pinActive() && opts.PinMode == sched.PinModePrefer {
 			if bonus, ok := sched.PinAffinityOf(pr.lease, pin, opts.pinAffinityOf()); ok {
@@ -1252,40 +1262,58 @@ func leasedPoolTarget(ctx context.Context, rt *router.Router, mgr *sched.Manager
 //
 // tier 来自 executors/*.json 的可选 tier 字段（由 leasedPoolTarget 预先
 // 从策略里按租约名映射好，缺失为空串，costdispatch 取权重 1.0）。
-func leaseCandidate(b client.Backend, h client.Health, l sched.ColabLease, tier string) sched.Candidate {
+func leaseCandidate(b client.Backend, h client.Health, l sched.ColabLease, tier string, now time.Time) sched.Candidate {
 	kind := b.Kind
 	if l.Kind != "" {
 		kind = l.Kind
 	}
 	return sched.Candidate{
-		Name:           l.Backend,
-		Healthy:        true,
-		Saturated:      h.MaxSessions > 0 && h.Sessions >= int64(h.MaxSessions),
-		Priority:       b.Priority,
-		CanSession:     b.Session,
-		MemTotalMB:     h.MemTotalMB,
-		MemAvailMB:     h.MemAvailMB,
-		MemWorkingMB:   h.MemWorkingMB,
-		MemHighMB:      h.MemHighMB,
-		MemMaxMB:       h.MemMaxMB,
-		Load1:          h.Load1,
-		CPU:            h.CPU,
-		Sessions:       h.Sessions,
-		MaxSessions:    h.MaxSessions,
-		FreeSessions:   h.FreeSessions,
-		PressureFull10: h.PressureFull10,
-		MemOOMKills:    h.MemOOMKills,
-		Kind:           kind,
-		Tier:           tier,
-		RuntimeTier:    sched.RuntimeTierOfKind(kind, h.RuntimeKind),
-		RuntimeKind:    h.RuntimeKind,
-		RuntimeID:      l.ID,
-		LeaseStatus:    l.Status,
-		LeaseExpiresAt: l.ExpiresAt,
-		LeaseStartedAt: l.Started,
-		LeaseStarted:   l.Started,
-		Accelerator:    l.Accelerator,
+		Name:              l.Backend,
+		Healthy:           true,
+		Saturated:         h.MaxSessions > 0 && h.Sessions >= int64(h.MaxSessions),
+		Priority:          b.Priority,
+		CanSession:        b.Session,
+		MemTotalMB:        h.MemTotalMB,
+		MemAvailMB:        h.MemAvailMB,
+		MemWorkingMB:      h.MemWorkingMB,
+		MemHighMB:         h.MemHighMB,
+		MemMaxMB:          h.MemMaxMB,
+		CgroupKnown:       sched.CgroupTrusted(h.CgroupReadable, h.MemWorkingMB, h.MemHighMB, h.MemMaxMB),
+		InstanceID:        firstNonEmptyID(l.ID, h.RuntimeID),
+		BootID:            h.BootID,
+		MemSource:         h.MemSource,
+		MemStale:          h.MemTelemetryStale(now, telemetry.DefaultStaleAfter),
+		Load1:             h.Load1,
+		CPU:               h.CPU,
+		LoadPerCPU:        h.LoadPerCPU,
+		Sessions:          h.Sessions,
+		MaxSessions:       h.MaxSessions,
+		FreeSessions:      h.FreeSessions,
+		PressureFull10:    h.PressureFull10,
+		PressureSome10:    h.PressureSome10,
+		PressureCPUSome10: h.PressureCPUSome10,
+		PressureCPUFull10: h.PressureCPUFull10,
+		MemOOMKills:       h.MemOOMKills,
+		Kind:              kind,
+		Tier:              tier,
+		RuntimeTier:       sched.RuntimeTierOfKind(kind, h.RuntimeKind),
+		RuntimeKind:       h.RuntimeKind,
+		RuntimeID:         l.ID,
+		LeaseStatus:       l.Status,
+		LeaseExpiresAt:    l.ExpiresAt,
+		LeaseStartedAt:    l.Started,
+		LeaseStarted:      l.Started,
+		Accelerator:       l.Accelerator,
 	}
+}
+
+func firstNonEmptyID(vs ...string) string {
+	for _, v := range vs {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func slotText(h client.Health, needSession bool) string {
