@@ -1,0 +1,15 @@
+== post-push self-check after report commit 1bfb316737ac39f3b0e68df8bc847ee67bc9c7d0 ==
+2026-12-21T17:21:37Z
+$ git ls-remote --heads origin refs/heads/fix/audit-sample-7645-7656-20261222
+1bfb316737ac39f3b0e68df8bc847ee67bc9c7d0	refs/heads/fix/audit-sample-7645-7656-20261222
+$ git rev-parse HEAD
+1bfb316737ac39f3b0e68df8bc847ee67bc9c7d0
+$ git rev-list --left-right --count 6e16c990f561f366b89eff60513c6ed94fa47a55...HEAD
+0	3
+$ git merge-base --is-ancestor 6e16c990f561f366b89eff60513c6ed94fa47a55 HEAD; echo rc=$?
+rc=0
+$ git grep -n AUDIT-SAMPLE-7645-7656-DONE HEAD -- reports/audit-sample-7645-7656-20261222.md
+HEAD:reports/audit-sample-7645-7656-20261222.md:5:- 目标 marker：`AUDIT-SAMPLE-7645-7656-DONE`
+HEAD:reports/audit-sample-7645-7656-20261222.md:141:  - `git grep -n AUDIT-SAMPLE-7645-7656-DONE HEAD -- reports/audit-sample-7645-7656-20261222.md`
+HEAD:reports/audit-sample-7645-7656-20261222.md:144:AUDIT-SAMPLE-7645-7656-DONE
+NOTE: evidence-only follow-up commit adds this file; final remote head/unique recorded in done receipt.
