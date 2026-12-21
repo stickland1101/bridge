@@ -991,22 +991,18 @@ def _alert_settings(policy, args):
 
 
 def _last_alert_mtime(root, lane_id):
-    lane_dir = os.path.join(root, lane_id)
-    latest = None
-    try:
-        names = os.listdir(lane_dir)
-    except OSError:
+    """mtime of the newest lane event only while it is still an open alert.
+
+    A done/recovery event closes the episode, so a new critical after recovery
+    must not be suppressed by the old blocked event's cooldown.
+    """
+    latest = WM.latest_lane_event(root, lane_id)
+    if not latest or latest.get("kind") != "blocked":
         return None
-    for name in names:
-        if not WM.EVENT_RE.match(name):
-            continue
-        try:
-            mtime = os.path.getmtime(os.path.join(lane_dir, name))
-        except OSError:
-            continue
-        if latest is None or mtime > latest:
-            latest = mtime
-    return latest
+    try:
+        return os.path.getmtime(latest["path"])
+    except (OSError, KeyError):
+        return None
 
 
 def _maybe_alert(s, policy, args, now):
@@ -1024,7 +1020,35 @@ def _maybe_alert(s, policy, args, now):
     s["alert_skipped"] = "" if triggered else (
         "disabled" if not cfg["enabled"] else "above-alert-threshold")
     s["alert_error"] = ""
+    s["alert_recovery_written"] = False
+    s["alert_recovery_error"] = ""
     if not triggered:
+        # Close our own open episode when the watermark is back to normal.
+        # Only the writer's own newest event matters: the lane is shared.
+        if cfg["enabled"] and cfg["external_id"] in WM.lane_open_external_ids(
+                cfg["root"], cfg["lane_id"]):
+            s["alert_marker"] = WM.RECOVERY_MARKER
+            payload = {
+                "source": "disk-retention",
+                "tier": tier,
+                "mode": s.get("mode"),
+                "free_bytes": free,
+                "free_gib": None if free is None else round(int(free) / GIB, 4),
+                "recovered": True,
+                "summary": ("disk watermark recovered: tier=%s free_gib=%s"
+                            % (tier, "unknown" if free is None
+                               else "%.2f" % (int(free) / GIB))),
+            }
+            path, error = WM.write_lane_alert(
+                cfg["root"], payload, lane_id=cfg["lane_id"],
+                external_id=cfg["external_id"],
+                marker=WM.RECOVERY_MARKER, schema=cfg["schema"],
+                kind="done")
+            if path:
+                s["alert_recovery_written"] = True
+                s["alert_recovery_path"] = path
+            else:
+                s["alert_recovery_error"] = error or "unknown"
         return s
     last = _last_alert_mtime(cfg["root"], cfg["lane_id"])
     if last is not None and cfg["cooldown_seconds"] > 0 \

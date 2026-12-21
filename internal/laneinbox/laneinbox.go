@@ -180,16 +180,20 @@ func normalize(cfg Config) normalized {
 // authoritative routing signal); a malformed payload sets ParseErr but does
 // not suppress the wake.
 type Event struct {
-	LaneID   string `json:"lane_id"`
-	Seq      int    `json:"seq"`
-	Kind     string `json:"kind"`
-	TS       string `json:"ts"`
-	File     string `json:"file"`
-	Summary  string `json:"summary,omitempty"`
-	Branch   string `json:"branch,omitempty"`
-	Commit   string `json:"commit,omitempty"`
-	Marker   string `json:"marker,omitempty"`
-	ParseErr string `json:"parse_err,omitempty"`
+	LaneID  string `json:"lane_id"`
+	Seq     int    `json:"seq"`
+	Kind    string `json:"kind"`
+	TS      string `json:"ts"`
+	File    string `json:"file"`
+	Summary string `json:"summary,omitempty"`
+	Branch  string `json:"branch,omitempty"`
+	Commit  string `json:"commit,omitempty"`
+	Marker  string `json:"marker,omitempty"`
+	// ExternalID identifies the writer that owns this event (e.g.
+	// disk-watermark-governor vs disk-retention) so one writer's done event
+	// does not close another writer's still-open alert.
+	ExternalID string `json:"external_id,omitempty"`
+	ParseErr   string `json:"parse_err,omitempty"`
 }
 
 // Wake reports whether this event kind should wake the keeper/dispatcher.
@@ -563,10 +567,11 @@ func scanInbox(root string) scanResult {
 }
 
 type eventPayload struct {
-	Summary string `json:"summary"`
-	Branch  string `json:"branch"`
-	Commit  string `json:"commit"`
-	Marker  string `json:"marker"`
+	Summary    string `json:"summary"`
+	Branch     string `json:"branch"`
+	Commit     string `json:"commit"`
+	Marker     string `json:"marker"`
+	ExternalID string `json:"external_id"`
 }
 
 // fillPayload best-effort reads the event JSON payload. Failures set
@@ -589,6 +594,7 @@ func fillPayload(ev *Event) {
 	ev.Branch = clipRunes(p.Branch, 300)
 	ev.Commit = clipRunes(p.Commit, 300)
 	ev.Marker = clipRunes(p.Marker, 300)
+	ev.ExternalID = clipRunes(p.ExternalID, 300)
 }
 
 func clipRunes(s string, n int) string {

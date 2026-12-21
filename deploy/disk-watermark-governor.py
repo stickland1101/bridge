@@ -48,6 +48,7 @@ ENV_STATE = "BRIDGE_DISK_GOVERNOR_STATE"
 ENV_LANE_ROOT = "BRIDGE_LANE_INBOX_ROOT"
 ENV_TMP_ARTIFACTS_ROOT = "BRIDGE_TMP_ARTIFACTS_ROOT"
 LANE_ID = "disk-watermark-alerts"
+RECOVERY_MARKER = "DISK-WATERMARK-RECOVERED"
 LANE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_RE = re.compile(r"^(\d+)-([a-z]+)-(\d{8}T\d{6}Z)\.json$")
 
@@ -185,13 +186,17 @@ def _lane_dir_safe(root, lane_id=LANE_ID):
 def write_lane_alert(root, payload, lane_id=LANE_ID,
                      external_id="disk-watermark-governor",
                      marker="DISK-WATERMARK-CRITICAL-ALERT",
-                     schema="disk-watermark-alert/v1"):
-    """Write one v1 lane-inbox blocked event atomically; return (path, error).
+                     schema="disk-watermark-alert/v1", kind="blocked"):
+    """Write one v1 lane-inbox event atomically; return (path, error).
 
-    Defaults preserve the governor's historical event. Other disk-watermark
-    consumers (e.g. deploy/disk-retention.py) pass their own lane_id/marker so
-    the alert channel and the writer stay single-sourced.
+    Defaults preserve the governor's historical blocked event. Other disk
+    watermark consumers (e.g. deploy/disk-retention.py) pass their own
+    lane_id/marker so the alert channel and the writer stay single-sourced;
+    kind="done" is the recovery/close event for an open alert episode.
     """
+    kind = str(kind or "blocked").strip().lower()
+    if not re.match(r"^[a-z]+$", kind):
+        return None, "invalid-kind:%s" % kind
     lane_dir = _lane_dir_safe(root, lane_id)
     if lane_dir is None:
         return None, "lane-root-unsafe-or-unwritable"
@@ -223,7 +228,7 @@ def write_lane_alert(root, payload, lane_id=LANE_ID,
                 "lane_id": lane_id,
                 "external_id": external_id,
                 "seq": seq,
-                "kind": "blocked",
+                "kind": kind,
                 "marker": marker,
                 "summary": payload.get("summary", "")[:4000],
                 "summary_truncated": False,
@@ -237,10 +242,10 @@ def write_lane_alert(root, payload, lane_id=LANE_ID,
             event["v"] = 1
             event["lane_id"] = lane_id
             event["seq"] = seq
-            event["kind"] = "blocked"
+            event["kind"] = kind
             event["ts"] = ts_iso
             event["ts_compact"] = ts_compact
-            name = "%d-blocked-%s.json" % (seq, ts_compact)
+            name = "%d-%s-%s.json" % (seq, kind, ts_compact)
             final_path = os.path.join(lane_dir, name)
             tmp_path = os.path.join(lane_dir, ".%s.tmp-%d"
                                     % (name, os.getpid()))
@@ -273,6 +278,66 @@ def write_lane_alert(root, payload, lane_id=LANE_ID,
             return final_path, ""
     except OSError as exc:
         return None, "lock-io-failed:%s" % exc
+
+
+def _lane_entries(root, lane_id=LANE_ID):
+    """Lane event files as (seq, kind, path), newest first."""
+    if not root:
+        return []
+    lane_dir = os.path.join(root, lane_id)
+    try:
+        names = os.listdir(lane_dir)
+    except OSError:
+        return []
+    entries = []
+    for name in names:
+        m = EVENT_RE.match(name)
+        if m:
+            entries.append((int(m.group(1)), m.group(2),
+                            os.path.join(lane_dir, name)))
+    entries.sort(key=lambda e: e[0], reverse=True)
+    return entries
+
+
+def _read_lane_event(path, seq, kind):
+    """Event dict with filename seq/kind authoritative over payload."""
+    ev = {"seq": seq, "kind": kind, "path": path}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+        if isinstance(doc, dict):
+            ev.update(doc)
+    except Exception:
+        pass
+    ev["seq"] = seq
+    ev["kind"] = kind
+    return ev
+
+
+def latest_lane_event(root, lane_id=LANE_ID):
+    """Newest event in the lane, or None when there is no readable event."""
+    entries = _lane_entries(root, lane_id)
+    if not entries:
+        return None
+    seq, kind, path = entries[0]
+    return _read_lane_event(path, seq, kind)
+
+
+def lane_open_external_ids(root, lane_id=LANE_ID):
+    """external_ids whose newest lane event is still kind=blocked.
+
+    A newer done event only closes the writer it belongs to: two writers
+    (governor, retention) share one lane, so the newest file alone must not
+    hide an older still-open alert from the other writer.
+    """
+    seen = {}
+    for seq, kind, path in _lane_entries(root, lane_id):
+        ev = _read_lane_event(path, seq, kind)
+        key = str(ev.get("external_id") or ev.get("marker") or "default")
+        if key in seen:
+            continue
+        seen[key] = kind
+    return {key for key, kind in seen.items() if kind == "blocked"}
 
 
 def main(argv=None, out=print):
@@ -493,11 +558,69 @@ def main(argv=None, out=print):
             if alert_path:
                 alert_written = True
                 state["last_alert_at"] = now
+                state["alert_channel"] = "lane-inbox"
             else:
                 # Fallback channel is the status file below; still record time
                 # to avoid tight alert loops if inbox is unavailable.
                 state["last_alert_at"] = now
                 alert_skipped = "lane-inbox-failed-status-file-fallback"
+                state["alert_channel"] = "status-file"
+            if not state.get("alert_open"):
+                state["alert_open"] = True
+                state["alert_open_at"] = now
+            state["alert_event_kind"] = "blocked"
+            state["alert_event_at"] = int(state.get("alert_open_at") or now)
+
+    # Recovery/close: once an alert episode is open and the disk is back above
+    # the alert watermark, write a done event. The episode stays open until the
+    # close event really lands, so a failed close is retried on the next run;
+    # the status file remains the fallback record meanwhile.
+    recovery_attempted = False
+    recovery_written = False
+    recovery_path = None
+    recovery_error = ""
+    recovery_skipped = ""
+    if free_gib is not None and not alert_triggered:
+        own_id = "disk-watermark-governor"
+        episode_open = (own_id in lane_open_external_ids(args.lane_inbox_root)
+                        or bool(state.get("alert_open")))
+        if episode_open and args.dry_run:
+            recovery_skipped = "dry-run"
+        elif episode_open:
+            recovery_attempted = True
+            recovery_path, recovery_error = write_lane_alert(
+                args.lane_inbox_root,
+                {
+                    "summary": (
+                        "disk watermark recovered: free=%.2fGiB >= "
+                        "alert=%.2fGiB" % (free_gib, alert_below)),
+                    "free_bytes": free_bytes,
+                    "free_gib": round(free_gib, 4),
+                    "disk_total_bytes": disk_total,
+                    "run_below_gib": run_below,
+                    "alert_below_gib": alert_below,
+                    "recovered": True,
+                },
+                external_id=own_id, marker=RECOVERY_MARKER, kind="done")
+            state["alert_event_kind"] = "done"
+            state["alert_event_at"] = int(now)
+            if recovery_path:
+                recovery_written = True
+                state["alert_open"] = False
+                state["alert_channel"] = "lane-inbox"
+                state.pop("alert_open_at", None)
+            else:
+                state["alert_channel"] = "status-file"
+
+    alert_open = bool(state.get("alert_open"))
+    alert_kind = state.get("alert_event_kind")
+    alert_channel = state.get("alert_channel")
+    if alert_triggered or (alert_open and alert_kind == "blocked"):
+        alert_state = "critical"
+    elif free_gib is not None:
+        alert_state = "ok"
+    else:
+        alert_state = "unknown"
 
     status = {
         "schema": "disk-watermark-governor-status/v1",
@@ -534,9 +657,18 @@ def main(argv=None, out=print):
         "alert_skipped_reason": alert_skipped or None,
         "alert_path": alert_path,
         "alert_error": alert_error,
-        "alert_channel": "lane-inbox" if alert_written else (
-            "status-file" if alert_triggered else None),
-        "alert_fallback": bool(alert_triggered and not alert_written),
+        "alert_state": alert_state,
+        "alert_event_kind": alert_kind,
+        "alert_event_at": state.get("alert_event_at"),
+        "alert_channel": alert_channel if alert_open else None,
+        "alert_fallback": bool(alert_open and alert_channel == "status-file"
+                                and alert_kind == "blocked"),
+        "alert_recovery_attempted": recovery_attempted,
+        "alert_recovery_written": recovery_written,
+        "alert_recovery_path": recovery_path,
+        "alert_recovery_error": recovery_error,
+        "alert_recovery_fallback": bool(alert_open and alert_channel == "status-file"
+                                        and alert_kind == "done"),
         "escape_disabled": False,
     }
     if not args.dry_run:
@@ -569,6 +701,9 @@ def main(argv=None, out=print):
         % (str(alert_triggered).lower(), str(alert_written).lower(),
            alert_skipped or "-", status["alert_channel"] or "-",
            alert_path or "-"))
+    out("recovery written=%s attempted=%s skipped=%s path=%s"
+        % (str(recovery_written).lower(), str(recovery_attempted).lower(),
+           recovery_skipped or "-", recovery_path or "-"))
     out("summary mode=%s disabled=false free_bytes=%s level=%s "
         "retention_triggered=%s retention_ran=%s retention_skipped=%s "
         "alert_written=%s alert_fallback=%s state=%s "

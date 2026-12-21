@@ -23,6 +23,7 @@ func cmdSnapshot(args []string) {
 	stateDir := fs.String("state-dir", def.StateDir, "锁文件所在状态目录（默认 BRIDGE_STATE_DIR 或 ~/.local/state/bridge）")
 	transcripts := fs.String("transcripts", def.TranscriptsPath, "转录目录（默认 CODEG_ACP_TRANSCRIPTS 或 ~/.local/share/codeg/acp-transcripts）")
 	inbox := fs.String("inbox", "", "lane inbox 目录（默认 <state-dir>/lane-inbox）")
+	diskAlertStatus := fs.String("disk-alert-status", "", "磁盘告警 writer 状态文件（回退通道；默认 <state-dir>/disk-watermark-governor.json）")
 	bridgeDB := fs.String("bridge-db", def.BridgeDBPath, "统一 DB 路径（只读读取 schema v9 pool_watermark；缺失=no_data 不是错误）")
 	out := fs.String("out", "", "写入文件（0600，原子替换；空=stdout）")
 	fs.Parse(args)
@@ -41,6 +42,11 @@ func cmdSnapshot(args []string) {
 		cfg.InboxPath = *inbox
 	} else {
 		cfg.InboxPath = filepath.Join(*stateDir, "lane-inbox")
+	}
+	if *diskAlertStatus != "" {
+		cfg.DiskAlertStatusPath = *diskAlertStatus
+	} else {
+		cfg.DiskAlertStatusPath = filepath.Join(*stateDir, "disk-watermark-governor.json")
 	}
 
 	snap := keepersnap.Collect(cfg)
@@ -119,9 +125,10 @@ func printSnapshotText(snap keepersnap.Snapshot) {
 	fmt.Printf("transcripts_bytes: %d\n", snap.Transcripts.Bytes)
 	fmt.Printf("transcripts_mtime: %d\n", snap.Transcripts.Mtime)
 	fmt.Printf("inbox_max_seq: %d\n", snap.Inbox.MaxSeq)
-	fmt.Printf("disk_alert: state=%s freshness=%s age_s=%s free_gib=%s unacked=%s\n",
+	fmt.Printf("disk_alert: state=%s freshness=%s age_s=%s free_gib=%s unacked=%s source=%s fallback=%v\n",
 		snap.DiskAlert.State, snap.DiskAlert.Freshness,
-		optPtr(snap.DiskAlert.AgeS), optPtr(snap.DiskAlert.FreeGiB), optPtr(snap.DiskAlert.Unacked))
+		optPtr(snap.DiskAlert.AgeS), optPtr(snap.DiskAlert.FreeGiB), optPtr(snap.DiskAlert.Unacked),
+		snap.DiskAlert.Source, snap.DiskAlert.Fallback)
 	if snap.DiskAlert.Marker != "" {
 		fmt.Printf("disk_alert_marker: %s\n", snap.DiskAlert.Marker)
 	}

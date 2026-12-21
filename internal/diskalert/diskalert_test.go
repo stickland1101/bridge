@@ -154,3 +154,116 @@ func TestReadCorruptWatermarkIsUnknown(t *testing.T) {
 		t.Fatalf("max_seq = %v, want 4", st.MaxSeq)
 	}
 }
+
+func statusDoc(t *testing.T, path string, at time.Time, fields string) {
+	t.Helper()
+	ts := at.Format(time.RFC3339)
+	write(t, path, []byte(`{"updated_at":"`+ts+`","last_status":{"updated_at":"`+ts+`"`+fields+`}}`))
+}
+
+func TestReadStatusFileFallbackCritical(t *testing.T) {
+	state := t.TempDir()
+	inbox := filepath.Join(state, "lane-inbox")
+	statusPath := filepath.Join(state, "disk-watermark-governor.json")
+	now := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	at := now.Add(-5 * time.Minute)
+	statusDoc(t, statusPath, at, `,"level":"critical","disk_free_bytes":7730941132,`+
+		`"disk_free_gib":7.2,"alert_triggered":true,"alert_written":false,`+
+		`"alert_fallback":true,"alert_channel":"status-file",`+
+		`"alert_event_kind":"blocked","alert_event_at":`+strconv.FormatInt(at.Unix(), 10))
+
+	st := ReadConfig(Config{InboxRoot: inbox, StatusPath: statusPath, Now: now})
+	if st.State != StateCritical || st.Freshness != FreshnessFresh {
+		t.Fatalf("state/freshness = %s/%s, want critical/fresh: %+v", st.State, st.Freshness, st)
+	}
+	if st.Source != "status-file-fallback" || !st.Fallback {
+		t.Fatalf("source/fallback = %q/%v, want status-file-fallback/true: %+v", st.Source, st.Fallback, st)
+	}
+	if st.AgeS == nil || *st.AgeS != 300 {
+		t.Fatalf("age_s = %v, want 300 from status updated_at", st.AgeS)
+	}
+	if st.FreeGiB == nil || *st.FreeGiB != 7.2 {
+		t.Fatalf("free_gib = %v, want 7.2 from status file", st.FreeGiB)
+	}
+}
+
+func TestReadStatusRecoveryClearsStaleBlocked(t *testing.T) {
+	state := t.TempDir()
+	inbox := filepath.Join(state, "lane-inbox")
+	statusPath := filepath.Join(state, "disk-watermark-governor.json")
+	now := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	event(t, inbox, "1-blocked-20261222T010000Z.json",
+		`{"seq":1,"kind":"blocked","external_id":"disk-watermark-governor",`+
+			`"marker":"DISK-WATERMARK-CRITICAL-ALERT"}`)
+	at := now.Add(-5 * time.Minute)
+	statusDoc(t, statusPath, at, `,"level":"ok","alert_triggered":false,`+
+		`"alert_written":false,"alert_event_kind":"done",`+
+		`"alert_recovery_written":false,"alert_recovery_fallback":true,`+
+		`"alert_event_at":`+strconv.FormatInt(at.Unix(), 10))
+
+	st := ReadConfig(Config{InboxRoot: inbox, StatusPath: statusPath, Now: now})
+	if st.State != StateOK {
+		t.Fatalf("state = %s, want ok after status-file recovery: %+v", st.State, st)
+	}
+	if st.Source != "status-file-recovery" || !st.Reconciled {
+		t.Fatalf("source/reconciled = %q/%v, want status-file-recovery/true: %+v",
+			st.Source, st.Reconciled, st)
+	}
+}
+
+func TestReadNewerLaneBlockedBeatsOlderStatusRecovery(t *testing.T) {
+	state := t.TempDir()
+	inbox := filepath.Join(state, "lane-inbox")
+	statusPath := filepath.Join(state, "disk-watermark-governor.json")
+	now := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	event(t, inbox, "2-blocked-20261222T020000Z.json",
+		`{"seq":2,"kind":"blocked","external_id":"disk-watermark-governor"}`)
+	at := now.Add(-2 * time.Hour)
+	statusDoc(t, statusPath, at, `,"level":"ok","alert_event_kind":"done",`+
+		`"alert_event_at":`+strconv.FormatInt(at.Unix(), 10))
+
+	st := ReadConfig(Config{InboxRoot: inbox, StatusPath: statusPath, Now: now})
+	if st.State != StateCritical || st.Source != "lane-inbox" {
+		t.Fatalf("a newer lane blocked event must win: %+v", st)
+	}
+	if st.AgeS == nil || *st.AgeS != 3600 {
+		t.Fatalf("age_s = %v, want 3600 from lane event", st.AgeS)
+	}
+}
+
+func TestReadMultiWriterOpenAlertNotClosedByOtherWriter(t *testing.T) {
+	state := t.TempDir()
+	inbox := filepath.Join(state, "lane-inbox")
+	now := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	event(t, inbox, "1-blocked-20261222T010000Z.json",
+		`{"seq":1,"kind":"blocked","external_id":"disk-watermark-governor",`+
+			`"marker":"DISK-WATERMARK-CRITICAL-ALERT"}`)
+	event(t, inbox, "2-blocked-20261222T020000Z.json",
+		`{"seq":2,"kind":"blocked","external_id":"disk-retention",`+
+			`"marker":"DISK-WATERMARK-CRITICAL-ALERT"}`)
+	event(t, inbox, "3-done-20261222T025000Z.json",
+		`{"seq":3,"kind":"done","external_id":"disk-watermark-governor",`+
+			`"marker":"DISK-WATERMARK-RECOVERED"}`)
+
+	st := Read(inbox, now)
+	if st.State != StateCritical {
+		t.Fatalf("state = %s, want critical: disk-retention alert is still open: %+v", st.State, st)
+	}
+	if st.LatestSeq == nil || *st.LatestSeq != 2 {
+		t.Fatalf("latest_seq = %v, want 2 (newest still-open writer)", st.LatestSeq)
+	}
+}
+
+func TestReadRecoveryEventClosesWriter(t *testing.T) {
+	state := t.TempDir()
+	inbox := filepath.Join(state, "lane-inbox")
+	now := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	event(t, inbox, "1-blocked-20261222T010000Z.json",
+		`{"seq":1,"kind":"blocked","external_id":"disk-watermark-governor"}`)
+	event(t, inbox, "2-done-20261222T025000Z.json",
+		`{"seq":2,"kind":"done","external_id":"disk-watermark-governor"}`)
+	st := Read(inbox, now)
+	if st.State != StateOK {
+		t.Fatalf("state = %s, want ok after the writer's own done: %+v", st.State, st)
+	}
+}

@@ -243,6 +243,53 @@ class GovernorTest(unittest.TestCase):
                       text)
         self.assertTrue(os.path.exists(self.state))
 
+    def test_recovery_done_event_closes_critical(self):
+        rc, text = self.run_main("--disk-free-gib", "8.0",
+                                 "--alert-cooldown-seconds", "3600")
+        self.assertEqual(rc, 0, text)
+        lane_dir = os.path.join(self.lane_root, MOD.LANE_ID)
+        self.assertEqual(len([n for n in os.listdir(lane_dir)
+                              if n.endswith(".json")]), 1)
+        # Disk recovers above the alert watermark: a done/close event must be
+        # written so the consumer can clear the stale critical automatically.
+        rc, text = self.run_main("--disk-free-gib", "9.0")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("recovery written=true", text)
+        events = sorted(n for n in os.listdir(lane_dir) if n.endswith(".json"))
+        self.assertEqual(len(events), 2, events)
+        self.assertRegex(events[1], r"^2-done-\d{8}T\d{6}Z\.json$")
+        with open(os.path.join(lane_dir, events[1]), "r",
+                  encoding="utf-8") as fh:
+            ev = json.load(fh)
+        self.assertEqual(ev["kind"], "done")
+        self.assertEqual(ev["marker"], MOD.RECOVERY_MARKER)
+        self.assertEqual(ev["external_id"], "disk-watermark-governor")
+        # No second recovery event once the episode is closed.
+        rc, text = self.run_main("--disk-free-gib", "9.0")
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(len([n for n in os.listdir(lane_dir)
+                              if n.endswith(".json")]), 2)
+
+    def test_status_file_records_recovery_when_lane_unwritable(self):
+        blocker = os.path.join(self.tmp, "not-a-dir")
+        with open(blocker, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        rc, text = self.run_main("--disk-free-gib", "8.0",
+                                 "--lane-inbox-root", blocker)
+        self.assertEqual(rc, 0, text)
+        with open(self.state, "r", encoding="utf-8") as fh:
+            st = json.load(fh)["last_status"]
+        self.assertTrue(st["alert_fallback"])
+        self.assertEqual(st["alert_event_kind"], "blocked")
+        rc, text = self.run_main("--disk-free-gib", "99",
+                                 "--lane-inbox-root", blocker)
+        self.assertEqual(rc, 0, text)
+        with open(self.state, "r", encoding="utf-8") as fh:
+            st = json.load(fh)["last_status"]
+        self.assertEqual(st["alert_event_kind"], "done")
+        self.assertTrue(st["alert_recovery_fallback"])
+        self.assertFalse(st["alert_fallback"])
+
     def test_escape_switch_zero_writes(self):
         os.environ[MOD.ENV_DISABLED] = "true"
         old = os.path.join(self.tr, "agent", "conv-esc.jsonl")

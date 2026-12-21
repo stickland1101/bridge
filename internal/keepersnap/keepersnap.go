@@ -50,6 +50,9 @@ type Config struct {
 	StateDir        string `json:"state_dir"`
 	TranscriptsPath string `json:"transcripts_path"`
 	InboxPath       string `json:"inbox_path"`
+	// DiskAlertStatusPath 是 disk watermark writer 的状态文件（lane 写失败时的
+	// 回退通道）。空则用 <state>/disk-watermark-governor.json。
+	DiskAlertStatusPath string `json:"disk_alert_status_path"`
 	// BridgeDBPath 是统一 DB（schema v9 pool_watermark / supply_alerts）。
 	// 缺失文件或旧 schema 无表只产生 supply.status=no_data，不记 errors。
 	BridgeDBPath string `json:"bridge_db_path"`
@@ -138,13 +141,14 @@ func DefaultConfig() Config {
 		}
 	}
 	return Config{
-		DiskPath:        "/",
-		MeminfoPath:     "/proc/meminfo",
-		StateDir:        stateDir,
-		TranscriptsPath: transcripts,
-		InboxPath:       filepath.Join(stateDir, "lane-inbox"),
-		BridgeDBPath:    bridgedb.DefaultPath(),
-		Now:             time.Now,
+		DiskPath:            "/",
+		MeminfoPath:         "/proc/meminfo",
+		StateDir:            stateDir,
+		TranscriptsPath:     transcripts,
+		InboxPath:           filepath.Join(stateDir, "lane-inbox"),
+		DiskAlertStatusPath: filepath.Join(stateDir, "disk-watermark-governor.json"),
+		BridgeDBPath:        bridgedb.DefaultPath(),
+		Now:                 time.Now,
 	}
 }
 
@@ -164,6 +168,9 @@ func normalizeConfig(cfg Config) Config {
 	}
 	if strings.TrimSpace(cfg.InboxPath) == "" {
 		cfg.InboxPath = def.InboxPath
+	}
+	if strings.TrimSpace(cfg.DiskAlertStatusPath) == "" {
+		cfg.DiskAlertStatusPath = def.DiskAlertStatusPath
 	}
 	if strings.TrimSpace(cfg.BridgeDBPath) == "" {
 		cfg.BridgeDBPath = def.BridgeDBPath
@@ -240,7 +247,12 @@ func Collect(cfg Config) Snapshot {
 	}
 
 	// disk alert：只读消费既有 lane-inbox 真相源；不写事件、不推进 watermark。
-	snap.DiskAlert = diskalert.Read(cfg.InboxPath, cfg.Now())
+	// status 文件只在 lane 写失败时作为显式回退通道参与对账。
+	snap.DiskAlert = diskalert.ReadConfig(diskalert.Config{
+		InboxRoot:  cfg.InboxPath,
+		StatusPath: cfg.DiskAlertStatusPath,
+		Now:        cfg.Now(),
+	})
 	if snap.DiskAlert.Error != "" {
 		addErr("disk_alert: %s", snap.DiskAlert.Error)
 	}

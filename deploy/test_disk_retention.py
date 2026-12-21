@@ -324,6 +324,28 @@ class DiskRetentionTest(unittest.TestCase):
         self.assertEqual(s.get("reclaimed_bytes"), 0)
         self.assertTrue(self.settled.exists())
 
+    def test_watermark_recovery_written_after_normal(self):
+        inbox = self.tmp / "lane-inbox"
+        proc, ev = self.run_tool(
+            "--disk-free-gib", "8.0",
+            "--lane-inbox-root", str(inbox),
+            "--alert-cooldown-seconds", "3600")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(self.summary(ev).get("alert_written"))
+        proc, ev = self.run_tool(
+            "--disk-free-gib", "100",
+            "--lane-inbox-root", str(inbox))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        s = self.summary(ev)
+        self.assertFalse(s.get("alert_triggered"))
+        self.assertTrue(s.get("alert_recovery_written"), s)
+        done = sorted((inbox / "disk-watermark-alerts").glob("*-done-*.json"))
+        self.assertEqual(len(done), 1, done)
+        doc = json.loads(done[0].read_text(encoding="utf-8"))
+        self.assertEqual(doc.get("kind"), "done")
+        self.assertEqual(doc.get("marker"), "DISK-WATERMARK-RECOVERED")
+        self.assertEqual(doc.get("external_id"), "disk-retention")
+
     def test_missing_config_and_empty_tree_do_not_crash(self):
         empty = self.tmp / "empty"
         empty.mkdir()
