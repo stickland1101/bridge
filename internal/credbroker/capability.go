@@ -260,6 +260,30 @@ func allowedMergeRef(ref string) bool {
 var defaultLaneRefAllow = []string{"refs/heads/fix/*", "refs/heads/feat/*"}
 var laneRefPolicy = append(DefaultLaneRefAllow(), MergeRefBeta, "refs/heads/crawl/*")
 
+// ValidateLaneBranchName is the dispatch-side branch-name gate. A task
+// branch must be covered by the current lane ref policy (fix/*, feat/*, beta,
+// crawl/*) before a lane is dispatched. report/*, investigate/* and bare
+// names are refused with a rename hint so a lane cannot start on a branch the
+// credential plane will never allow it to push.
+func ValidateLaneBranchName(branch string) error {
+	raw := strings.TrimSpace(branch)
+	if raw == "" {
+		return fmt.Errorf("branch name is empty; use fix/<topic>")
+	}
+	if !strings.HasPrefix(raw, "refs/heads/") {
+		raw = "refs/heads/" + raw
+	}
+	if _, ok := strings.CutPrefix(raw, "refs/heads/"); !ok || strings.HasSuffix(raw, "refs/heads/") {
+		return fmt.Errorf("branch %q is not a branch ref; use fix/<topic>", branch)
+	}
+	for _, pat := range laneRefPolicy {
+		if matchRef(pat, raw) {
+			return nil
+		}
+	}
+	return fmt.Errorf("branch %q is outside ref_allow policy (fix/*, feat/*, beta, crawl/*); rename to fix/<topic>", branch)
+}
+
 // DefaultLaneRefAllow returns a copy of the ordinary write scope.
 func DefaultLaneRefAllow() []string {
 	return append([]string(nil), defaultLaneRefAllow...)

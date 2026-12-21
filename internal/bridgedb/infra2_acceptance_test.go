@@ -15,6 +15,15 @@ func TestINFRA2MigrationNumberingAndNewTables(t *testing.T) {
 		"lane_ledger_evaluations":   false,
 	}
 	for _, m := range migrations {
+		if m.ID != "" {
+			if m.Version != 0 {
+				t.Fatalf("timestamp migration %q carries legacy version %d", m.ID, m.Version)
+			}
+			if _, _, err := ParseTimestampMigrationID(m.ID); err != nil {
+				t.Fatalf("invalid timestamp migration id %q: %v", m.ID, err)
+			}
+			continue
+		}
 		if m.Version < 1 {
 			t.Fatalf("migration version %d < 1 (name=%q)", m.Version, m.Name)
 		}
@@ -37,11 +46,17 @@ func TestINFRA2MigrationNumberingAndNewTables(t *testing.T) {
 			t.Fatalf("required integration migration %q missing from migrations table", name)
 		}
 	}
-	if len(migrations) != maxVersion {
-		t.Fatalf("migration versions not contiguous: count=%d max=%d seen=%v", len(migrations), maxVersion, seen)
+	legacyCount := 0
+	for _, m := range migrations {
+		if m.Version > 0 {
+			legacyCount++
+		}
 	}
-	if CurrentSchemaVersion != maxVersion {
-		t.Fatalf("CurrentSchemaVersion=%d, max migration=%d", CurrentSchemaVersion, maxVersion)
+	if legacyCount != maxVersion {
+		t.Fatalf("legacy migration versions not contiguous: count=%d max=%d seen=%v", legacyCount, maxVersion, seen)
+	}
+	if CurrentSchemaVersion < maxVersion {
+		t.Fatalf("CurrentSchemaVersion=%d, max legacy migration=%d", CurrentSchemaVersion, maxVersion)
 	}
 
 	path := filepath.Join(t.TempDir(), "bridge.db")
@@ -76,7 +91,14 @@ func TestINFRA2MigrationNumberingAndNewTables(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if applied != maxVersion {
-		t.Fatalf("applied migrations=%d, want %d", applied, maxVersion)
+	if applied != len(migrations) {
+		t.Fatalf("applied migrations=%d, want %d", applied, len(migrations))
+	}
+	var appliedMax int
+	if err := db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&appliedMax); err != nil {
+		t.Fatalf("max applied version: %v", err)
+	}
+	if appliedMax != CurrentSchemaVersion {
+		t.Fatalf("max applied version=%d, CurrentSchemaVersion=%d", appliedMax, CurrentSchemaVersion)
 	}
 }

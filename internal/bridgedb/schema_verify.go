@@ -13,14 +13,16 @@ import (
 // DDL ran: half-completed/partially restored databases can advertise v12 (or
 // v13) while missing a table, column, or index.
 type schemaTableRequirement struct {
-	Version int
-	Name    string
-	Columns []string
+	Version     int
+	MigrationID string
+	Name        string
+	Columns     []string
 }
 
 type schemaIndexRequirement struct {
-	Version int
-	Name    string
+	Version     int
+	MigrationID string
+	Name        string
 }
 
 var requiredSchemaTables = []schemaTableRequirement{
@@ -49,6 +51,19 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Name:    "lane_events",
 		Columns: []string{"event_id", "lane_id", "kind", "from_state", "to_state", "source", "external_id", "reason", "payload_json", "created_at"},
 	},
+	{
+		MigrationID: laneOutcomesQualityMigrationID,
+		Name:        "lane_outcomes",
+		Columns:     []string{"lane_id", "outcome", "model", "branch", "remote_head", "remote_state", "mode", "evidence_json", "checked_at", "created_at", "updated_at"},
+	},
+	{
+		MigrationID: laneOutcomesQualityMigrationID,
+		Name:        "lane_quality_audits",
+		Columns: []string{"lane_id", "branch", "head", "model", "task_class", "lane_state", "terminal", "outcome", "outcome_mode",
+			"remote_state", "remote_head", "machine_gate", "gate_mode", "gate_expires_at", "sampling_checked", "sampling_verdict",
+			"sampling_note", "rating", "fake_done", "fake_done_reason", "returned", "return_reason", "landed", "landed_evidence",
+			"evidence_json", "audited_at", "created_at", "updated_at"},
+	},
 }
 
 var requiredSchemaIndexes = []schemaIndexRequirement{
@@ -57,6 +72,12 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{Version: laneEventsSchemaVersion, Name: "idx_lane_events_lane"},
 	{Version: laneEventsSchemaVersion, Name: "idx_lane_events_created"},
 	{Version: laneEventsSchemaVersion, Name: "idx_lane_events_kind"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_outcomes_outcome"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_outcomes_branch"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_quality_audits_terminal"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_quality_audits_model"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_quality_audits_gate"},
+	{MigrationID: laneOutcomesQualityMigrationID, Name: "idx_lane_quality_audits_outcome"},
 }
 
 type schemaQueryer interface {
@@ -102,8 +123,32 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 			return fmt.Errorf("%w: version %d (%s)", ErrMigrationChanged, version, m.Name)
 		}
 	}
+	appliedNames := map[string]bool{}
+	timestampRows, err := q.QueryContext(ctx, `SELECT name FROM schema_migrations WHERE length(name) > 14 AND substr(name,1,14) GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`)
+	if err != nil {
+		return fmt.Errorf("bridgedb: verify schema timestamp ledger: %w", err)
+	}
+	for timestampRows.Next() {
+		var name string
+		if err := timestampRows.Scan(&name); err != nil {
+			_ = timestampRows.Close()
+			return fmt.Errorf("bridgedb: verify schema timestamp ledger: %w", err)
+		}
+		appliedNames[name] = true
+	}
+	if err := timestampRows.Err(); err != nil {
+		_ = timestampRows.Close()
+		return fmt.Errorf("bridgedb: verify schema timestamp ledger: %w", err)
+	}
+	_ = timestampRows.Close()
+	requirementActive := func(version int, migrationID string) bool {
+		if migrationID != "" {
+			return appliedNames[migrationID]
+		}
+		return version <= limit
+	}
 	for _, req := range requiredSchemaTables {
-		if req.Version > limit {
+		if !requirementActive(req.Version, req.MigrationID) {
 			continue
 		}
 		var n int
@@ -141,7 +186,7 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 		}
 	}
 	for _, req := range requiredSchemaIndexes {
-		if req.Version > limit {
+		if !requirementActive(req.Version, req.MigrationID) {
 			continue
 		}
 		var n int

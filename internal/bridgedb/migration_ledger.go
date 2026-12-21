@@ -149,6 +149,12 @@ func (s *Store) applyMigrations(ctx context.Context, tx *sql.Tx, list []migratio
 		applied[id] = row
 		byVersion[row.Version] = id
 	}
+	legacyMax := 0
+	for _, m := range list {
+		if m.Version > legacyMax {
+			legacyMax = m.Version
+		}
+	}
 	for _, m := range orderedMigrations(list) {
 		id := m.Identity()
 		sum := migrationChecksum(m)
@@ -171,8 +177,12 @@ func (s *Store) applyMigrations(ctx context.Context, tx *sql.Tx, list []migratio
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0)+1 FROM schema_migrations`).Scan(&version); err != nil {
 				return fmt.Errorf("bridgedb: allocate compatibility version for %s: %w", id, err)
 			}
-			if version <= int64(CurrentSchemaVersion) {
-				version = int64(CurrentSchemaVersion) + 1
+			// Allocate above the legacy high-water (and any already-applied
+			// timestamp rows, since version starts at MAX(version)+1). Using
+			// the registry's legacy ceiling keeps the first timestamp row in
+			// the already-declared compatibility slot instead of skipping it.
+			if version <= int64(legacyMax) {
+				version = int64(legacyMax) + 1
 			}
 			if version <= 0 {
 				return fmt.Errorf("%w: compatibility version overflow for %s", ErrInvalid, id)

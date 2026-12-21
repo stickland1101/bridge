@@ -36,8 +36,11 @@ const (
 
 	sqliteBusyTimeoutMS = 5000
 	sqliteReadBusyTOMS  = 2000
-	// CurrentSchemaVersion is the largest migration this binary understands.
-	CurrentSchemaVersion = laneEventsSchemaVersion
+	// CurrentSchemaVersion is the largest migration version this binary
+	// understands. Legacy migrations end at v13 (lane_events); the timestamp
+	// lane_outcomes+quality audited migration is allocated the next free
+	// compatibility slot v14.
+	CurrentSchemaVersion = 14
 
 	defaultLaneTTL       = 45 * time.Minute
 	defaultGrantLease    = 2 * time.Minute

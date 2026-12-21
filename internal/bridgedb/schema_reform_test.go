@@ -358,6 +358,12 @@ func TestBetaHeadDatabaseUpgradeLossless(t *testing.T) {
 		t.Fatalf("integrity=%q err=%v", integrity, err)
 	}
 	for _, m := range base {
+		if m.ID != "" {
+			if got := ids[m.Identity()]; got <= 0 {
+				t.Fatalf("timestamp %s not applied with a positive compatibility version: %d", m.Identity(), got)
+			}
+			continue
+		}
 		if got := ids[m.Identity()]; got != int64(m.Version) {
 			t.Fatalf("legacy %s version changed to %d", m.Identity(), got)
 		}

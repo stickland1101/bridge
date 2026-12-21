@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // TranscriptAnalysis is a streaming, read-only inspection of one transcript.
@@ -34,6 +35,16 @@ type TranscriptAnalysis struct {
 	Regression     bool     `json:"regression"`
 	Superseded     bool     `json:"superseded"`
 	FailureHints   []string `json:"failure_hints,omitempty"`
+
+	// Turn-shape evidence for the outcome gate. These are model-agnostic:
+	// an empty end_turn or a tool tail that never produced text is the same
+	// failure regardless of which model wrote it.
+	LastToolKind     string `json:"last_tool_kind,omitempty"`
+	ToolCalls        int    `json:"tool_calls"`
+	HasTool          bool   `json:"has_tool"`
+	TextAfterTool    int    `json:"text_after_tool"`
+	TotalText        int    `json:"total_text"`
+	RepeatedToolLoop bool   `json:"repeated_tool_loop,omitempty"`
 }
 
 var hexHeadRe = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
@@ -93,6 +104,12 @@ func AnalyzeTranscript(path, marker string) (TranscriptAnalysis, error) {
 		lastNonEmpty       string
 		testSeen           = map[string]bool{}
 		hintSeen           = map[string]bool{}
+		hasTool            bool
+		textAfterTool      int
+		totalText          int
+		lastToolKind       string
+		lastToolName       string
+		toolRepeat         int
 	)
 	addTest := func(s string) {
 		s = strings.TrimSpace(s)
@@ -161,6 +178,50 @@ func AnalyzeTranscript(path, marker string) (TranscriptAnalysis, error) {
 			if kind == "" {
 				kind = stringField(obj, "kind")
 			}
+			pMap, _ := obj["p"].(map[string]any)
+			pUpdate := ""
+			if pMap != nil {
+				pUpdate = stringField(pMap, "sessionUpdate")
+			}
+			if (kind == "update" || kind == "session/update") && pUpdate != "" {
+				kind = pUpdate
+			}
+			if kind == "" {
+				kind = pUpdate
+			}
+			switch {
+			case kind == "turn_start":
+				// Each turn starts a fresh tail window: text before the last
+				// tool of this turn must not leak into the next turn.
+				hasTool, textAfterTool, lastToolKind, lastToolName, toolRepeat = false, 0, "", "", 0
+			case isToolKind(kind):
+				out.ToolCalls++
+				hasTool = true
+				lastToolKind = kind
+				name := ""
+				if pMap != nil {
+					name = stringField(pMap, "toolName")
+					if name == "" {
+						name = stringField(pMap, "title")
+					}
+				}
+				if name != "" && name == lastToolName {
+					toolRepeat++
+				} else {
+					toolRepeat = 1
+					lastToolName = name
+				}
+				if toolRepeat >= 5 {
+					out.RepeatedToolLoop = true
+				}
+				textAfterTool = 0
+			case isAgentTextKind(kind):
+				n := utf8.RuneCountInString(recordText(obj))
+				totalText += n
+				if hasTool {
+					textAfterTool += n
+				}
+			}
 			stop := ""
 			if p, ok := obj["p"].(map[string]any); ok {
 				stop = stringField(p, "stopReason")
@@ -197,6 +258,10 @@ func AnalyzeTranscript(path, marker string) (TranscriptAnalysis, error) {
 	}
 	out.LastKind = lastMeaningfulKind
 	out.LastStop = lastMeaningfulStop
+	out.LastToolKind = lastToolKind
+	out.HasTool = hasTool
+	out.TextAfterTool = textAfterTool
+	out.TotalText = totalText
 	out.CompletedTurn = lastMeaningfulKind == "turn_end" && (lastMeaningfulStop == "" || lastMeaningfulStop == "end_turn")
 	out.UsageOnly = lastNonEmpty != "" && looksUsageOnly(lastNonEmpty)
 	out.TailIsTurnEnd = strings.EqualFold(lastMeaningfulKind, "turn_end") && !out.UsageOnly && (lastMeaningfulStop == "" || lastMeaningfulStop == "end_turn")
@@ -214,6 +279,48 @@ func (a TranscriptAnalysis) CompletedTurnForTail(lastNonEmpty string) bool {
 		return a.CompletedTurn
 	}
 	return strings.EqualFold(a.LastKind, "turn_end") && (a.LastStop == "" || a.LastStop == "end_turn")
+}
+
+func isToolKind(kind string) bool {
+	switch kind {
+	case "tool_call", "tool_call_update", "tool_result":
+		return true
+	}
+	return false
+}
+
+func isAgentTextKind(kind string) bool {
+	return kind == "agent_message_chunk" || kind == "text" || kind == "message"
+}
+
+// recordText extracts the visible text from a pi/claude style transcript
+// record without assuming one nesting shape.
+func recordText(obj map[string]any) string {
+	if s := stringField(obj, "text"); s != "" {
+		return s
+	}
+	if s, ok := obj["content"].(string); ok {
+		return s
+	}
+	if m, ok := obj["content"].(map[string]any); ok {
+		if s := stringField(m, "text"); s != "" {
+			return s
+		}
+	}
+	if p, ok := obj["p"].(map[string]any); ok {
+		if s := stringField(p, "text"); s != "" {
+			return s
+		}
+		if m, ok := p["content"].(map[string]any); ok {
+			if s := stringField(m, "text"); s != "" {
+				return s
+			}
+		}
+		if s, ok := p["content"].(string); ok {
+			return s
+		}
+	}
+	return ""
 }
 
 var contextKeys = map[string]bool{
