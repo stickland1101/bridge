@@ -146,6 +146,17 @@ func (s *Store) SyncRelayGroups(ctx context.Context, groups []RelayGroup, prune 
 			return fmt.Errorf("bridgedb: upsert relay group %q: %w", g.Name, err)
 		}
 	}
+	// Phase-1/direct mirror path shares the exact same single writer as the
+	// owner snapshot path so every relay producer materializes real agent rows.
+	observedAtMS := int64(0)
+	for _, g := range normalized {
+		if g.UpdatedAt > observedAtMS {
+			observedAtMS = g.UpdatedAt
+		}
+	}
+	if err := syncRelayAgentsTx(ctx, tx, relayGroupsFromRows(normalized), observedAtMS, now); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("bridgedb: commit relay sync: %w", err)
 	}
