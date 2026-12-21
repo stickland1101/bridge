@@ -214,14 +214,15 @@ def table_stats(con: sqlite3.Connection, table: str) -> tuple[str, str]:
     column NULL is reported as placeholder, not PASS.
     """
     try:
-        columns = [row[1] for row in con.execute(f'PRAGMA table_info("{table}")')]
-        if not columns:
-            return "missing", "no such table"
         count = con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
-        nonnull = " OR ".join(f'"{c}" IS NOT NULL' for c in columns)
+        columns = [row[1] for row in con.execute(f'PRAGMA table_info("{table}")')]
+        nonnull = " OR ".join(
+            f'"{c.replace(chr(34), chr(34) * 2)}" IS NOT NULL' for c in columns) or "0"
         real = con.execute(f'SELECT COUNT(*) FROM "{table}" WHERE {nonnull}').fetchone()[0]
         return "ok", f"rows={count} real={real}"
     except sqlite3.Error as exc:
+        # Keep the original SQLite text (e.g. "no such table: changes") so a
+        # missing table can never be mistaken for 0 rows or PASS.
         return "missing", f"{type(exc).__name__}: {exc}"
 
 
@@ -417,12 +418,20 @@ def fingerprint(db_paths: list[Path]) -> dict[str, object]:
     return out
 
 
+def _norm_sidecar(name: str, value: object) -> object:
+    # A read-only SQLite open may create an *empty* -wal/-journal sidecar.
+    # That is metadata, not a data write; any non-zero size still counts.
+    if (name.endswith(":-wal") or name.endswith(":-journal")) and value == 0:
+        return None
+    return value
+
+
 def check_zero_writes(before: dict[str, object], after: dict[str, object]) -> None:
     check_id = "zero_writes"
     changed = []
     for name, old in before.items():
         new = after.get(name)
-        if old != new:
+        if _norm_sidecar(name, old) != _norm_sidecar(name, new):
             changed.append(f"{name}: {old!r} -> {new!r}")
     if changed:
         record("FAIL", check_id, "; ".join(changed))
@@ -489,8 +498,6 @@ def acceptance(args) -> int:
             check_required(con, "bridge", table, missing_is_fail=False)
         for table in BRIDGE_GROWTH_TABLES:
             check_growth(con, table, baseline)
-        if con is not None:
-            con.close()
 
         check_owner(db, args.bridge_bin, args.owner_max_age)
         check_spawn(args.spawn_cmd, Path(args.transcript_dir).expanduser(), args.spawn_timeout)
@@ -592,10 +599,30 @@ def run_child(extra: list[str], env_extra: dict[str, str]) -> tuple[int, str]:
 
 def self_test(args) -> int:
     bridge = args.bridge_bin or shutil.which("bridge") or ""
+    work = Path(tempfile.mkdtemp(prefix="next-train-acceptance."))
+    if bridge:
+        rc, _out, _err = run([bridge, "reconciler-owner", "help"], timeout=10.0)
+    else:
+        rc = 127
+    if rc != 0:
+        # The installed binary can predate this checkout (e.g. no
+        # reconciler-owner / lane_events yet).  The self test is a repo smoke,
+        # so build the real current binary once instead of judging old code.
+        go = shutil.which("go")
+        if not go:
+            print("self-test: bridge binary lacks reconciler-owner and go is unavailable", file=sys.stderr)
+            return 2
+        built = work / "bridge"
+        brc, bout, berr = run([go, "build", "-o", str(built), "./cmd/bridge"],
+                             cwd=str(ROOT), timeout=180.0)
+        if brc != 0:
+            print(f"self-test: go build rc={brc}: {berr or bout}", file=sys.stderr)
+            return 2
+        bridge = str(built)
+        print(f"self-test: built current bridge binary {bridge}")
     if not bridge:
         print("self-test: no bridge binary (set --bridge-bin/BRIDGE_BIN)", file=sys.stderr)
         return 2
-    work = Path(tempfile.mkdtemp(prefix="next-train-acceptance."))
     common = ["--repo-root", str(ROOT), "--bridge-bin", bridge,
               "--owner-max-age", "5m", "--disk-path", str(ROOT)]
     print(f"self-test work={work}")
