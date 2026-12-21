@@ -1,0 +1,18 @@
+== commit times ==
+53f7c50 2026-12-21 16:16:41 +0800 Merge pull request #51 from stickland1101/beta
+7bb058b 2026-12-21 13:51:05 +0000 Merge remote-tracking branch 'origin/fix/merge-bridge-batch-fn-20261221' into beta-train
+f5b66bd 2026-12-21 14:13:36 +0000 final: merge train next11 settled (MERGE-TRAIN-NEXT11-DONE)
+5e481ed 2026-12-21 14:08:26 +0000 AUDIT-SAMPLE-7594-7599-DONE: independent sample audit report and evidence
+a03f6ba 2026-12-21 14:06:29 +0000 docs: investigation report for pool collapse on colab-h
+6e16c990 2026-12-21 22:40:58 +0800 Merge pull request #52 from stickland1101/beta
+== 7618 unique commits vs 53f7c50 ==
+a03f6ba docs: investigation report for pool collapse on colab-h
+3bb0bba fix(acceptance): drop unused import in pool score probe
+cdb7979 test(acceptance): fail-to-pass probes for pool collapse on colab-h
+== 7603 unique commits vs 53f7c50 ==
+f5b66bd final: merge train next11 settled (MERGE-TRAIN-NEXT11-DONE)
+369a747 checkpoint2: merges+gate PASS, await smokes/beta push
+3da6245 checkpoint: merge train next11 Gate0/pins/red-pen
+== 7610 unique commits vs 53f7c50 ==
+5e481ed AUDIT-SAMPLE-7594-7599-DONE: independent sample audit report and evidence
+c12acdd WIP(audit-sample-7594-7599-20261221): Gate0 and early evidence checkpoint

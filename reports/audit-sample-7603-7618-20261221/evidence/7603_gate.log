@@ -1,0 +1,25 @@
+== go build ./... ==
+go: downloading github.com/a2aproject/a2a-go/v2 v2.9.0
+go: downloading google.golang.org/grpc v1.83.2
+go: downloading google.golang.org/protobuf v1.36.11
+go: downloading google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa
+go: downloading golang.org/x/mod v0.42.0
+go: downloading google.golang.org/genproto/googleapis/api v0.0.0-20260526163538-3dc84a4a5aaa
+go: downloading golang.org/x/sync v0.24.0
+go: downloading golang.org/x/text v0.42.0
+BUILD_RC=0
+== go vet ./... ==
+VET_RC=0
+== scripts/merge-gate.sh -C /work/audit-sample-7603-7618-20261221T1452/wt-beta ==
+[merge-gate 2026-12-21T15:20:33Z] tree=/work/audit-sample-7603-7618-20261221T1452/wt-beta gocache=/work/audit-sample-7603-7618-20261221T1452/cache/go-build gotmpdir=/work/audit-sample-7603-7618-20261221T1452/cache/tmp gomodcache=/work/audit-sample-7603-7618-20261221T1452/cache/mod timeout=30m
+MERGE_GATE_TREE=/work/audit-sample-7603-7618-20261221T1452/wt-beta
+MERGE_GATE_BUILD_RC=0
+MERGE_GATE_BUILD_CLASS=PASS
+MERGE_GATE_VET_RC=0
+MERGE_GATE_VET_CLASS=PASS
+MERGE_GATE_RED_PACKETS:
+(none)
+--- go build ./... rc=0 class=PASS lines=0 (tail 40) ---
+--- go vet ./... rc=0 class=PASS lines=0 (tail 40) ---
+MERGE_GATE=PASS
+GATE_RC=0

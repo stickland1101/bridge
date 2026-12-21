@@ -1,0 +1,118 @@
+== 2026-12-21T14:53:35Z ls-remote ==
+7bb058bfc0cedad05926c56ad8201cd08d8541c3	refs/heads/beta
+5e481edfe8dca7bf59ed5950c6adf99808ae6351	refs/heads/fix/audit-sample-7594-7599-20261221
+6c5b83d859e43f548430d4e16a9cb56213bde403	refs/heads/fix/audit-sample-7603-7618-20261221
+8d18525b13b9c732fca1028d0d36bab0bc2839aa	refs/heads/fix/merge-rehearsal-b-20261221
+f5b66bd84cdb27be4bc69febc3461f5d37ad6544	refs/heads/fix/merge-train-next11-20261221
+a03f6ba2a8a2f44e9edb2f95652a27ceca755e85	refs/heads/fix/pool-collapse-colabh-20261221
+25067a60c960e3f74fbde3c1eadc9ae9cfd61052	refs/heads/fix/reconciler-owner-wiring2-20261221
+6e16c990f561f366b89eff60513c6ed94fa47a55	refs/heads/main
+LSREMOTE_RC=0
+== deleted 11 source refs check ==
+fix/owner-entrypoint-verify2-20261221 rc=2 out=<empty>
+fix/dash-db-read-shadow-20261221 rc=2 out=<empty>
+fix/retention-enable-dryrun-20261221 rc=2 out=<empty>
+fix/unicom-canary-prep-20261221 rc=2 out=<empty>
+fix/nightly-postsubmit-20261221 rc=2 out=<empty>
+fix/bridge-canary-owner-acceptance-20261221 rc=2 out=<empty>
+fix/canary53-scope-version-20261221 rc=2 out=<empty>
+fix/frozen11-head-audit-20261221 rc=2 out=<empty>
+fix/canary-53f7c50-20261221 rc=2 out=<empty>
+fix/merge-bridge-batch-fo-20261221 rc=2 out=<empty>
+fix/merge-bridge-batch-fn-20261221 rc=2 out=<empty>
+== target head unique/ancestry ==
+-- 7603 origin/fix/merge-train-next11-20261221 f5b66bd84cdb27be4bc69febc3461f5d37ad6544 --
+vs_main_53f7c50=0	3
+vs_main_now=26	3
+vs_beta_7bb058b=25	3
+ancestor_53f7c50_rc=1
+ancestor_beta_rc=1
+-- 7610 origin/fix/audit-sample-7594-7599-20261221 5e481edfe8dca7bf59ed5950c6adf99808ae6351 --
+vs_main_53f7c50=0	2
+vs_main_now=26	2
+vs_beta_7bb058b=25	2
+ancestor_53f7c50_rc=1
+ancestor_beta_rc=1
+-- 7618 origin/fix/pool-collapse-colabh-20261221 a03f6ba2a8a2f44e9edb2f95652a27ceca755e85 --
+vs_main_53f7c50=0	3
+vs_main_now=26	3
+vs_beta_7bb058b=25	3
+ancestor_53f7c50_rc=1
+ancestor_beta_rc=1
+== 11 merged tips ancestry into beta 7bb058b / unique vs 402346e & 53f7c50 ==
+owner-entrypoint-verify2@8c9cd79 ancestor_beta_rc=0 unique_vs_402346e=3 unique_vs_53f7c50=2
+dash-db-read-shadow@dafbc12 ancestor_beta_rc=0 unique_vs_402346e=1 unique_vs_53f7c50=1
+retention-enable-dryrun@eaa6eb2 ancestor_beta_rc=0 unique_vs_402346e=2 unique_vs_53f7c50=1
+unicom-canary-prep@53a740e ancestor_beta_rc=0 unique_vs_402346e=2 unique_vs_53f7c50=1
+nightly-postsubmit@5bc940d ancestor_beta_rc=0 unique_vs_402346e=3 unique_vs_53f7c50=2
+bridge-canary-owner-acceptance@1e37eca ancestor_beta_rc=0 unique_vs_402346e=3 unique_vs_53f7c50=2
+canary53-scope-version@e9a7793 ancestor_beta_rc=0 unique_vs_402346e=2 unique_vs_53f7c50=1
+frozen11-head-audit@784ab46 ancestor_beta_rc=0 unique_vs_402346e=1 unique_vs_53f7c50=1
+canary-53f7c50@82bb56a ancestor_beta_rc=0 unique_vs_402346e=2 unique_vs_53f7c50=1
+merge-bridge-batch-fo@0a0c16a ancestor_beta_rc=0 unique_vs_402346e=1 unique_vs_53f7c50=1
+merge-bridge-batch-fn@0fc2b25 ancestor_beta_rc=0 unique_vs_402346e=1 unique_vs_53f7c50=1
+== beta first-parent count 402346e..7bb058b ==
+11
+== main drift check: 53f7c50 ancestor of current main ==
+53f7c50_ancestor_current_main_rc=0
+6e16c99 Merge pull request #52 from stickland1101/beta
+7bb058b Merge remote-tracking branch 'origin/fix/merge-bridge-batch-fn-20261221' into beta-train
+e6a6e07 Merge remote-tracking branch 'origin/fix/merge-bridge-batch-fo-20261221' into beta-train
+4d91990 Merge remote-tracking branch 'origin/fix/canary-53f7c50-20261221' into beta-train
+509b5b2 Merge remote-tracking branch 'origin/fix/frozen11-head-audit-20261221' into beta-train
+8f5726a Merge remote-tracking branch 'origin/fix/canary53-scope-version-20261221' into beta-train
+799a918 Merge remote-tracking branch 'origin/fix/bridge-canary-owner-acceptance-20261221' into beta-train
+895cddc Merge remote-tracking branch 'origin/fix/nightly-postsubmit-20261221' into beta-train
+12b9ad1 Merge remote-tracking branch 'origin/fix/unicom-canary-prep-20261221' into beta-train
+44785fe Merge remote-tracking branch 'origin/fix/retention-enable-dryrun-20261221' into beta-train
+== markers/sections ==
+-- 7603 /tmp/r7603.md lines=134 marker_count=2 --
+1:# Merge Train Next11 — 结算报告
+10:## 0. Gate0（本次最终 lease 正面核落点）
+18:## 1. 输入、pin 与回滚点
+26:## 2. 7576 清单逐支核验与红笔
+50:## 3. 顺序合并与整树门（真跑原文 rc）
+61:## 4. 模块冒烟（合并树真启动 / 关键路径 / 接口真调用）
+84:## 5. Beta push 与源支删除
+93:## 6. 待部署清单（只列清单，本班不部署）
+112:## 7. 新问题节
+122:## 8. 全流程节（资源 / 不存在时怎么办 / 欠账入 PLAN）
+-- 7610 /tmp/r7610.md lines=194 marker_count=3 --
+1:# AUDIT-SAMPLE-7594-7599-DONE — 独立抽样审计（7594 / 7596 / 7599）
+16:## 0. Gate0 正面核对
+30:## 1. 基线
+44:## 2. 总表与逐 lane 结论
+56:### 2.1 7594 `newapi-gap87` — **PASS（内容/复跑通过；远端 403 受限；过程收据缺 start/milestone）**
+79:### 2.2 7596 `okx-validate-ch` — **B-（证据受限，非假 DONE；远端/独有数/smoke 均 UNKNOWN）**
+94:### 2.3 7599 `newapi-gap88` — **B-（e2e/修复通过；结算报告基线红灯陈述不实；远端 403）**
+117:## 3. 整树基线红灯独立复核
+135:## 4. 独立复现：命令 + 原始 rc 摘要
+154:## 5. 新问题节（本次审计新发现）
+166:## 6. 全流程节（碰过的资源 / 缺失处理 / 欠账入 PLAN）
+188:## 7. 最终自核
+-- 7618 /tmp/r7618.md lines=157 marker_count=2 --
+1:# POOL-COLLAPSE-COLABH-20261221
+11:## 0. 结论边界与现场证据可得性
+26:## 1. 假设表（回答问题 1/2/3）
+38:### 对三个问题的合并回答（假设级）
+53:## 2. 先失败验收脚本（修复前真实运行）
+98:## 3. 新问题（本 lane 新发现/登记）
+120:## 4. Full-process（资源、缺失兜底、PLAN 债务）
+147:## 5. 模块冒烟 / 验收执行记录
+== 7610 evidence files ==
+reports/audit-sample-7594-7599-20261221/PLAN.md
+reports/audit-sample-7594-7599-20261221/evidence/baseline_base_test_channel_cohere.log
+reports/audit-sample-7594-7599-20261221/evidence/baseline_base_test_gap005_loader_hook.log
+reports/audit-sample-7594-7599-20261221/evidence/baseline_base_test_gap005_module_bedrock.log
+reports/audit-sample-7594-7599-20261221/evidence/baseline_base_test_gap005_production_wiring.log
+reports/audit-sample-7594-7599-20261221/evidence/baseline_base_test_gap005_registry.log
+reports/audit-sample-7594-7599-20261221/evidence/control_plane_evidence.txt
+reports/audit-sample-7594-7599-20261221/evidence/gap87_credguard_after_git.log
+reports/audit-sample-7594-7599-20261221/evidence/gap87_e2e.log
+reports/audit-sample-7594-7599-20261221/evidence/gap87_segments_results.txt
+reports/audit-sample-7594-7599-20261221/evidence/gap87_wrangler_http_smoke.txt
+reports/audit-sample-7594-7599-20261221/evidence/gap88_gap036.log
+reports/audit-sample-7594-7599-20261221/evidence/gap88_http_e2e.log
+reports/audit-sample-7594-7599-20261221/evidence/gap88_segments_summary.txt
+reports/audit-sample-7594-7599-20261221/evidence/gap88_wrangler_http_smoke.txt
+reports/audit-sample-7594-7599-20261221/evidence/remote_and_objects.txt
