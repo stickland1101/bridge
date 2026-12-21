@@ -1,0 +1,32 @@
+# Race-concurrency package manifest for scripts/check.sh.
+#
+# One Go package per line (repo-relative, with ./ or bare path). Blank lines and
+# # comments are ignored. This file is the SINGLE source of the race list; do not
+# inline a second list in scripts.
+#
+# Inventory basis (beta 080e471, 2026-12-21): packages that actually contain
+# goroutines, channels, mutexes or wait groups in non-test code, grouped by the
+# concurrency domain named in the task. Every entry below has Go tests.
+#
+#   scheduler / admission        internal/sched
+#   lane + task queues           internal/lanequeue internal/laneqsink
+#                                internal/laneqshadow internal/lanelledger
+#                                internal/laneinbox internal/taskqueue
+#   dispatch                     internal/dispatch
+#   liveness / heartbeat probes  internal/execbeat internal/sysprobe
+#                                internal/channelhealth
+#
+# Add a package when it gains concurrent code (keep this file sorted within a
+# domain). Remove it only with a note in the lane report; a stale entry is
+# reported as UNKNOWN, not silently skipped.
+internal/sched
+internal/lanequeue
+internal/laneqsink
+internal/laneqshadow
+internal/lanelledger
+internal/laneinbox
+internal/taskqueue
+internal/dispatch
+internal/execbeat
+internal/sysprobe
+internal/channelhealth

@@ -1,0 +1,17 @@
+{
+  "schema": "bridge.check.baseline.v1",
+  "generated_by": "scripts/check.sh --profile merge --write-baseline scripts/check-baseline.json (then entries reviewed one by one)",
+  "generated_at": "2026-12-21T06:00:00Z",
+  "review_after": "2027-03-21",
+  "review_reason": "re-review pre-existing reds after 90 days; remove fixed entries and re-verify the rest on the then-current beta",
+  "entries": {
+    "go-race:internal/sched": {
+      "allow": [
+        "pkg:github.com/stickland1101/bridge/internal/sched",
+        "test:TestDynamicConfigOmittedWhenUnsetAndEffectiveDefaults"
+      ],
+      "note": "pre-existing red on beta 080e471, reproduced without -race; not introduced by the check.sh lane",
+      "since": "2026-12-21"
+    }
+  }
+}
