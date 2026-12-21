@@ -254,6 +254,58 @@ func TestReadMultiWriterOpenAlertNotClosedByOtherWriter(t *testing.T) {
 	}
 }
 
+func TestReadStatusDoneDoesNotClearOtherWriterOpenAlert(t *testing.T) {
+	state := t.TempDir()
+	inbox := filepath.Join(state, "lane-inbox")
+	statusPath := filepath.Join(state, "disk-watermark-governor.json")
+	now := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	event(t, inbox, "1-blocked-20261222T010000Z.json",
+		`{"seq":1,"kind":"blocked","external_id":"disk-watermark-governor",`+
+			`"marker":"DISK-WATERMARK-CRITICAL-ALERT"}`)
+	event(t, inbox, "2-blocked-20261222T020000Z.json",
+		`{"seq":2,"kind":"blocked","external_id":"disk-retention",`+
+			`"marker":"DISK-WATERMARK-CRITICAL-ALERT"}`)
+	event(t, inbox, "3-done-20261222T025000Z.json",
+		`{"seq":3,"kind":"done","external_id":"disk-watermark-governor",`+
+			`"marker":"DISK-WATERMARK-RECOVERED"}`)
+	at := now.Add(-5 * time.Minute)
+	statusDoc(t, statusPath, at, `,"level":"ok","alert_event_kind":"done",`+
+		`"alert_event_at":`+strconv.FormatInt(at.Unix(), 10))
+
+	st := ReadConfig(Config{InboxRoot: inbox, StatusPath: statusPath, Now: now})
+	if st.State != StateCritical {
+		t.Fatalf("state = %s, want critical: disk-retention alert is still open: %+v", st.State, st)
+	}
+	if st.Source != SourceLane {
+		t.Fatalf("source = %q, want %q (status done must not close another writer)",
+			st.Source, SourceLane)
+	}
+}
+
+func TestReadStatusRecoveryFallbackDoesNotClearOtherWriterOpenAlert(t *testing.T) {
+	state := t.TempDir()
+	inbox := filepath.Join(state, "lane-inbox")
+	statusPath := filepath.Join(state, "disk-watermark-governor.json")
+	now := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	event(t, inbox, "1-blocked-20261222T010000Z.json",
+		`{"seq":1,"kind":"blocked","external_id":"disk-watermark-governor",`+
+			`"marker":"DISK-WATERMARK-CRITICAL-ALERT"}`)
+	event(t, inbox, "2-blocked-20261222T020000Z.json",
+		`{"seq":2,"kind":"blocked","external_id":"disk-retention",`+
+			`"marker":"DISK-WATERMARK-CRITICAL-ALERT"}`)
+	at := now.Add(-5 * time.Minute)
+	statusDoc(t, statusPath, at, `,"external_id":"disk-watermark-governor",`+
+		`"level":"ok","alert_event_kind":"done",`+
+		`"alert_recovery_fallback":true,`+
+		`"alert_event_at":`+strconv.FormatInt(at.Unix(), 10))
+
+	st := ReadConfig(Config{InboxRoot: inbox, StatusPath: statusPath, Now: now})
+	if st.State != StateCritical {
+		t.Fatalf("state = %s, want critical: recovery fallback must not clear another writer: %+v",
+			st.State, st)
+	}
+}
+
 func TestReadRecoveryEventClosesWriter(t *testing.T) {
 	state := t.TempDir()
 	inbox := filepath.Join(state, "lane-inbox")

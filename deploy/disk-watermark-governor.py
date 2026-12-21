@@ -48,6 +48,7 @@ ENV_STATE = "BRIDGE_DISK_GOVERNOR_STATE"
 ENV_LANE_ROOT = "BRIDGE_LANE_INBOX_ROOT"
 ENV_TMP_ARTIFACTS_ROOT = "BRIDGE_TMP_ARTIFACTS_ROOT"
 LANE_ID = "disk-watermark-alerts"
+GOVERNOR_EXTERNAL_ID = "disk-watermark-governor"
 RECOVERY_MARKER = "DISK-WATERMARK-RECOVERED"
 LANE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 EVENT_RE = re.compile(r"^(\d+)-([a-z]+)-(\d{8}T\d{6}Z)\.json$")
@@ -184,7 +185,7 @@ def _lane_dir_safe(root, lane_id=LANE_ID):
 
 
 def write_lane_alert(root, payload, lane_id=LANE_ID,
-                     external_id="disk-watermark-governor",
+                     external_id=GOVERNOR_EXTERNAL_ID,
                      marker="DISK-WATERMARK-CRITICAL-ALERT",
                      schema="disk-watermark-alert/v1", kind="blocked"):
     """Write one v1 lane-inbox event atomically; return (path, error).
@@ -581,7 +582,7 @@ def main(argv=None, out=print):
     recovery_error = ""
     recovery_skipped = ""
     if free_gib is not None and not alert_triggered:
-        own_id = "disk-watermark-governor"
+        own_id = GOVERNOR_EXTERNAL_ID
         episode_open = (own_id in lane_open_external_ids(args.lane_inbox_root)
                         or bool(state.get("alert_open")))
         if episode_open and args.dry_run:
@@ -624,6 +625,7 @@ def main(argv=None, out=print):
 
     status = {
         "schema": "disk-watermark-governor-status/v1",
+        "external_id": GOVERNOR_EXTERNAL_ID,
         "updated_at": dt.datetime.now(dt.timezone.utc).replace(
             microsecond=0).isoformat().replace("+00:00", "Z"),
         "host": socket.gethostname(),

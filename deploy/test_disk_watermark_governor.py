@@ -279,6 +279,7 @@ class GovernorTest(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         with open(self.state, "r", encoding="utf-8") as fh:
             st = json.load(fh)["last_status"]
+        self.assertEqual(st["external_id"], "disk-watermark-governor")
         self.assertTrue(st["alert_fallback"])
         self.assertEqual(st["alert_event_kind"], "blocked")
         rc, text = self.run_main("--disk-free-gib", "99",

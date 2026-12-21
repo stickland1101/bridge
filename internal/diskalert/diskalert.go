@@ -160,8 +160,10 @@ func ReadConfig(cfg Config) Status {
 
 	var laneAt time.Time
 	laneAtOK := false
+	var laneOpen map[string]bool
 	if view.Available && len(view.Events) > 0 {
-		rep, state := laneVerdict(view.Events)
+		rep, state, open := laneVerdict(view.Events)
+		laneOpen = open
 		out.State = state
 		out.Source = SourceLane
 		if rep != nil {
@@ -202,12 +204,15 @@ func ReadConfig(cfg Config) Status {
 			}
 		case "done":
 			// A close event in the status file can clear a stale lane
-			// critical only when it is strictly newer than the lane event.
+			// critical only when it is strictly newer than the lane event
+			// and only for the writer that recorded it. The lane is shared:
+			// another writer's still-open blocked event stays critical.
 			// With no lane event at all it applies only when the writer
 			// explicitly says the close itself fell back to the status file.
 			newer := !laneAtOK || status.at.After(laneAt)
-			if newer && (out.State == StateCritical ||
-				(status.recoveryFallback && !view.Present)) {
+			if newer && !opensOtherWriter(laneOpen, status.externalID) &&
+				(out.State == StateCritical ||
+					(status.recoveryFallback && !view.Present)) {
 				applyStatus(&out, status, now, false, &errs)
 			}
 		}
@@ -218,9 +223,11 @@ func ReadConfig(cfg Config) Status {
 
 // laneVerdict aggregates the newest event per writer. The lane is shared by
 // the governor and disk-retention, so a done from one writer must not hide an
-// older still-open blocked from the other. Events are newest first.
-func laneVerdict(events []laneinbox.Event) (*laneinbox.Event, string) {
+// older still-open blocked from the other. Events are newest first. The
+// returned set holds the writers whose newest event is still blocked.
+func laneVerdict(events []laneinbox.Event) (*laneinbox.Event, string, map[string]bool) {
 	seen := map[string]bool{}
+	openWriters := map[string]bool{}
 	var newestOpen *laneinbox.Event
 	anyOpen := false
 	for i := range events {
@@ -239,6 +246,7 @@ func laneVerdict(events []laneinbox.Event) (*laneinbox.Event, string) {
 		seen[key] = open
 		if open {
 			anyOpen = true
+			openWriters[key] = true
 			if newestOpen == nil {
 				newestOpen = ev
 			}
@@ -259,7 +267,27 @@ func laneVerdict(events []laneinbox.Event) (*laneinbox.Event, string) {
 			state = StateCritical
 		}
 	}
-	return rep, state
+	return rep, state, openWriters
+}
+
+// defaultStatusWriterID is the writer that owns the status-file fallback
+// channel when the document does not carry an explicit external_id. The
+// governor is the production writer of that file; other writers must set
+// external_id so their close cannot be attributed to the governor.
+const defaultStatusWriterID = "disk-watermark-governor"
+
+// opensOtherWriter reports whether the lane still holds an open alert for a
+// writer other than the one that recorded the status-file close.
+func opensOtherWriter(open map[string]bool, writer string) bool {
+	if writer == "" {
+		writer = defaultStatusWriterID
+	}
+	for id := range open {
+		if id != writer {
+			return true
+		}
+	}
+	return false
 }
 
 func observeTS(out *Status, ts string, now time.Time, errs *[]string) {
@@ -284,6 +312,7 @@ func observeTS(out *Status, ts string, now time.Time, errs *[]string) {
 
 type statusFields struct {
 	UpdatedAt             string   `json:"updated_at"`
+	ExternalID            string   `json:"external_id"`
 	Level                 string   `json:"level"`
 	DiskFreeBytes         *int64   `json:"disk_free_bytes"`
 	DiskFreeGiB           *float64 `json:"disk_free_gib"`
@@ -300,6 +329,7 @@ type statusEvidence struct {
 	kind             string
 	fallback         bool
 	recoveryFallback bool
+	externalID       string
 	at               time.Time
 	atOK             bool
 	freeBytes        *int64
@@ -347,6 +377,7 @@ func readStatusFile(path string) (statusEvidence, []string) {
 	}
 	ev.present = true
 	ev.level = doc.Level
+	ev.externalID = doc.ExternalID
 	ev.freeBytes = doc.DiskFreeBytes
 	ev.freeGiB = doc.DiskFreeGiB
 	ev.fallback = doc.AlertFallback
