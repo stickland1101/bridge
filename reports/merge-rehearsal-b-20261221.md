@@ -1,10 +1,10 @@
 # Merge Rehearsal B — 下一班发车预演（只演不合 beta/main）— 2026-12-21
 
-Status: **IN PROGRESS (checkpoint 2; combined-tree rehearsal complete, final marker pending)**
+Status: **DONE (marker: `MERGE-REHEARSAL-B-DONE`)**
 Branch: `fix/merge-rehearsal-b-20261221`
-Marker: `MERGE-REHEARSAL-B-DONE`（尚未声明 DONE）
+Marker: `MERGE-REHEARSAL-B-DONE`（已声明 DONE；仅本报告/本支）
 性质：**只读预演 + 纯报告支**；不合 beta、不合 main、不推共享分支、不部署、不删源支；除本支 checkpoint 外零写远端。
-隔离目录：`/tmp/lane-rehearsal-1933/`
+隔离目录：`/tmp/lane-rehearsal-1933/`（原 `repo`+`comb` 在 12:20 session migration 被清；恢复 clone 位于 `/tmp/lane-rehearsal-1933/work`）
 
 ## 0. 置顶 pin 与漂移声明
 
@@ -16,6 +16,7 @@ Marker: `MERGE-REHEARSAL-B-DONE`（尚未声明 DONE）
 - **基线等价事实**：`git diff --stat origin/beta origin/main` 为空；`tree(beta) == tree(main) == 59992ecc6fac11aa1c937c969c9fcf86bb1ac57d`；`git rev-list --left-right --count origin/main...origin/beta` = `1 0`（beta 已被 main 包含，beta 仅多一个内容等价合并提交）。
 - **预演对象**：`main/beta`（等价树）之上的新增待合支 → 下一班发车；不是旧的 beta promotion 分支。
 - **漂移处理**：远端在演练期间有其他 lane 活跃，pin 后仍会漂移（本班 fetch 时已出现 `fix/audit-machine-gate2-20261221`、`fix/merge-queue-bridgedb2-20261221`、`fix/migration-exhausted-terminal-20261221` 等新支）。下表与组合树结果全部基于上述 pin 的 commit/tree；**下一班真正发车前必须重新 `ls-remote` pin、核对头是否变化，并重跑受影响 merge-tree + 整树门**；不得直接复用陈旧 pin 当 PASS。
+- 恢复后复核（`2026-12-21T12:21Z`）：`ls-remote` 仍返回 `origin/beta=402346e627d1f36a06bb71e3b1a52b61c66a3d58`、`origin/main=53f7c50853d79db53b334b8c034315c16dfea26e`，与本班 pin 一致；本支远端头 `8e7b9826c8cde0b519c206853a0e3a12eebedefd`。
 - 并行任务映射证据（非权威登记表）：
   - `7540` ↔ `fix/reconciler-owner-wiring2-20261221`：`lane-inbox/canary-owner-acc-1803/3-done-20261221T103231Z.json` 明确写「7540 owner-wiring2」；本支报告路径 `reports/reconciler-owner-wiring2-20261221.md`。**强间接映射，仍非 lane-id 权威表**。
   - `7555` ↔ 本预演支 `fix/merge-rehearsal-b-20261221`（本任务首条 prompt 自带编号）。
@@ -26,11 +27,11 @@ Marker: `MERGE-REHEARSAL-B-DONE`（尚未声明 DONE）
 
 | 检查 | 命令/证据 | 结果 |
 |---|---|---|
-| 主机不是控制面 | `hostname` = `e1a1f574e39e`（≠ `hcss-ecs-47d5`） | PASS；但 12 位 hex 主机名不单独证明沙箱，且并行 `oa-beta-verify45` 同 hostname |
+| 主机不是控制面 | 原 `hostname` = `e1a1f574e39e`；session migration 后复核 `hostname` = `086afc93021c`；两者均 ≠ `hcss-ecs-47d5` | PASS；但 12 位 hex 主机名不单独证明沙箱，且原 host 与并行 `oa-beta-verify45` 相同 |
 | `/work` 与 git 仓 | `/work` 存在；`/work/bridge` 为 git 仓（共享 checkout 未触碰） | PASS |
 | remote broker / insteadOf | `git ls-remote --get-url origin` → `https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git`；`credential.helper=!cred-git-helper` | PASS；无匿名直连 github 私仓 |
 | 磁盘 | `df` overlay 约 108G、可用约 107G | PASS |
-| 隔离 clone | `/tmp/lane-rehearsal-1933/repo`，`--filter=blob:none --no-tags`，经 broker；`git rev-parse --is-shallow-repository` = `false` | PASS；未用 `--no-filter/--unshallow/--find-object`/批量 blob 比对 |
+| 隔离 clone | 原 `/tmp/lane-rehearsal-1933/repo`；migration 后从已推分支恢复 clone `/tmp/lane-rehearsal-1933/work`（`--filter=blob:none --no-tags`，经 broker，`--branch fix/merge-rehearsal-b-20261221`）；两次 `git rev-parse --is-shallow-repository` 均 = `false` | PASS；未用 `--no-filter/--unshallow/--find-object`/批量 blob 比对 |
 | 凭据纪律 | 凭据经 capability broker helper；报告/日志/提交不含 token/secret/auth 值 | PASS |
 
 ## 2. 冲突预判（单支 vs beta pin）
@@ -74,6 +75,11 @@ Marker: `MERGE-REHEARSAL-B-DONE`（尚未声明 DONE）
   - **`rc=0`**；原文：`MERGE_GATE_BUILD_RC=0`、`MERGE_GATE_BUILD_CLASS=PASS`、`MERGE_GATE_VET_RC=0`、`MERGE_GATE_VET_CLASS=PASS`、`MERGE_GATE_RED_PACKETS:` 后 `(none)`、`MERGE_GATE=PASS`；`go build ./...` 0 lines，`go vet ./...` 0 lines。
   - 结果落盘：`/tmp/lane-rehearsal-1933/gate-baseline2.out`、`/tmp/lane-rehearsal-1933/gate-combined.out`、合并记录 `/tmp/lane-rehearsal-1933/combined-merges.txt`。
 - 组合外补充：`fix/merge-queue-bridgedb2-20261221` @`2c836c3` 与 `fix/reconciler-owner-wiring2` 单对 `git merge-tree` rc=0，但其自身仍为 WIP/红验收未结算，未纳入正式组合。
+- 组合树相关包定向测试（session migration 前在 `87ee8df` 上真跑；rc 原文）：
+  - `env GOCACHE=/tmp/lane-rehearsal-1933/gate-cache GOTMPDIR=/tmp/lane-rehearsal-1933/gate-tmp go test ./cmd/bridge -run '^TestReconcilerOwnerColdStartTickWritesRealRows$' -count=1` → `rc=0`，原文 `ok github.com/stickland1101/bridge/cmd/bridge 3.863s`。
+  - `env GOCACHE=/tmp/lane-rehearsal-1933/gate-cache GOTMPDIR=/tmp/lane-rehearsal-1933/gate-tmp go test ./internal/dash -run 'TestDBReadShadow|TestCollectorSnapshotExposesShadowAppliedFalse' -count=1` → `rc=0`，原文 `ok github.com/stickland1101/bridge/internal/dash 0.440s`。
+  - `python3 deploy/test_disk_retention_cron_install.py` → `rc=0`，原文 `Ran 8 tests in 0.565s ... OK`。
+  - `python3 deploy/test_disk_retention.py` → `rc=0`，原文 `Ran 10 tests in 6.573s ... OK`。
 - 说明：`scripts/merge-gate.sh` 当前语义是 `go build ./...` + `go vet ./...`，不跑全量 `go test`/gofmt/coverage；本预演**不冒充**全量测试或部署验证；各源支自身模块冒烟证据引用其报告/inbox，本路未逐支复跑。
 - 资源观察：首次冷 gocache 构建在现代c sqlite 等包耗时超过本路工具调用 5 分钟上限（后台构建完成并预热 cache；该次未取得 gate 结果）；预热后上方两次 gate 均为完整 rc=0。下一班请给 `merge-gate` 默认 30m 时间窗并复用 cache，勿用短工具超时硬切。
 
@@ -130,11 +136,12 @@ Marker: `MERGE-REHEARSAL-B-DONE`（尚未声明 DONE）
 6. **`/tmp/lane-*` 残留跨 lane 可见**：评分路径/隔离残留可能泄漏；池塌时 `preserve-isolation-warn` 亦提示旧 lease 隔离目录可能丢；建议后续统一回收/权限隔离。
 7. **全量 merge-tree 遍历耗时**：180+ refs 全量遍历超过工具 120–180s；本班改用当日 committerdate 过滤 + 每支 `timeout 15` 落盘，但历史老支覆盖不全；需批处理/并行/增量方案。
 8. **冷 gocache 整树门单次极慢**：共享 CPU 下首次现代c sqlite 编译使工具 5 分钟等待超时；建议发车 lane 使用默认 30m gate timeout 并跨 lane 复用 cache。
+9. **session migration 清空隔离工作区**：`2026-12-21T12:18:45Z` 控制面周期快照替代现捞，12:20 本地 `/tmp/lane-rehearsal-1933/{repo,comb}` 失去 `.git` 与全部文件，只留下 `.bridge-preserve/*/manifest.json` 与空 `work.patch`/`untracked.txt`；已按迁移提示从已推 checkpoint `8e7b982` 经 broker 重新 clone 到 `/tmp/lane-rehearsal-1933/work`（非 shallow）续作。原 gate/test 日志本地文件丢失，结果以已推 checkpoint 报告原文及本 session 实测输出为准，不伪造缺失文件。
 
 ## 7. 全流程节（资源 / 缺失处理 / 欠账入 PLAN）
 
 ### 7.1 碰过的资源
-- 本地隔离：`/tmp/lane-rehearsal-1933/repo`（broker clone，非 shallow）、`/tmp/lane-rehearsal-1933/comb`（detached 临时组合 worktree）、`pin-heads.txt`、`merge-tree-today.txt`、`merge-tree-all.txt`（不完整，仅留证）、`combined-merges.txt`、`gate-baseline2.out`、`gate-combined.out`、`gate-cache/`、`gate-tmp/`。
+- 本地隔离：原 `/tmp/lane-rehearsal-1933/repo`（broker clone，非 shallow）、`/tmp/lane-rehearsal-1933/comb`（detached 临时组合 worktree）、`pin-heads.txt`、`merge-tree-today.txt`、`merge-tree-all.txt`（不完整，仅留证）、`combined-merges.txt`、`gate-baseline2.out`、`gate-combined.out`、`gate-cache/`、`gate-tmp/`（以上除已推 checkpoint 报告外，均在 12:20 migration 中丢失）；恢复 clone `/tmp/lane-rehearsal-1933/work`（由已推 `8e7b982` 重建，非 shallow）及旧目录 `.bridge-preserve/0f643372`（空 patch/untracked 证据，未 apply）。
 - 远端：仅 `origin/fix/merge-rehearsal-b-20261221`（本支 checkpoint/final push）；**未碰** beta/main、未推其他源支、未删分支、未部署。
 - 只读查询：broker `ls-remote`/fetch/ls-tree/show/diff/merge-tree；lane-inbox 摘要；工作区状态；凭据值未落盘、未抄录。
 
@@ -145,6 +152,7 @@ Marker: `MERGE-REHEARSAL-B-DONE`（尚未声明 DONE）
 - 生产 `bridge.db`/inbox/spawn/delete 探针在 executor 缺失 → canary 保持 UNKNOWN；不把 fixture PASS 当生产 PASS。
 - `nightly-postsubmit` 仓库内报告缺失 → 不伪造报告；引用 lane-inbox 结算并把补报告列入 PLAN。
 - 仓库内无独立 `PLAN` 文件（`find . -maxdepth 2 -iname 'PLAN*'` 为空）→ 本报告 PLAN 节承接欠账，待 keeper 同步到 Muse 侧 PLAN。
+- migration 导致隔离 workspace `.git`/文件全失 → 不从头重做已完成的预演；先查 `insteadOf`/broker，再从已推 checkpoint `8e7b982` 重新 clone 到新隔离目录并核实非 shallow，报告/证据以已推提交为准；恢复失败才应如实 blocked 零写停。
 
 ### 7.3 PLAN 欠账
 - [ ] 建立权威 task/conversation-id → branch/head 映射；先闭合 `7544`、`7554` 与 `7552` race-b ref。
@@ -156,7 +164,8 @@ Marker: `MERGE-REHEARSAL-B-DONE`（尚未声明 DONE）
 - [ ] canary/部署侧补齐控制面 DB 五表、inbox、spawn、delete 探针证据；刷新 `4c29f40` → `53f7c50` 工件身份；在证据齐全前保持 UNKNOWN。
 - [ ] `nightly-postsubmit` 补仓库报告工件/固定证据引用。
 - [ ] 优化全量 merge-tree 批处理（过滤/超时/增量）与 merge-gate 冷 cache 复用策略。
-- [ ] 后续 lane 结算包含本次新问题（两套 fs 根、laneq 空、hostname 共享、/tmp 残留、清理 403）。
+- [ ] 后续 lane 结算包含本次新问题（两套 fs 根、laneq 空、hostname 共享、/tmp 残留、清理 403、session migration 清空隔离目录）。
+- [ ] 复盘 `2026-12-21T12:20Z` session migration 清空 `/tmp/lane-rehearsal-1933/{repo,comb}` 事件：证据/日志尽量及时落盘到可恢复位置或推送 checkpoint，减少仅本地证据丢失。
 
 ## 8. 纯报告/冒烟声明
 
@@ -166,4 +175,9 @@ Marker: `MERGE-REHEARSAL-B-DONE`（尚未声明 DONE）
 ## 9. 收尾边界与自核
 
 - 仅推本支 `fix/merge-rehearsal-b-20261221`；**不合 beta、不合 main、不推共享分支、不部署、不删源支**。
-- 完成后须做 `ls-remote` 自核：本支远端头 ≠ 基线 `53f7c50` 且独有提交数 > 0；打 `MERGE-REHEARSAL-B-DONE` marker 后再推送/lane_notify done。
+- 已执行/收尾自核：最终推送后 `ls-remote` 核对本支远端头 = 本支最终提交，≠ 基线 `53f7c50`，`git rev-list --count 53f7c50..HEAD` > 0；打 `MERGE-REHEARSAL-B-DONE` marker 后 `lane_notify done`。
+- 本次恢复：`8e7b982` 为已推 checkpoint2；迁移后在其上追加本 DONE 报告提交并仅推本支。
+
+## 10. Marker
+
+MERGE-REHEARSAL-B-DONE
