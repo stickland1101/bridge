@@ -1,0 +1,7 @@
+OK   [F2P-1] TestAcceptanceLegacyBudgetDoesNotCollapseSuspendCap -> fail (期望 fail)
+OK   [F2P-2] TestAcceptanceFreshIdleLeaseNotStarvedByStableBusyPreference -> fail (期望 fail)
+OK   [F2P-3] TestAcceptanceSequentialChooseCollapsesOntoColabH -> fail (期望 fail)
+OK   [PROBE-1] TestAcceptanceKaggleTakeoverWhenColabSaturated -> pass (期望 pass)
+OK   [PROBE-2] TestAcceptanceSharedPortHidesFreshLeaseFromPool -> pass (期望 pass)
+acceptance: 全部符合期望（mode=fail-first）
+FAILFIRST_RC=0

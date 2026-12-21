@@ -1,0 +1,49 @@
+== wiring2 ancestry and retained ref ==
+25067a6_ancestor_beta=0
+25067a6_ancestor_verify2=0
+wiring2_ref=25067a60c960e3f74fbde3c1eadc9ae9cfd61052	refs/heads/fix/reconciler-owner-wiring2-20261221
+== 7603 commit diff stat ==
+f5b66bd final: merge train next11 settled (MERGE-TRAIN-NEXT11-DONE)
+ reports/merge-train-next11-20261221.md | 188 ++++++++++++++++++++++-----------
+ 1 file changed, 127 insertions(+), 61 deletions(-)
+== 7610 commit diff stat ==
+5e481ed AUDIT-SAMPLE-7594-7599-DONE: independent sample audit report and evidence
+ reports/audit-sample-7594-7599-20261221.md         | 204 ++++++++++++++++++---
+ reports/audit-sample-7594-7599-20261221/PLAN.md    |   9 +
+ .../evidence/baseline_base_test_channel_cohere.log |  17 ++
+ .../baseline_base_test_gap005_loader_hook.log      |  57 ++++++
+ .../baseline_base_test_gap005_module_bedrock.log   |  50 +++++
+ ...baseline_base_test_gap005_production_wiring.log |  19 ++
+ .../baseline_base_test_gap005_registry.log         |  25 +++
+ .../evidence/control_plane_evidence.txt            |   7 +
+ .../evidence/gap87_credguard_after_git.log         |  56 ++++++
+ .../evidence/gap87_e2e.log                         |  14 ++
+ .../evidence/gap87_segments_results.txt            |   6 +
+ .../evidence/gap87_wrangler_http_smoke.txt         |  26 +++
+ .../evidence/gap88_gap036.log                      |  19 ++
+ .../evidence/gap88_http_e2e.log                    |  12 ++
+ .../evidence/gap88_segments_summary.txt            |   6 +
+ .../evidence/gap88_wrangler_http_smoke.txt         |  21 +++
+ .../evidence/remote_and_objects.txt                |  91 +++++++++
+ 17 files changed, 617 insertions(+), 22 deletions(-)
+== 7618 commit diff stat ==
+a03f6ba docs: investigation report for pool collapse on colab-h
+ reports/pool-collapse-colabh-20261221.md | 157 +++++++++++++++++++++++++++++++
+ 1 file changed, 157 insertions(+)
+== 7603 beta range tree / rollback ==
+tree 0e6496efdf16b1894a6dafd05da45039dc082983
+parent e6a6e07d86ba9f753751d3860c1ad217deb5aa2b
+parent 0fc2b2596ce80c23acae4e6845bef089a17be282
+author bridge-merge-train <bridge-merge-train@localhost> 1797861065 +0000
+committer bridge-merge-train <bridge-merge-train@localhost> 1797861065 +0000
+
+Merge remote-tracking branch 'origin/fix/merge-bridge-batch-fn-20261221' into beta-train
+0e6496efdf16b1894a6dafd05da45039dc082983
+== 7610 marker line 120 context ==
+## 3. 整树基线红灯独立复核
+
+在隔离解包快照上逐段执行 `node` / `node --test`（避免长链在 120s 工具超时；`npm run test:unit` 直接长链在 baseline 与 gap88 均曾触发 120s 超时，首个红灯 baseline 在 `test_channel_cohere` 处即出现 rc=1）：
+
+| 测试段（baseline `origin/beta` `1df6165`） | rc | 失败摘要 | gap87 同段 rc | gap88 同段 rc |
+|---|---|---|---|---|
+| `node tests/test_channel_cohere.mjs` | 1 | 6 passed / 1 failed；“only Cohere can serve rerank”，actual `[+33, 34]` | 1 | 1 |
