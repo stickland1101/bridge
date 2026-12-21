@@ -1,0 +1,11 @@
+== control-plane lane-inbox done receipts (read via workspace MCP; metadata only) ==
+/home/collin/.local/state/bridge/lane-inbox/audit-sample-7624-20261221/1-done-20261221T150151Z.json
+{"branch":"fix/audit-sample-7624-20261221","commit":"4865b98141004de0a31db65a9562762ca37d987b","external_id":"audit-sample-7624-20261221","host":"hcss-ecs-47d5","kind":"done","lane_id":"audit-sample-7624-20261221","marker":"AUDIT-SAMPLE-7624-DONE","seq":1,"trace":"37a43d4a","ts":"2026-12-21T15:01:51Z","v":1}
+/home/collin/.local/state/bridge/lane-inbox/audit-sample-7578-7595-20261221/2-done-20261221T135538Z.json
+{"branch":"fix/audit-sample-7578-7595-20261221","commit":"d806e50a62778e778dc8cc5f3f7a74419d5da802","external_id":"audit-sample-7578-7595-20261221","host":"hcss-ecs-47d5","kind":"done","lane_id":"audit-sample-7578-7595-20261221","marker":"AUDIT-SAMPLE-7578-7595-DONE","seq":2,"trace":"f8158bc5","ts":"2026-12-21T13:55:38Z","v":1}
+/home/collin/.local/state/bridge/lane-inbox/audit-sample-7587-7592-20261221/2-done-20261221T140516Z.json
+{"branch":"fix/audit-sample-7587-7592-20261221","commit":"637966a","external_id":"2ed2a3b2","host":"hcss-ecs-47d5","kind":"done","lane_id":"audit-sample-7587-7592-20261221","marker":"AUDIT-SAMPLE-7587-7592-DONE","seq":2,"trace":"2ed2a3b2","ts":"2026-12-21T14:05:16Z","v":1}
+/home/collin/.local/state/bridge/lane-inbox/audit-sample-7600-7617-20261221/3-done-20261221T142604Z.json
+{"branch":"fix/audit-sample-7600-7617-20261221","commit":"56b8219d306aeaf7175a445ff8cd0abeb2dbf77b","external_id":"audit-sample-7600-7617-20261221","host":"hcss-ecs-47d5","kind":"done","lane_id":"audit-sample-7600-7617-20261221","marker":"AUDIT-SAMPLE-7600-7617-DONE","seq":3,"trace":"19a01476","ts":"2026-12-21T14:26:04Z","v":1}
+== lane-inbox 7626 search ==
+No directory named audit-sample-7626* / audit-scope-env* in /home/collin/.local/state/bridge/lane-inbox listing; only fix-colab-audit-scope2-20261221 (7617) matches scope2.
