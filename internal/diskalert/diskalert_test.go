@@ -267,3 +267,34 @@ func TestReadRecoveryEventClosesWriter(t *testing.T) {
 		t.Fatalf("state = %s, want ok after the writer's own done: %+v", st.State, st)
 	}
 }
+
+func TestReadStatusRecoveryFallbackWithNoLaneEvent(t *testing.T) {
+	state := t.TempDir()
+	inbox := filepath.Join(state, "lane-inbox")
+	statusPath := filepath.Join(state, "disk-watermark-governor.json")
+	now := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	at := now.Add(-5 * time.Minute)
+	statusDoc(t, statusPath, at, `,"level":"ok","alert_event_kind":"done",`+
+		`"alert_recovery_fallback":true,`+
+		`"alert_event_at":`+strconv.FormatInt(at.Unix(), 10))
+
+	st := ReadConfig(Config{InboxRoot: inbox, StatusPath: statusPath, Now: now})
+	if st.State != StateOK || st.Source != "status-file-recovery" {
+		t.Fatalf("explicit recovery fallback must surface ok: %+v", st)
+	}
+}
+
+func TestReadPlainStatusDoneDoesNotInventRecovery(t *testing.T) {
+	state := t.TempDir()
+	inbox := filepath.Join(state, "lane-inbox")
+	statusPath := filepath.Join(state, "disk-watermark-governor.json")
+	now := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+	at := now.Add(-5 * time.Minute)
+	statusDoc(t, statusPath, at, `,"level":"ok","alert_event_kind":"done",`+
+		`"alert_event_at":`+strconv.FormatInt(at.Unix(), 10))
+
+	st := ReadConfig(Config{InboxRoot: inbox, StatusPath: statusPath, Now: now})
+	if st.State != StateNoData {
+		t.Fatalf("a plain status done with no lane event must stay no_data, got %+v", st)
+	}
+}

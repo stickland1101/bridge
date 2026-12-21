@@ -124,10 +124,15 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
   （已停跑）时 rc=1；`--status` 打印 heartbeat 年龄与日志尾部。这样“已安装但从未运行”
   不再显示为 OK。
 - **告警消费方**：`internal/diskalert` 只读消费 `disk-watermark-alerts` lane-inbox
-  事件（单真相源，不写第二套），`bridge snapshot` / dash `GET /api/keeper/snapshot`
-  的 `disk_alert` 输出 `state/freshness/age_s/free_gib/unacked`。缺失或不可读证据
-  为 `unknown` 且数值字段省略（绝不报 0）；超过 30 分钟的观测标 `stale` 但仍保留
-  `critical`，由 keeper 判读。
+  事件（单真相源，不写第二套），并按 `external_id` 聚合：一个 writer 的 done 不会
+  掩盖另一个仍 blocked 的 writer。`bridge snapshot` / dash `GET /api/keeper/snapshot`
+  的 `disk_alert` 输出 `state/freshness/age_s/free_gib/unacked`。writer 在磁盘回到
+  alert 水位以上时会写 `kind=done, marker=DISK-WATERMARK-RECOVERED` 自动关闭
+  episode；若关闭也写不进 lane，status 文件保留 `alert_recovery_fallback=true`。
+  `bridge snapshot -disk-alert-status`（默认 `<state>/disk-watermark-governor.json`）
+  读取该回退通道并与 lane 对账：lane 更新的观测优先，只有显式 fallback 证据才在
+  lane 缺证据时生效。缺失或不可读证据为 `unknown` 且数值字段省略（绝不报 0）；
+  超过 30 分钟的观测标 `stale` 但仍保留 `critical`，由 keeper 判读。
 - `deploy/docker/run-control-compose.sh` 与 `deploy/docker/run-control-docker.sh` 均调用
   `install.sh --enable`；只有显式设置 `BRIDGE_DISK_RETENTION_APPLY_ACK` 才同时安装
   `--apply`，且 ack 必须与 policy 一致。安装后的 `--check` 失败现在会**中止部署**（不再

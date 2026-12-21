@@ -203,7 +203,11 @@ func ReadConfig(cfg Config) Status {
 		case "done":
 			// A close event in the status file can clear a stale lane
 			// critical only when it is strictly newer than the lane event.
-			if out.State == StateCritical && (!laneAtOK || status.at.After(laneAt)) {
+			// With no lane event at all it applies only when the writer
+			// explicitly says the close itself fell back to the status file.
+			newer := !laneAtOK || status.at.After(laneAt)
+			if newer && (out.State == StateCritical ||
+				(status.recoveryFallback && !view.Present)) {
 				applyStatus(&out, status, now, false, &errs)
 			}
 		}
@@ -292,14 +296,15 @@ type statusFields struct {
 }
 
 type statusEvidence struct {
-	present   bool
-	kind      string
-	fallback  bool
-	at        time.Time
-	atOK      bool
-	freeBytes *int64
-	freeGiB   *float64
-	level     string
+	present          bool
+	kind             string
+	fallback         bool
+	recoveryFallback bool
+	at               time.Time
+	atOK             bool
+	freeBytes        *int64
+	freeGiB          *float64
+	level            string
 }
 
 // readStatusFile reads the writer status document. Both shapes are accepted:
@@ -345,6 +350,7 @@ func readStatusFile(path string) (statusEvidence, []string) {
 	ev.freeBytes = doc.DiskFreeBytes
 	ev.freeGiB = doc.DiskFreeGiB
 	ev.fallback = doc.AlertFallback
+	ev.recoveryFallback = doc.AlertRecoveryFallback
 	ev.kind = doc.AlertEventKind
 	if ev.kind == "" {
 		switch {
