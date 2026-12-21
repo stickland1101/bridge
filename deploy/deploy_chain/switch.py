@@ -41,9 +41,12 @@ from .common import (
     which,
     write_json,
 )
+from .dbsnap import restore_db_snapshot, verify_db_snapshot
 from .images import image_smoke_checks
 from .preflight import preflight_checks
 from .snapshot import collect_snapshot, verify_snapshot_files
+
+DEFAULT_CONTROL_DB = Path("/home/collin/.local/state/bridge/bridge.db")
 
 
 def compose_base(compose: Path, control_env: Path | None) -> list[str]:
@@ -202,11 +205,54 @@ def rollback_containers(
     execute: bool,
     force: bool = False,
     health_timeout: float = 180,
+    db_target: Path | None = None,
 ) -> None:
     verify_snapshot_files(snapshot, repo_root, force=force)
     docker = which("docker") or "docker"
     compose_is_control = "compose.control" in compose.name
     base = compose_base(compose, control_env if compose_is_control else None)
+    db_meta = snapshot.get("db_snapshot")
+    if isinstance(db_meta, dict) and db_meta.get("snapshot_path"):
+        verify_db_snapshot(db_meta)
+        target_db = Path(db_target).expanduser() if db_target else None
+        if execute:
+            # Restore the old DB only after the writers being replaced are
+            # stopped, and before any old-binary container is started again.
+            stop_services = []
+            for svc in services:
+                container = SERVICE_CONTAINERS.get(svc)
+                if not container:
+                    continue
+                snap = (snapshot.get("containers") or {}).get(container) or {}
+                if snap.get("exists", True):
+                    stop_services.append(svc)
+            if stop_services:
+                run_cmd(base + ["stop", *stop_services], check=False)
+            rec = restore_db_snapshot(
+                db_meta,
+                target_db or db_meta.get("source_path"),
+                execute=True,
+                force=force,
+            )
+            print(
+                "[deploy-chain] DB_ROLLBACK_OK "
+                f"target={rec['target_path']} schema_version={rec['restored_schema_version']} "
+                f"integrity={rec['restored_integrity']} sha256={rec['restored_sha256']}",
+                flush=True,
+            )
+        else:
+            rec = restore_db_snapshot(
+                db_meta,
+                target_db or db_meta.get("source_path"),
+                execute=False,
+                force=force,
+            )
+            print(
+                "[deploy-chain] DRY-RUN: restore-db "
+                f"target={rec['target_path']} snapshot={rec['snapshot_path']} "
+                f"schema={rec['schema_version']} sha256={rec['sha256']}",
+                flush=True,
+            )
     for service in reversed(services):
         container = SERVICE_CONTAINERS.get(service)
         if not container:
@@ -257,6 +303,24 @@ def run_switch(args) -> int:
     image_env = _image_env(args, compose_is_control, short)
 
     checks = Checks()
+    db_explicit = False
+    db_path: Path | None = None
+    if not getattr(args, "no_db_snapshot", False):
+        if getattr(args, "db", None):
+            db_path = Path(args.db).expanduser()
+            db_explicit = True
+        elif compose_is_control:
+            db_path = DEFAULT_CONTROL_DB
+        if db_path is not None and not db_path.is_file():
+            checks.add(
+                "db-snapshot",
+                False,
+                f"database not found: {db_path}",
+                fatal=db_explicit,
+            )
+            if db_explicit:
+                return emit("switch", checks, json_out=args.json)
+            db_path = None
     if compose_is_control:
         checks.add("control-env-exists", control_env.is_file(), str(control_env))
     else:
@@ -335,16 +399,48 @@ def run_switch(args) -> int:
         run_cmd([docker, "pull", ref], timeout=args.timeout * 20)
         checks.add(f"pulled:{ref}", True, "immutable tag")
 
+    db_snapshot_path = None
+    if db_path is not None:
+        if snapshot_path is not None:
+            db_snapshot_path = snapshot_path.parent / (db_path.name + ".snapshot")
+        else:
+            db_snapshot_path = new_run_dir(default_state_dir(args.state_dir), "switch-db") / (
+                db_path.name + ".snapshot"
+            )
+    manifest_path = Path(args.manifest).expanduser() if getattr(args, "manifest", None) else None
+    manifest_out = (
+        Path(args.manifest_out).expanduser()
+        if getattr(args, "manifest_out", None)
+        else (snapshot_path.parent / "rollback-manifest.json" if manifest_path and snapshot_path else None)
+    )
     snapshot = collect_snapshot(
         containers=[SERVICE_CONTAINERS[s] for s in services if s in SERVICE_CONTAINERS],
         compose_path=compose,
         files=[compose] + ([control_env] if compose_is_control else [relay_env]),
         docker=docker,
         order=services,
+        db_path=db_path,
+        db_snapshot_path=db_snapshot_path,
+        manifest_path=manifest_path,
+        manifest_out=manifest_out,
     )
     if snapshot_path is not None:
         write_json(snapshot_path, snapshot)
     checks.add("snapshot", True, str(snapshot_path) if snapshot_path else "in memory")
+    if snapshot.get("db_snapshot"):
+        meta = snapshot["db_snapshot"]
+        checks.add(
+            "db-snapshot",
+            True,
+            f"path={meta['snapshot_path']} schema={meta['schema_version']} "
+            f"integrity={meta['integrity']} sha256={meta['sha256']} wal_consistent=true",
+        )
+        if meta.get("rollback_manifest"):
+            checks.add("db-snapshot-manifest", True, str(meta["rollback_manifest"]["path"]))
+    elif getattr(args, "no_db_snapshot", False):
+        checks.add("db-snapshot", True, "skipped by --no-db-snapshot (escape hatch)", fatal=False)
+    else:
+        checks.add("db-snapshot", True, "database absent; nothing to snapshot", fatal=False)
 
     base = compose_base(compose, control_env if compose_is_control else None)
     switched: list[str] = []
@@ -414,7 +510,21 @@ def run_rollback(args) -> int:
     control_env = Path(args.control_env)
     if not control_env.is_absolute():
         control_env = repo_root / control_env
-    checks.add("execute", args.execute, "dry-run" if not args.execute else "rollback will run")
+    checks.add(
+        "execute",
+        True,
+        "dry-run (no DB/container mutation)" if not args.execute else "rollback will run",
+        fatal=False,
+    )
+    db_target = Path(args.db).expanduser() if getattr(args, "db", None) else None
+    db_meta = snapshot.get("db_snapshot")
+    if isinstance(db_meta, dict) and db_meta.get("snapshot_path"):
+        checks.add(
+            "db-snapshot",
+            True,
+            f"snapshot={db_meta['snapshot_path']} schema={db_meta.get('schema_version')} "
+            f"sha256={db_meta.get('sha256')}",
+        )
     if not args.execute:
         try:
             verify_snapshot_files(snapshot, repo_root, force=args.force)
@@ -430,6 +540,7 @@ def run_rollback(args) -> int:
             execute=False,
             force=args.force,
             health_timeout=args.health_timeout,
+            db_target=db_target,
         )
         return emit("rollback", checks, json_out=args.json)
     if not args.yes:
@@ -444,6 +555,7 @@ def run_rollback(args) -> int:
             execute=True,
             force=args.force,
             health_timeout=args.health_timeout,
+            db_target=db_target,
         )
         checks.add("rollback", True, f"restored {services}")
     except ChainError as exc:

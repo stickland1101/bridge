@@ -25,6 +25,11 @@ from .common import (
     which,
     write_json,
 )
+from .dbsnap import (
+    load_manifest_context,
+    snapshot_sqlite_db,
+    write_rollback_manifest,
+)
 
 
 def container_snapshot(docker: str, name: str) -> dict:
@@ -80,6 +85,10 @@ def collect_snapshot(
     files: list[Path],
     docker: str | None = None,
     order: list[str] | None = None,
+    db_path: Path | None = None,
+    db_snapshot_path: Path | None = None,
+    manifest_path: Path | None = None,
+    manifest_out: Path | None = None,
 ) -> dict:
     docker = docker or which("docker")
     data = {
@@ -96,6 +105,25 @@ def collect_snapshot(
         raise ChainError("docker not found; cannot snapshot containers")
     for name in containers:
         data["containers"][name] = container_snapshot(docker, name)
+    if db_path is not None:
+        db_path = Path(db_path).expanduser()
+        if not db_path.is_file():
+            raise ChainError(f"database not found for pre-deploy snapshot: {db_path}")
+        if db_snapshot_path is None:
+            db_snapshot_path = Path(str(compose_path)).resolve().parent / (
+                db_path.name + ".snapshot"
+            )
+        meta = snapshot_sqlite_db(db_path, db_snapshot_path)
+        if manifest_path is not None:
+            meta["manifest_context"] = load_manifest_context(manifest_path)
+            if manifest_out is not None:
+                meta["rollback_manifest"] = write_rollback_manifest(
+                    manifest_path, meta, manifest_out
+                )
+                # Keep the top-level context compact; full copy lives in
+                # rollback_manifest.path, preserving known_good + fivepiece.
+                meta["manifest_context"]["rollback_manifest"] = meta["rollback_manifest"]["path"]
+        data["db_snapshot"] = meta
     return data
 
 
@@ -109,6 +137,10 @@ def run_snapshot(args) -> int:
         if args.containers
         else list(SERVICE_CONTAINERS.values())
     )
+    container_set = set(containers)
+    switch_order = [
+        svc for svc, container in SERVICE_CONTAINERS.items() if container in container_set
+    ]
     repo_root = Path(args.repo_root).resolve()
     compose = Path(args.compose)
     if not compose.is_absolute():
@@ -118,15 +150,45 @@ def run_snapshot(args) -> int:
         p = Path(raw).expanduser()
         files.append(p if p.is_absolute() else repo_root / p)
     try:
+        db_path = Path(args.db).expanduser() if getattr(args, "db", None) else None
+        db_snapshot_path = (
+            Path(args.db_snapshot).expanduser()
+            if getattr(args, "db_snapshot", None)
+            else (out.parent / "bridge.db.snapshot" if db_path else None)
+        )
+        manifest_path = Path(args.manifest).expanduser() if getattr(args, "manifest", None) else None
+        manifest_out = (
+            Path(args.manifest_out).expanduser()
+            if getattr(args, "manifest_out", None)
+            else (out.parent / "rollback-manifest.json" if manifest_path else None)
+        )
         data = collect_snapshot(
             containers=containers,
             compose_path=compose,
             files=files,
             docker=which("docker"),
-            order=list(SERVICE_CONTAINERS.keys()),
+            order=switch_order,
+            db_path=db_path,
+            db_snapshot_path=db_snapshot_path,
+            manifest_path=manifest_path,
+            manifest_out=manifest_out,
         )
         write_json(out, data)
         checks.add("snapshot-written", True, str(out))
+        if db_path:
+            meta = data["db_snapshot"]
+            checks.add(
+                "db-snapshot",
+                True,
+                f"path={meta['snapshot_path']} schema={meta['schema_version']} "
+                f"integrity={meta['integrity']} sha256={meta['sha256']}",
+            )
+            if meta.get("rollback_manifest"):
+                checks.add(
+                    "db-snapshot-manifest",
+                    True,
+                    str(meta["rollback_manifest"]["path"]),
+                )
     except ChainError as exc:
         checks.add("snapshot", False, str(exc))
     return emit(

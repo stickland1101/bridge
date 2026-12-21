@@ -55,6 +55,13 @@ python3 deploy/deploy-chain.py --help
    compose/对应 env 文件/broker 配置哈希未漂移。
 8. **回滚顺序是切换顺序的反向。** 每个服务切换后立即健康门禁；任一失败自动
    回滚已切换服务，并再次跑 mcp-relay live 校验。
+9. **DB 迁移前必须有 WAL 一致性快照。** `bridge.db` 的 schema v9/v10 是
+   forward-only，旧二进制打开新库会 `schema_newer` 降级；控制面 switch 在
+   停任何服务前用 SQLite online backup 抓取 `bridge.db`（含未 checkpoint
+   的 WAL 帧，写入 `0600` 单文件），把 `known_good` 与五件套组件占位原样
+   写入 `rollback-manifest.json`，并只在 `rollback.db_snapshot` 增加指针。
+   回滚时先停新服务、原子恢复旧 DB 与清理 `-wal/-shm`、再按反向启动旧容器。
+   紧急跳过自动快照只能显式 `switch --no-db-snapshot`（记录 WARN 级检查项）。
 
 ## 阶段与命令
 
@@ -162,7 +169,12 @@ python3 deploy/deploy-chain.py switch --candidate <beta-sha> --execute --yes \
 2. `drain_check`：从 dash `/api/state?full=1` 读 overview.sessions，超过
    `--max-live` 就等待；读不到即失败（不猜 0）；
 3. **先 pull** 所有需要的不可变镜像；
-4. 写 sanitized snapshot（容器镜像、mounts、env 名/hash、文件 hash）；
+4. 写 sanitized snapshot（容器镜像、mounts、env 名/hash、文件 hash）+ 对
+   `bridge.db` 做 SQLite online backup（WAL 一致性、`PRAGMA integrity_check`
+   校验、sha256/size/schema_version 记录；控制面默认路径
+   `/home/collin/.local/state/bridge/bridge.db`，可用 `--db` 覆盖）；
+   传 `--manifest <candidate.json> --manifest-out <path>` 时同时写出保留
+   `known_good` 与五件套占位的 rollback manifest；
 5. 按下面顺序逐个 `docker compose up -d --no-deps --force-recreate <svc>`，
    每个都等 healthy 并做服务探针，成功后才动下一个：
 
@@ -181,7 +193,9 @@ python3 deploy/deploy-chain.py switch --candidate <beta-sha> --execute --yes \
    | 11 | transcript-sync | 转录同步 |
 
 6. 任一服务失败：按已切换服务的**反向顺序**回滚到 snapshot 镜像，等待
-   healthy，并重新校验 mcp-relay。`--no-rollback-on-fail` 只用于调试。
+   healthy，并重新校验 mcp-relay。若 snapshot 含 `db_snapshot`，回滚会在
+   重启任何旧容器前先停已切换服务、恢复旧 `bridge.db`。`--no-rollback-on-fail`
+   只用于调试。
 
 容器不存在时默认跳过；`--include-missing` 才创建（例如首次启用 broker
 profile）。
@@ -236,9 +250,24 @@ python3 deploy/deploy-chain.py rollback \
   --execute --yes
 ```
 
-回滚前校验 compose/对应 env 文件/broker 配置哈希与快照一致；漂移则拒绝（
-`--force` 才继续）。按 snapshot 的切换顺序反向恢复旧镜像；旧容器原本不存在
-的服务会 `docker compose rm -sf`。不 prune 镜像，保留再次回滚的能力。
+回滚前校验 compose/对应 env 文件/broker 配置哈希与快照一致，并校验
+`db_snapshot` 文件 sha256/size/schema_version/integrity；漂移则拒绝（
+`--force` 才继续）。若 snapshot 含 DB 快照，先停对应服务、原子恢复旧
+`bridge.db`（当前库改名保存为 `bridge.db.pre-restore-*`，清理旧 `-wal/-shm`），
+再按 snapshot 的切换顺序反向恢复旧镜像；旧容器原本不存在的服务会
+`docker compose rm -sf`。不 prune 镜像，保留再次回滚的能力。
+
+也可脱离容器单独快照/回滚控制面 DB：
+
+```bash
+python3 deploy/db-snapshot.py snapshot --db /path/bridge.db \
+  --out /path/run/bridge.db.snapshot \
+  --manifest reports/candidate-manifest.json \
+  --manifest-out /path/run/rollback-manifest.json
+
+python3 deploy/db-snapshot.py restore --meta /path/run/bridge.db.snapshot.json \
+  --db /path/bridge.db --execute --yes
+```
 
 ## 文件布局
 
@@ -248,10 +277,13 @@ deploy/deploy_chain/common.py       # Checks/命令执行/脱敏/状态目录
 deploy/deploy_chain/promote.py      # 提升门禁 + fast-forward push
 deploy/deploy_chain/images.py       # registry manifest + docker smoke
 deploy/deploy_chain/preflight.py    # compose/relay/mcp/broker/权限预检
-deploy/deploy_chain/snapshot.py     # sanitized 快照
+deploy/deploy_chain/snapshot.py     # sanitized 快照 + DB 快照联动
+deploy/deploy_chain/dbsnap.py       # SQLite WAL 一致快照/校验/回滚 + manifest 指针
+deploy/db-snapshot.py               # 独立 DB 快照/回滚 CLI
 deploy/deploy_chain/switch.py       # 排空/拉取/按序切换/自动回滚
 deploy/deploy_chain/backtest.py     # 部署后回测清单
 deploy/test_deploy_chain.py         # 离线单测（不依赖 docker/网络）
+deploy/test_db_snapshot_rollback.py # DB 快照/回滚回归单测
 ```
 
 ## 已知边界 / 后续

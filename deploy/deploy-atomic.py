@@ -63,6 +63,16 @@ def _load_local(name: str, filename: str):
 DM = _load_local("deploy_manifest_atomic", "deploy-manifest.py")
 MC = _load_local("manifest_compare_atomic", "manifest_compare.py")
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from deploy_chain.dbsnap import (  # noqa: E402
+    load_manifest_context,
+    read_db_snapshot_meta,
+    restore_db_snapshot,
+    snapshot_sqlite_db,
+    verify_db_snapshot,
+)
+
 
 class Redactor:
     def __init__(self) -> None:
@@ -367,10 +377,13 @@ def run_command(command: str, timeout: float, redactor: Redactor, *,
 
 
 def capture_rollback_point(previous_manifest: str | None, observe_dir: str,
-                           baseline_data: dict | None, env: dict | None) -> dict:
+                           baseline_data: dict | None, env: dict | None,
+                           *, db_path: str | None = None,
+                           db_snapshot_path: str | None = None,
+                           manifest_path: str | None = None) -> dict:
     if previous_manifest:
-        return DM.build_rollback_point(previous_manifest)
-    if baseline_data is not None:
+        point = DM.build_rollback_point(previous_manifest)
+    elif baseline_data is not None:
         raw = json.dumps(baseline_data, ensure_ascii=False, sort_keys=True).encode("utf-8")
         point = {
             "point_version": 1,
@@ -398,25 +411,62 @@ def capture_rollback_point(previous_manifest: str | None, observe_dir: str,
                 {k: item.get(k) for k in ("name", "source", "hash")}
                 for item in cfg["keys"] if isinstance(item, dict)
             ]
-        return point
-    obs = observe_manifest(observe_dir, release_id="previous-observed", env=env)
-    raw = json.dumps({k: obs[k] for k in ("components", "config")},
-                     ensure_ascii=False, sort_keys=True).encode("utf-8")
-    return {
-        "point_version": 1,
-        "captured_at": now_utc(),
-        "previous_manifest": None,
-        "previous_manifest_sha256": sha256_bytes(raw),
-        "previous_release_id": obs["release_id"],
-        "previous_known_good": None,
-        "previous_components": obs["components"],
-        "previous_config_keys": obs["config"]["keys"],
-        "status": "OK" if obs["components"] else UNKNOWN,
-    }
+    else:
+        obs = observe_manifest(observe_dir, release_id="previous-observed", env=env)
+        raw = json.dumps({k: obs[k] for k in ("components", "config")},
+                         ensure_ascii=False, sort_keys=True).encode("utf-8")
+        point = {
+            "point_version": 1,
+            "captured_at": now_utc(),
+            "previous_manifest": None,
+            "previous_manifest_sha256": sha256_bytes(raw),
+            "previous_release_id": obs["release_id"],
+            "previous_known_good": None,
+            "previous_components": obs["components"],
+            "previous_config_keys": obs["config"]["keys"],
+            "status": "OK" if obs["components"] else UNKNOWN,
+        }
+    if db_path and point.get("status") == "OK":
+        try:
+            snapshot_path = db_snapshot_path or (
+                str(Path(previous_manifest).parent / "bridge.db.snapshot")
+                if previous_manifest else str(Path(db_path).with_suffix(".snapshot"))
+            )
+            meta = snapshot_sqlite_db(db_path, snapshot_path)
+            if manifest_path:
+                meta["manifest_context"] = load_manifest_context(manifest_path)
+            point["db_snapshot"] = meta
+        except Exception as exc:  # noqa: BLE001 - missing DB fails closed before apply
+            point = {
+                "point_version": 1,
+                "captured_at": now_utc(),
+                "status": UNKNOWN,
+                "reason": f"db snapshot failed: {exc}",
+            }
+    return point
 
 
-def execute_rollback(args, request: dict, redactor: Redactor, state_path: Path | None) -> dict:
+def execute_rollback(args, request: dict, redactor: Redactor, state_path: Path | None,
+                     rollback_point: dict | None = None) -> dict:
     dry_run = bool(getattr(args, "rollback_dry_run", False) or getattr(args, "dry_run", False))
+    db_restore = None
+    db_meta = (rollback_point or {}).get("db_snapshot")
+    if not isinstance(db_meta, dict) and getattr(args, "db_snapshot_meta", ""):
+        try:
+            db_meta = read_db_snapshot_meta(args.db_snapshot_meta)
+        except Exception as exc:  # noqa: BLE001
+            return {"attempted": True, "ok": False, "dry_run": dry_run,
+                    "command": "db-rollback", "reason": f"db snapshot metadata unreadable: {exc}",
+                    "duration_ms": 0}
+    if isinstance(db_meta, dict) and db_meta.get("snapshot_path"):
+        try:
+            verify_db_snapshot(db_meta)
+            db_target = getattr(args, "db_path", "") or db_meta.get("source_path")
+            db_restore = restore_db_snapshot(db_meta, db_target, execute=not dry_run)
+        except Exception as exc:  # noqa: BLE001 - fail closed before touching other artifacts
+            return {"attempted": True, "ok": False, "dry_run": dry_run,
+                    "command": "db-rollback",
+                    "reason": f"db rollback failed: {exc}", "duration_ms": 0}
     request_path = (state_path.parent if state_path else Path(tempfile.gettempdir())) / \
         f"rollback-request-{request.get('release_id', 'unknown')}.json"
     try:
@@ -443,14 +493,20 @@ def execute_rollback(args, request: dict, redactor: Redactor, state_path: Path |
         manifest = args.rollback_manifest or ""
         script = Path(args.sync_script)
         if not manifest:
-            return {"attempted": True, "ok": False, "dry_run": dry_run,
-                    "command": "sync-acp-remote-rollback",
-                    "reason": "rollback manifest not configured (--rollback-manifest)",
-                    "duration_ms": 0}
+            rec = {"attempted": True, "ok": False, "dry_run": dry_run,
+                   "command": "sync-acp-remote-rollback",
+                   "reason": "rollback manifest not configured (--rollback-manifest)",
+                   "duration_ms": 0}
+            if db_restore is not None:
+                rec["db_restore"] = db_restore
+            return rec
         if not script.is_file():
-            return {"attempted": True, "ok": False, "dry_run": dry_run,
-                    "command": "sync-acp-remote-rollback", "manifest": manifest,
-                    "reason": f"rollback dependency missing: {script}", "duration_ms": 0}
+            rec = {"attempted": True, "ok": False, "dry_run": dry_run,
+                   "command": "sync-acp-remote-rollback", "manifest": manifest,
+                   "reason": f"rollback dependency missing: {script}", "duration_ms": 0}
+            if db_restore is not None:
+                rec["db_restore"] = db_restore
+            return rec
         argv = [sys.executable, str(script), "--rollback", manifest,
                 "--docker", args.docker]
         if dry_run:
@@ -460,16 +516,22 @@ def execute_rollback(args, request: dict, redactor: Redactor, state_path: Path |
         code, out, err, timed_out, dur = run_command(
             cmd, args.rollback_timeout, redactor, env_extra=env_extra)
     if timed_out:
-        return {"attempted": True, "ok": False, "dry_run": dry_run,
-                "command": label, "exit_code": code,
-                "reason": f"rollback timed out after {args.rollback_timeout:g}s",
-                "duration_ms": dur, "stdout": out, "stderr": err}
+        rec = {"attempted": True, "ok": False, "dry_run": dry_run,
+               "command": label, "exit_code": code,
+               "reason": f"rollback timed out after {args.rollback_timeout:g}s",
+               "duration_ms": dur, "stdout": out, "stderr": err}
+        if db_restore is not None:
+            rec["db_restore"] = db_restore
+        return rec
     reason = "rollback dry-run ok" if (dry_run and code == 0) else (
         "rollback ok" if code == 0 else f"rollback exit={code}: {redactor.clip(err or out, 800)}")
-    return {"attempted": True, "ok": code == 0, "dry_run": dry_run,
-            "command": label, "exit_code": code, "reason": reason,
-            "duration_ms": dur, "stdout": out, "stderr": err,
-            "manifest": getattr(args, "rollback_manifest", "") or None}
+    rec = {"attempted": True, "ok": code == 0, "dry_run": dry_run,
+           "command": label, "exit_code": code, "reason": reason,
+           "duration_ms": dur, "stdout": out, "stderr": err,
+           "manifest": getattr(args, "rollback_manifest", "") or None}
+    if db_restore is not None:
+        rec["db_restore"] = db_restore
+    return rec
 
 
 def _has_opt(argv: list[str], name: str) -> bool:
@@ -675,7 +737,7 @@ def cmd_run(args, redactor: Redactor) -> int:
         steps = [
             "validate_target=" + target["status"],
             "drift_check_observed_vs_baseline" if args.baseline else "drift_check=skipped",
-            "capture_rollback_point",
+            "capture_rollback_point" + (" (with DB snapshot)" if getattr(args, "db_path", "") and not getattr(args, "no_db_snapshot", False) else ""),
             "apply",
             "readback_observed_vs_target",
             "invoke_canary_gate (no probe reimplementation)",
@@ -738,14 +800,23 @@ def cmd_run(args, redactor: Redactor) -> int:
         steps.append("drift_check=PASS")
 
     if not st.get("rollback_point"):
-        point = capture_rollback_point(args.previous_manifest, args.observe_dir,
-                                       baseline_data, os.environ)
+        db_path = None if getattr(args, "no_db_snapshot", False) else (getattr(args, "db_path", "") or None)
+        db_snapshot_path = getattr(args, "db_snapshot", "") or None
+        if db_path and not db_snapshot_path:
+            db_snapshot_path = str(state_path.parent / (Path(db_path).name + ".snapshot"))
+        point = capture_rollback_point(
+            args.previous_manifest, args.observe_dir, baseline_data, os.environ,
+            db_path=db_path, db_snapshot_path=db_snapshot_path,
+            manifest_path=args.manifest,
+        )
         if point.get("status") != "OK":
             _state_update(st, PHASE_STOPPED_UNKNOWN, UNKNOWN, state_path,
                           rollback_point=point, reason="rollback point unavailable")
             res = result_for_state(st, steps + ["rollback_point=UNKNOWN"])
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 2
+        if getattr(args, "no_db_snapshot", False) and getattr(args, "db_path", ""):
+            steps.append("db_snapshot=skipped(escape_hatch)")
         _state_update(st, PHASE_PRECHECK_PASSED, DRY_RUN, state_path,
                       rollback_point=point, drift=drift, target_sha256=target.get("manifest_sha256"))
         steps.append("capture_rollback_point=OK")
@@ -771,7 +842,7 @@ def cmd_run(args, redactor: Redactor) -> int:
                        "action": "rollback after apply failure",
                        "dry_run": bool(args.rollback_dry_run),
                        "manifest": args.rollback_manifest or "", "apply": st["apply"]}
-            rec = execute_rollback(args, request, redactor, state_path)
+            rec = execute_rollback(args, request, redactor, state_path, st.get("rollback_point"))
             _state_update(st, PHASE_ROLLED_BACK if rec.get("ok") else PHASE_ROLLBACK_FAILED,
                           FAIL, state_path, rollback=rec,
                           reason="apply failed; rollback " + ("ok" if rec.get("ok") else "failed"))
@@ -807,7 +878,7 @@ def cmd_run(args, redactor: Redactor) -> int:
                    "action": "rollback after post-apply readback FAIL",
                    "dry_run": bool(args.rollback_dry_run),
                    "manifest": args.rollback_manifest or "", "readback": rb}
-        rec = execute_rollback(args, request, redactor, state_path)
+        rec = execute_rollback(args, request, redactor, state_path, st.get("rollback_point"))
         _state_update(st, PHASE_ROLLED_BACK if rec.get("ok") else PHASE_ROLLBACK_FAILED,
                       FAIL, state_path, readback=rb, rollback=rec,
                       reason="readback FAIL; rollback " + ("ok" if rec.get("ok") else "failed"))
@@ -842,7 +913,7 @@ def cmd_run(args, redactor: Redactor) -> int:
                        "action": "rollback after canary FAIL",
                        "dry_run": bool(args.rollback_dry_run),
                        "manifest": args.rollback_manifest or "", "canary": st["canary"]}
-            rec = execute_rollback(args, request, redactor, state_path)
+            rec = execute_rollback(args, request, redactor, state_path, st.get("rollback_point"))
             steps.append("rollback=" + ("ok" if rec.get("ok") else "failed"))
         _state_update(st, PHASE_ROLLED_BACK if rec.get("ok") else PHASE_ROLLBACK_FAILED,
                       FAIL, state_path, canary=st["canary"], rollback=rec,
@@ -885,6 +956,8 @@ def build_parser() -> argparse.ArgumentParser:
     rb = sub.add_parser("rollback", help="run rollback hook (optionally --dry-run)")
     rb.add_argument("--rollback-manifest", default="")
     rb.add_argument("--rollback-cmd", default=os.environ.get("DEPLOY_ATOMIC_ROLLBACK_CMD", ""))
+    rb.add_argument("--db-path", default="", help="override target bridge.db for --db-snapshot-meta")
+    rb.add_argument("--db-snapshot-meta", default="", help="DB snapshot metadata JSON to restore")
     rb.add_argument("--sync-script", default=str(DEFAULT_SYNC_SCRIPT))
     rb.add_argument("--docker", default=os.environ.get("DEPLOY_ATOMIC_DOCKER", "docker"))
     rb.add_argument("--dry-run", action="store_true")
@@ -909,6 +982,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--canary-timeout", type=float, default=300.0)
     run.add_argument("--rollback-manifest", default="")
     run.add_argument("--rollback-cmd", default=os.environ.get("DEPLOY_ATOMIC_ROLLBACK_CMD", ""))
+    run.add_argument("--db-path", default="", help="bridge.db to WAL-snapshot before apply and restore on rollback")
+    run.add_argument("--db-snapshot", default="", help="destination DB snapshot path (default under state dir)")
+    run.add_argument("--no-db-snapshot", action="store_true", help="escape hatch: skip DB snapshot")
     run.add_argument("--sync-script", default=str(DEFAULT_SYNC_SCRIPT))
     run.add_argument("--docker", default=os.environ.get("DEPLOY_ATOMIC_DOCKER", "docker"))
     run.add_argument("--rollback-dry-run", action="store_true")

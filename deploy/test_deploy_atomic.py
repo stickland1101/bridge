@@ -14,6 +14,7 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -120,7 +121,8 @@ print("ROLLBACK_OK", flush=True)
                     extra: list[str] | None = None,
                     apply_cmd: str | None = None,
                     target: Path | None = None,
-                    env: dict | None = None):
+                    env: dict | None = None,
+                    rollback_dry_run: bool = True):
         args = [
             "run",
             "--manifest", str(target or self.target),
@@ -131,10 +133,11 @@ print("ROLLBACK_OK", flush=True)
             "--apply-cmd", apply_cmd or f"{shlex.quote(sys.executable)} {shlex.quote(str(self.apply))}",
             "--canary-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(str(canary or self._canary_script('ok.py', 'import sys\nsys.exit(0)\n')))}",
             "--rollback-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(str(self.rollback))}",
-            "--rollback-dry-run",
             "--known-good-pointer", str(self.pointer),
             "--canary-timeout", "10",
         ]
+        if rollback_dry_run:
+            args.append("--rollback-dry-run")
         if extra:
             args.extend(extra)
         return self._run(*args, env=env)
@@ -207,6 +210,20 @@ shutil.copytree({str(self.new_obs)!r}, root)
         self.assertEqual(self._counter(self.rollback_counter), 0)
         self.assertEqual(self._counter(self.canary_counter), 0)
         self.assertFalse(self.pointer.exists())
+
+    def test_no_db_snapshot_escape_hatch_skips_db_and_records_warning(self):
+        canary = self._canary_script("canary_fail.py", "import sys\nsys.exit(1)\n")
+        missing_db = self.tmp / "there-is-no-bridge.db"
+        code, data, stdout, stderr = self._run_atomic(
+            canary,
+            extra=["--db-path", str(missing_db), "--no-db-snapshot"],
+        )
+        self.assertEqual(code, 1, stdout + stderr)
+        self.assertEqual(data["phase"], "rolled_back")
+        self.assertIn("db_snapshot=skipped(escape_hatch)", data["steps"])
+        self.assertNotIn("db_snapshot", data["rollback_point"])
+        self.assertEqual(self._counter(self.apply_counter), 1)
+        self.assertEqual(self._counter(self.rollback_counter), 1)
 
     def test_drift_before_apply_fails_stops_before_apply(self):
         (self.live_obs / "local_bin").write_text("drifted")
@@ -375,6 +392,74 @@ sys.exit(1)
         self.assertEqual(data["rollback"]["command"], "sync-acp-remote-rollback")
         self.assertIn("gate_result", " ".join(data["steps"]))
         self.assertFalse((fixture.tmp / "atomic-bad-pointer.json").exists())
+
+    def test_db_snapshot_restores_before_rollback_hook(self):
+        db = self.tmp / "bridge.db"
+        conn = sqlite3.connect(db)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+        conn.execute(
+            "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT, "
+            "checksum TEXT, applied_at INTEGER, applied_by TEXT)"
+        )
+        conn.execute("INSERT INTO schema_migrations VALUES(8, 'v8', 'sum8', 1, 'fixture')")
+        conn.execute("CREATE TABLE fixture_marker(value TEXT)")
+        conn.execute("INSERT INTO fixture_marker VALUES('old-v8')")
+        conn.commit()
+        conn.close()
+        snap = self.tmp / "bridge.db.snapshot"
+        rollback_saw = self.tmp / "rollback-saw-db.txt"
+        rollback_db = write_exec(self.tmp / "rollback_db.py", f"""
+import pathlib, sqlite3, sys
+c = sqlite3.connect({str(db)!r})
+v = c.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+tables = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+c.close()
+if v != 8 or "v10_only" in tables:
+    print(f"DB_NOT_RESTORED version={{v}}", file=sys.stderr)
+    sys.exit(9)
+pathlib.Path({str(rollback_saw)!r}).write_text(str(v))
+print("ROLLBACK_OK")
+""")
+        apply_v10 = write_exec(self.tmp / "apply_v10.py", f"""
+import sqlite3, sys
+c = sqlite3.connect({str(db)!r})
+c.execute("INSERT INTO schema_migrations VALUES(10, 'v10', 'sum10', 2, 'beta')")
+c.execute("CREATE TABLE v10_only(x TEXT)")
+c.commit()
+c.close()
+print("migrated v10 then failed", file=sys.stderr)
+sys.exit(1)
+""")
+        rc, data, out, err = self._run_atomic(
+            extra=[
+                "--db-path", str(db), "--db-snapshot", str(snap),
+                "--rollback-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(str(rollback_db))}",
+            ],
+            apply_cmd=f"{shlex.quote(sys.executable)} {shlex.quote(str(apply_v10))}",
+            rollback_dry_run=False,
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(data["phase"], "rolled_back")
+        self.assertTrue(data["rollback"]["ok"], out + err)
+        self.assertEqual(data["rollback"]["db_restore"]["restored_schema_version"], 8)
+        self.assertEqual(rollback_saw.read_text(), "8")
+        point = data["rollback_point"]
+        ctx = point["db_snapshot"]["manifest_context"]
+        self.assertEqual(set(ctx["components"]), set(COMPONENTS))
+        self.assertEqual(ctx["known_good"], "rel-old")
+        self.assertEqual(point["db_snapshot"]["schema_version"], 8)
+        self.assertTrue(snap.exists())
+        self.assertFalse(self.pointer.exists())
+        conn = sqlite3.connect(db)
+        try:
+            self.assertEqual(conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0], 8)
+            self.assertEqual(conn.execute("SELECT value FROM fixture_marker").fetchall(), [("old-v8",)])
+            self.assertIsNone(
+                conn.execute("SELECT name FROM sqlite_master WHERE name='v10_only'").fetchone()
+            )
+        finally:
+            conn.close()
 
     def test_validate_target_schema_optional_pins(self):
         spec = importlib.util.spec_from_file_location("deploy_atomic_schema", ATOMIC)
