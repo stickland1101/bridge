@@ -12,11 +12,13 @@ package supplyread
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -89,6 +91,214 @@ type PoolView struct {
 	SuccessorState    string `json:"successor_state,omitempty"`
 }
 
+// RelayAgentPoolView is the freshness envelope for one by_pool relay_agents
+// group. Count is present only when the pool is fresh; stale means UNKNOWN and
+// omits the count instead of serving a last-known number as current.
+type RelayAgentPoolView struct {
+	Status       string `json:"status"`
+	Count        *int64 `json:"count,omitempty"`
+	AgeS         *int64 `json:"age_s,omitempty"`
+	ObservedAtMS *int64 `json:"observed_at_ms,omitempty"`
+}
+
+// RelayAgentsSummary is the read-only freshness view over relay_agents rows.
+// ByPool/Total are emitted only when every observed pool is fresh; stale
+// observations are explicit UNKNOWN (status=stale, no by_pool).
+type RelayAgentsSummary struct {
+	Status       string                        `json:"status"`
+	ByPool       map[string]int                `json:"by_pool,omitempty"`
+	Pools        map[string]RelayAgentPoolView `json:"pools,omitempty"`
+	Total        int                           `json:"total,omitempty"`
+	ObservedAtMS *int64                        `json:"observed_at_ms,omitempty"`
+	AgeS         *int64                        `json:"age_s,omitempty"`
+}
+
+// ReadRelayAgents reads the real relay_agents rows passively (immutable=1).
+// Missing DB/table/rows => no_data; stale rows => status=stale with no
+// counts (UNKNOWN); fresh rows => status=ok with by_pool counts. It never
+// probes relay or writes the database.
+func ReadRelayAgents(ctx context.Context, dbPath string, nowMS, maxAgeMS int64) (RelayAgentsSummary, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxAgeMS <= 0 {
+		maxAgeMS = DefaultRelayMaxAgeMS
+	}
+	if nowMS <= 0 {
+		nowMS = time.Now().UnixMilli()
+	}
+	out := RelayAgentsSummary{Status: StatusNoData}
+	db, found, err := openPassive(dbPath)
+	if err != nil {
+		return RelayAgentsSummary{Status: StatusError}, err
+	}
+	if !found {
+		return out, nil
+	}
+	defer db.Close()
+	var hasTable int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='relay_agents'`).Scan(&hasTable); err != nil {
+		return RelayAgentsSummary{Status: StatusError}, fmt.Errorf("supplyread: relay_agents sqlite_master: %w", err)
+	}
+	if hasTable == 0 {
+		return out, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT name,last_seen_at,metadata_json FROM relay_agents ORDER BY relay_group_id,name`)
+	if err != nil {
+		return RelayAgentsSummary{Status: StatusError}, fmt.Errorf("supplyread: query relay_agents: %w", err)
+	}
+	defer rows.Close()
+	type poolAgg struct {
+		count       int
+		maxObserved int64
+		staleFlag   bool
+	}
+	aggs := map[string]*poolAgg{}
+	totalRows := 0
+	var newest int64
+	for rows.Next() {
+		var name, meta string
+		var lastSeen int64
+		if err := rows.Scan(&name, &lastSeen, &meta); err != nil {
+			return RelayAgentsSummary{Status: StatusError}, fmt.Errorf("supplyread: scan relay_agents: %w", err)
+		}
+		var m struct {
+			Pool         string `json:"pool"`
+			ByPool       string `json:"by_pool"`
+			ObservedAtMS int64  `json:"observed_at_ms"`
+			Freshness    string `json:"freshness"`
+		}
+		_ = json.Unmarshal([]byte(meta), &m)
+		pool := strings.TrimSpace(m.ByPool)
+		if pool == "" {
+			pool = strings.TrimSpace(m.Pool)
+		}
+		if pool == "" {
+			pool = relayPoolFromName(name)
+		}
+		seen := lastSeen
+		if seen <= 0 {
+			seen = m.ObservedAtMS
+		}
+		if m.ObservedAtMS > seen {
+			seen = m.ObservedAtMS
+		}
+		agg := aggs[pool]
+		if agg == nil {
+			agg = &poolAgg{}
+			aggs[pool] = agg
+		}
+		agg.count++
+		if seen > agg.maxObserved {
+			agg.maxObserved = seen
+		}
+		if strings.EqualFold(strings.TrimSpace(m.Freshness), "stale") || strings.EqualFold(strings.TrimSpace(m.Freshness), "unknown") {
+			agg.staleFlag = true
+		}
+		if seen > newest {
+			newest = seen
+		}
+		totalRows++
+	}
+	if err := rows.Err(); err != nil {
+		return RelayAgentsSummary{Status: StatusError}, fmt.Errorf("supplyread: iterate relay_agents: %w", err)
+	}
+	if totalRows == 0 {
+		return out, nil
+	}
+	at := newest
+	age := (nowMS - at) / 1000
+	if age < 0 {
+		age = 0
+	}
+	out.ObservedAtMS = &at
+	out.AgeS = &age
+	out.Pools = map[string]RelayAgentPoolView{}
+	anyStale := false
+	byPool := map[string]int{}
+	poolNames := make([]string, 0, len(aggs))
+	for p := range aggs {
+		poolNames = append(poolNames, p)
+	}
+	sort.Strings(poolNames)
+	for _, p := range poolNames {
+		agg := aggs[p]
+		pat := agg.maxObserved
+		page := (nowMS - pat) / 1000
+		if page < 0 {
+			page = 0
+		}
+		freshPool := !agg.staleFlag && fresh(pat, nowMS, maxAgeMS)
+		v := RelayAgentPoolView{ObservedAtMS: &pat, AgeS: &page}
+		if freshPool {
+			v.Status = StatusOK
+			c := int64(agg.count)
+			v.Count = &c
+			byPool[p] = agg.count
+		} else {
+			v.Status = StatusStale
+			anyStale = true
+		}
+		out.Pools[p] = v
+	}
+	if anyStale {
+		out.Status = StatusStale
+		return out, nil
+	}
+	out.Status = StatusOK
+	out.ByPool = byPool
+	out.Total = totalRows
+	return out, nil
+}
+
+func relayPoolFromName(name string) string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.Contains(n, PoolColab):
+		return PoolColab
+	case strings.Contains(n, PoolKaggle):
+		return PoolKaggle
+	case strings.Contains(n, PoolModelScope):
+		return PoolModelScope
+	default:
+		return PoolResident
+	}
+}
+
+// openPassive opens dbPath strictly read-only and without sidecar writes.
+// found=false covers missing/empty/non-file paths (callers treat as no_data).
+func openPassive(dbPath string) (*sql.DB, bool, error) {
+	dbPath = strings.TrimSpace(dbPath)
+	if dbPath == "" {
+		return nil, false, nil
+	}
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, false, fmt.Errorf("supplyread: resolve db path: %w", err)
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("supplyread: stat db: %w", err)
+	}
+	if fi.IsDir() || fi.Size() == 0 {
+		return nil, false, nil
+	}
+	u := url.URL{Scheme: "file", Path: abs}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Set("immutable", "1")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, false, fmt.Errorf("supplyread: open db: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	return db, true, nil
+}
+
 // Read loads the latest pool watermark rows and open alerts from dbPath.
 // A missing/empty DB, missing table, or no watermark rows returns
 // Summary{Available:false}, nil (no_data). Only real read failures return err.
@@ -97,42 +307,20 @@ func Read(ctx context.Context, dbPath string, nowMS int64) (Summary, error) {
 		ctx = context.Background()
 	}
 	_ = nowMS
-	dbPath = strings.TrimSpace(dbPath)
-	if dbPath == "" {
-		return Summary{}, nil
-	}
-	abs, err := filepath.Abs(dbPath)
-	if err != nil {
-		return Summary{}, fmt.Errorf("supplyread: resolve db path: %w", err)
-	}
-	fi, err := os.Stat(abs)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Summary{}, nil
-		}
-		return Summary{}, fmt.Errorf("supplyread: stat db: %w", err)
-	}
-	if fi.IsDir() || fi.Size() == 0 {
-		return Summary{}, nil
-	}
-
-	u := url.URL{Scheme: "file", Path: abs}
-	q := u.Query()
-	q.Set("mode", "ro")
 	// immutable=1 makes the open strictly passive: SQLite will not create
 	// -wal/-shm sidecars or update WAL shared-memory read marks in the
 	// observed state tree (mode=ro alone can still mutate -shm). Callers
 	// such as dash's passive observer and keeper snapshot therefore leave
 	// the database bytes untouched. Writers that close/checkpoint after each
 	// collect round leave the latest committed rows in the main file.
-	q.Set("immutable", "1")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	db, found, err := openPassive(dbPath)
 	if err != nil {
-		return Summary{}, fmt.Errorf("supplyread: open db: %w", err)
+		return Summary{}, err
+	}
+	if !found {
+		return Summary{}, nil
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
 
 	hasWatermark, hasAlerts, err := tablePresence(ctx, db)
 	if err != nil {

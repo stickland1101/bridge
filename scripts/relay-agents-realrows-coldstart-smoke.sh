@@ -175,4 +175,46 @@ if ra.get("status") != "stale":
 if ra.get("by_pool"):
     sys.exit("FAIL: stale reader must not report fresh by_pool counts: %r" % (ra.get("by_pool"),))
 PY
+# Retention exit: explicit prune removes expired rows; missing DB must not be created.
+PRUNE_DRY="$STALE_WORK/prune-dry.json"
+"$BIN" db prune-relay-agents -db "$STALE_DB" -max-age-minutes 5 -dry-run -json >"$PRUNE_DRY"
+python3 - "$PRUNE_DRY" <<'PY'
+import json, sys
+out = json.load(open(sys.argv[1], encoding="utf-8"))
+p = out.get("prune") or {}
+print("prune_dry=%s" % json.dumps(p, sort_keys=True))
+if p.get("matched") != 5 or p.get("deleted") != 5 or p.get("remaining") != 5 or not p.get("dry_run"):
+    sys.exit("FAIL: prune dry-run=%r want matched/deleted 5 remaining 5 dry_run true" % (p,))
+PY
+PRUNE_REAL="$STALE_WORK/prune-real.json"
+"$BIN" db prune-relay-agents -db "$STALE_DB" -max-age-minutes 5 -json >"$PRUNE_REAL"
+python3 - "$PRUNE_REAL" <<'PY'
+import json, sys
+out = json.load(open(sys.argv[1], encoding="utf-8"))
+p = out.get("prune") or {}
+print("prune_real=%s" % json.dumps(p, sort_keys=True))
+if p.get("deleted") != 5 or p.get("remaining") != 0:
+    sys.exit("FAIL: prune real=%r want deleted 5 remaining 0" % (p,))
+PY
+"$BIN" snapshot -bridge-db "$STALE_DB" \
+  -disk-path "$STALE_WORK" -meminfo "$STALE_WORK/meminfo" -state-dir "$STALE_WORK/state" \
+  -transcripts "$STALE_WORK/transcripts" -inbox "$STALE_WORK/inbox" >"$STALE_WORK/snapshot-after-prune.json"
+python3 - "$STALE_WORK/snapshot-after-prune.json" <<'PY'
+import json, sys
+ra = (json.load(open(sys.argv[1], encoding="utf-8")).get("relay_agents") or {})
+print("post_prune_reader=%s" % json.dumps(ra, sort_keys=True))
+if ra.get("status") != "no_data" or ra.get("by_pool"):
+    sys.exit("FAIL: post-prune reader=%r want no_data with no counts (0 rows is not a measured zero)" % (ra,))
+PY
+MISSING_PRUNE="$STALE_WORK/missing-prune.json"
+MISSING_PRUNE_DB="$STALE_WORK/never-created.db"
+"$BIN" db prune-relay-agents -db "$MISSING_PRUNE_DB" -dry-run -json >"$MISSING_PRUNE"
+test ! -e "$MISSING_PRUNE_DB" || { echo "FAIL: prune-relay-agents created missing DB" >&2; exit 1; }
+python3 - "$MISSING_PRUNE" <<'PY'
+import json, sys
+out = json.load(open(sys.argv[1], encoding="utf-8"))
+print("missing_prune_db=" + json.dumps(bool(out.get("missing_db"))))
+if not out.get("missing_db"):
+    sys.exit("FAIL: missing DB prune did not report missing_db")
+PY
 echo "RESULT=PASS relay_agents_realrows_coldstart"

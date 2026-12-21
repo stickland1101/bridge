@@ -59,6 +59,7 @@ func cmdDB(args []string) {
 	pruneMaxAgeDays := fs.Int64("max-age-days", 0, "prune-cred-events/prune-events: 最大保留天数（0=默认 90 天 cred / 30 天 info events）")
 	pruneSevereAgeDays := fs.Int64("max-severe-age-days", 0, "prune-events: warn/error/critical 最大保留天数（0=默认 90 天）")
 	pruneMaxRows := fs.Int64("max-rows", 0, "prune-cred-events/prune-events: 最大保留行数（0=默认 1000000）")
+	relayAgentMaxAgeMin := fs.Int64("max-age-minutes", 0, "prune-relay-agents: 过期行保留分钟数（0=默认 5 分钟）")
 	canaryFile := fs.String("file", "", "deploy-canary-record: 结果 JSON 文件（<=64KiB）")
 
 	// executor-heartbeat：执行端主动推送遥测的期 1 shadow 消费者。
@@ -172,6 +173,8 @@ func cmdDB(args []string) {
 		dbPruneCredEvents(*dbPath, *pruneMaxAgeDays, *pruneMaxRows, *dryRun, *jsonOut)
 	case "prune-events":
 		dbPruneEvents(*dbPath, *pruneMaxAgeDays, *pruneSevereAgeDays, *pruneMaxRows, *dryRun, *jsonOut)
+	case "prune-relay-agents":
+		dbPruneRelayAgents(*dbPath, *relayAgentMaxAgeMin, *dryRun, *jsonOut)
 	case "deploy-canary-record":
 		dbDeployCanaryRecord(*socket, *dbPath, *canaryFile, *jsonOut)
 	case "executor-heartbeat":
@@ -206,14 +209,14 @@ func cmdDB(args []string) {
 		dbUsage(os.Stderr)
 		os.Exit(2)
 	}
-	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "import-dash" && sub != "collect-dash" && sub != "supply" && sub != "sched-telemetry" && sub != "cred-events" && sub != "cred-denials" && sub != "prune-cred-events" && sub != "prune-events" && sub != "deploy-canary-record" && sub != "deploy-canary-list" {
+	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "import-dash" && sub != "collect-dash" && sub != "supply" && sub != "sched-telemetry" && sub != "cred-events" && sub != "cred-denials" && sub != "prune-cred-events" && sub != "prune-events" && sub != "prune-relay-agents" && sub != "deploy-canary-record" && sub != "deploy-canary-list" {
 		fmt.Fprintf(os.Stderr, "db %s 不接受位置参数: %s\n", sub, strings.Join(rest, " "))
 		os.Exit(2)
 	}
 }
 
 func dbUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge db <serve|health|migrate|import-laneq|import-relay|import-provider-status|import-dash|collect-dash|supply|sched-telemetry|cred-events|cred-denials|prune-cred-events|prune-events|deploy-canary-record|deploy-canary-list|executor-heartbeat|executor-heartbeat-list> [flags]
+	fmt.Fprint(w, `用法: bridge db <serve|health|migrate|import-laneq|import-relay|import-provider-status|import-dash|collect-dash|supply|sched-telemetry|cred-events|cred-denials|prune-cred-events|prune-events|prune-relay-agents|deploy-canary-record|deploy-canary-list|executor-heartbeat|executor-heartbeat-list> [flags]
 
 serve                  [-db PATH] -socket PATH      前台运行单写者；v1 只接收 relay 状态镜像
 health                 [-db PATH] [-json]           SQLite 只读检查；不创建主 DB、不迁移
@@ -243,6 +246,8 @@ prune-cred-events      [-db PATH] [-max-age-days N] [-max-rows N] [-dry-run] [-j
                        双限保留清理：先删超龄（默认 90 天），再删超行数最旧行（默认 1000000 行）
 prune-events           [-db PATH] [-max-age-days N] [-max-severe-age-days N] [-max-rows N] [-dry-run] [-json]
                        通用 events 双限清理：debug/info 默认 30 天、warn/error/critical 默认 90 天，再删超行数最旧行
+prune-relay-agents     [-db PATH] [-max-age-minutes N] [-dry-run] [-json]
+                       relay_agents 显式过期清理：按 last_seen_at 删除超龄行（默认 5 分钟），缺失 DB=空态不建库
 deploy-canary-record   [-socket PATH] [-db PATH] -file PATH [-json]
                        经 state-owner socket（未配置时 fslock 直接写）记录部署 canary：四项判定/回滚/告警
 deploy-canary-list     [-socket PATH] [-db PATH] [-limit N] [-json]
@@ -725,6 +730,46 @@ func dbPruneEvents(dbPath string, maxAgeDays, maxSevereAgeDays, maxRows int64, d
 	fmt.Printf("db: %s cutoff=%d severe_cutoff=%d max_age_ms=%d max_severe_age_ms=%d max_rows=%d dry-run=%v\ndeleted_by_age=%d deleted_by_severe_age=%d deleted_by_cap=%d deleted_total=%d remaining=%d\n",
 		store.Path(), res.CutoffMS, res.SevereCutoffMS, res.MaxAgeMS, res.MaxSevereAgeMS, res.MaxRows, res.DryRun,
 		res.DeletedByAge, res.DeletedBySevereAge, res.DeletedByCap, res.DeletedTotal, res.Remaining)
+}
+
+func dbPruneRelayAgents(dbPath string, maxAgeMin int64, dryRun, jsonOut bool) {
+	if maxAgeMin < 0 {
+		dbImportErr("prune-relay-agents", fmt.Errorf("max-age-minutes must be >= 0"), jsonOut)
+	}
+	maxAgeMS := bridgedb.DefaultRelayAgentRetentionMS
+	if maxAgeMin > 0 {
+		maxAgeMS = maxAgeMin * int64(time.Minute/time.Millisecond)
+	}
+	policy := bridgedb.RelayAgentRetentionPolicy{MaxAgeMS: maxAgeMS, DryRun: dryRun}
+	if _, err := os.Stat(dbPath); err != nil {
+		if !os.IsNotExist(err) {
+			dbImportErr("prune-relay-agents", err, jsonOut)
+		}
+		res := bridgedb.RelayAgentPruneResult{MaxAgeMS: maxAgeMS, DryRun: dryRun}
+		if jsonOut {
+			writeJSON(os.Stdout, map[string]any{"ok": true, "db_path": dbPath, "missing_db": true, "prune": res})
+		} else {
+			fmt.Printf("db: %s (missing: empty state, nothing created)\ndeleted: 0 remaining: 0\n", dbPath)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	store, err := bridgedb.Open(ctx, bridgedb.Options{Path: dbPath, Role: "db-cli"})
+	if err != nil {
+		dbImportErr("prune-relay-agents", err, jsonOut)
+	}
+	defer store.Close()
+	res, err := store.PruneRelayAgents(ctx, policy)
+	if err != nil {
+		dbImportErr("prune-relay-agents", err, jsonOut)
+	}
+	if jsonOut {
+		writeJSON(os.Stdout, map[string]any{"ok": true, "db_path": store.Path(), "missing_db": false, "prune": res})
+		return
+	}
+	fmt.Printf("db: %s cutoff=%d max_age_ms=%d dry-run=%v\ndeleted=%d remaining=%d\n",
+		store.Path(), res.CutoffMS, res.MaxAgeMS, res.DryRun, res.Deleted, res.Remaining)
 }
 
 func dbImportErr(sub string, err error, jsonOut bool) {
