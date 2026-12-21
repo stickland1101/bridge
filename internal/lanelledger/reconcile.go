@@ -49,13 +49,14 @@ type ReconcileOptions struct {
 	GitTimeout   time.Duration
 	GitCachePath string
 
-	VerifyRemote     bool
-	DisableSettle    bool
-	DisableEvaluate  bool
-	SkipQueueSync    bool
-	SkipDispatchSync bool
-	SkipTaskSync     bool
-	SkipCodegSync    bool
+	VerifyRemote        bool
+	DisableSettle       bool
+	DisableEvaluate     bool
+	DisableQualityAudit bool
+	SkipQueueSync       bool
+	SkipDispatchSync    bool
+	SkipTaskSync        bool
+	SkipCodegSync       bool
 }
 
 // SourceStatus is the freshness口径 of one reconciliation input. Available
@@ -102,14 +103,15 @@ type ReconcileRow struct {
 
 // LaneReconcileResult is the API/CLI/export read model for one pass.
 type LaneReconcileResult struct {
-	GeneratedAt int64          `json:"generated_at"`
-	Queue       SyncResult     `json:"queue"`
-	LegacyQueue SyncResult     `json:"legacy_queue"`
-	Sources     []SourceStatus `json:"sources"`
-	Scan        ScanResult     `json:"scan"`
-	Rows        []ReconcileRow `json:"rows"`
-	Counts      map[string]int `json:"counts"`
-	Errors      []string       `json:"errors,omitempty"`
+	GeneratedAt  int64                   `json:"generated_at"`
+	Queue        SyncResult              `json:"queue"`
+	LegacyQueue  SyncResult              `json:"legacy_queue"`
+	Sources      []SourceStatus          `json:"sources"`
+	Scan         ScanResult              `json:"scan"`
+	Rows         []ReconcileRow          `json:"rows"`
+	Counts       map[string]int          `json:"counts"`
+	QualityAudit *QualityReconcileResult `json:"quality_audit,omitempty"`
+	Errors       []string                `json:"errors,omitempty"`
 }
 
 func (o *ReconcileOptions) normalize() {
@@ -273,6 +275,14 @@ func (l *Ledger) ReconcileLanes(ctx context.Context, opts ReconcileOptions) (Lan
 		return res.Rows[i].LaneID < res.Rows[j].LaneID
 	})
 	res.Counts = deriveCountsFromRows(res.Rows)
+	if !opts.DisableQualityAudit {
+		qr, qerr := l.ReconcileQualityAudits(ctx, QualityReconcileOptions{Now: opts.Now})
+		if qerr != nil {
+			res.Errors = append(res.Errors, "quality audit: "+qerr.Error())
+		} else {
+			res.QualityAudit = &qr
+		}
+	}
 	return res, nil
 }
 
