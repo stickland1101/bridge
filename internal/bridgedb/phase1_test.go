@@ -140,7 +140,7 @@ func TestReadOnlyOpenNoCreateNoRegisterAndNoMutation(t *testing.T) {
 		t.Fatalf("read-only open after close: %v", err)
 	}
 	defer ro.Close()
-	if h := ro.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion {
+	if h := ro.Health(ctx); h.Status != "ok" || h.SchemaVersion < CurrentSchemaVersion {
 		t.Fatalf("read-only health=%+v", h)
 	}
 	st, err := ro.LaneQueueStats(ctx)
@@ -171,8 +171,12 @@ func TestNewerSchemaDegradesReadersAndWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var futureVersion int
+	if err := w.db.QueryRow(`SELECT MAX(version)+1 FROM schema_migrations`).Scan(&futureVersion); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := w.db.Exec(`INSERT INTO schema_migrations(version,name,checksum,applied_at,applied_by)
-		VALUES((SELECT MAX(version)+1 FROM schema_migrations),'future_migration','deadbeef',1,'test')`); err != nil {
+		VALUES(?, 'future_migration','deadbeef',1,'test')`, futureVersion); err != nil {
 		t.Fatal(err)
 	}
 	_ = w.Close()
@@ -182,7 +186,7 @@ func TestNewerSchemaDegradesReadersAndWriters(t *testing.T) {
 		t.Fatalf("newer read-only open should succeed degraded: %v", err)
 	}
 	h := ro.Health(context.Background())
-	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != CurrentSchemaVersion+1 {
+	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != futureVersion {
 		t.Fatalf("health=%+v", h)
 	}
 	if _, err := ro.UpsertLaneTicket(context.Background(), LaneTicket{TicketID: "x", DispatchID: "x", State: "queued"}); err == nil {

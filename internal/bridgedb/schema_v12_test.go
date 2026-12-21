@@ -50,8 +50,8 @@ func TestSchemaV12IncompleteFailsClosed(t *testing.T) {
 			}
 			defer raw.Close()
 			var maxVersion, applied int
-			if err := raw.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&maxVersion); err != nil || maxVersion != CurrentSchemaVersion {
-				t.Fatalf("max version=%d err=%v want %d", maxVersion, err, CurrentSchemaVersion)
+			if err := raw.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&maxVersion); err != nil || maxVersion < CurrentSchemaVersion {
+				t.Fatalf("max version=%d err=%v want >= %d", maxVersion, err, CurrentSchemaVersion)
 			}
 			if err := raw.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != len(migrations) {
 				t.Fatalf("applied=%d err=%v want %d", applied, err, len(migrations))

@@ -13,14 +13,16 @@ import (
 // DDL ran: half-completed/partially restored databases can advertise v12 (or
 // v13) while missing a table, column, or index.
 type schemaTableRequirement struct {
-	Version int
-	Name    string
-	Columns []string
+	Version     int
+	MigrationID string
+	Name        string
+	Columns     []string
 }
 
 type schemaIndexRequirement struct {
-	Version int
-	Name    string
+	Version     int
+	MigrationID string
+	Name        string
 }
 
 var requiredSchemaTables = []schemaTableRequirement{
@@ -49,6 +51,27 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Name:    "lane_events",
 		Columns: []string{"event_id", "lane_id", "kind", "from_state", "to_state", "source", "external_id", "reason", "payload_json", "created_at"},
 	},
+	{
+		MigrationID: ResourceProfilesMigrationID,
+		Name:        "resource_samples",
+		Columns: []string{
+			"sample_id", "session_id", "trace_id", "agent", "lane", "root_pid",
+			"sampled_at_ms", "phase", "rss_mb", "cpu_ms", "rusage_user_ms",
+			"rusage_sys_ms", "rusage_max_rss_mb", "rusage_minflt", "rusage_majflt",
+			"rusage_nvcsw", "rusage_nivcsw", "proc_count", "sample_source",
+			"censored", "censor_reason", "ok", "err", "created_at_ms",
+		},
+	},
+	{
+		MigrationID: ResourceProfilesMigrationID,
+		Name:        "resource_profiles",
+		Columns: []string{
+			"profile_key", "agent", "lane", "estimate_mb", "estimate_ref",
+			"sample_source", "censored", "censor_reason", "sample_n", "accepted_n",
+			"p50_mb", "p90_mb", "max_rss_mb", "cpu_ms", "rusage_max_rss_mb",
+			"peak_procs", "materialized_at_ms", "content_hash",
+		},
+	},
 }
 
 var requiredSchemaIndexes = []schemaIndexRequirement{
@@ -57,6 +80,9 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{Version: laneEventsSchemaVersion, Name: "idx_lane_events_lane"},
 	{Version: laneEventsSchemaVersion, Name: "idx_lane_events_created"},
 	{Version: laneEventsSchemaVersion, Name: "idx_lane_events_kind"},
+	{MigrationID: ResourceProfilesMigrationID, Name: "idx_resource_samples_bucket"},
+	{MigrationID: ResourceProfilesMigrationID, Name: "idx_resource_samples_session"},
+	{MigrationID: ResourceProfilesMigrationID, Name: "idx_resource_profiles_agent_lane"},
 }
 
 type schemaQueryer interface {
@@ -102,8 +128,30 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 			return fmt.Errorf("%w: version %d (%s)", ErrMigrationChanged, version, m.Name)
 		}
 	}
+	appliedTimestamp := map[string]bool{}
+	for _, candidate := range migrations {
+		if candidate.ID == "" {
+			continue
+		}
+		var checksum string
+		err := q.QueryRowContext(ctx, `SELECT checksum FROM schema_migrations WHERE name=?`, candidate.ID).Scan(&checksum)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("bridgedb: verify schema %s ledger: %w", candidate.ID, err)
+		}
+		if checksum != migrationChecksum(candidate) {
+			return fmt.Errorf("%w: %s", ErrMigrationChanged, candidate.ID)
+		}
+		appliedTimestamp[candidate.ID] = true
+	}
 	for _, req := range requiredSchemaTables {
-		if req.Version > limit {
+		if req.MigrationID != "" {
+			if !appliedTimestamp[req.MigrationID] {
+				continue
+			}
+		} else if req.Version > limit {
 			continue
 		}
 		var n int
@@ -141,7 +189,11 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 		}
 	}
 	for _, req := range requiredSchemaIndexes {
-		if req.Version > limit {
+		if req.MigrationID != "" {
+			if !appliedTimestamp[req.MigrationID] {
+				continue
+			}
+		} else if req.Version > limit {
 			continue
 		}
 		var n int

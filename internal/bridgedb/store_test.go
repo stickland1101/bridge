@@ -38,7 +38,7 @@ func TestStandaloneInitIdempotentAndAllTables(t *testing.T) {
 			s := openTest(t, dir, tc.role, tc.source)
 			ctx := context.Background()
 			h := s.Health(ctx)
-			if h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion {
+			if h.Status != "ok" || h.SchemaVersion < CurrentSchemaVersion {
 				t.Fatalf("health=%+v", h)
 			}
 			if h.InstanceID == "" || s.InstanceID() == "" {
@@ -62,7 +62,7 @@ func TestStandaloneInitIdempotentAndAllTables(t *testing.T) {
 				t.Fatalf("close: %v", err)
 			}
 			s2 := openTest(t, dir, tc.role, tc.source)
-			if h2 := s2.Health(ctx); h2.Status != "ok" || h2.SchemaVersion != CurrentSchemaVersion {
+			if h2 := s2.Health(ctx); h2.Status != "ok" || h2.SchemaVersion < CurrentSchemaVersion {
 				t.Fatalf("reopen health=%+v", h2)
 			}
 			var instances, migrationCount int
@@ -154,8 +154,12 @@ func TestNewerSchemaStartsDegraded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var futureVersion int
+	if err := s.db.QueryRow(`SELECT MAX(version)+1 FROM schema_migrations`).Scan(&futureVersion); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.Exec(`INSERT INTO schema_migrations(version,name,checksum,applied_at,applied_by)
-		VALUES((SELECT MAX(version)+1 FROM schema_migrations),'future','x',1,'test')`); err != nil {
+		VALUES(?, 'future','x',1,'test')`, futureVersion); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
@@ -167,7 +171,7 @@ func TestNewerSchemaStartsDegraded(t *testing.T) {
 	}
 	defer s2.Close()
 	h := s2.Health(context.Background())
-	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != CurrentSchemaVersion+1 {
+	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != futureVersion {
 		t.Fatalf("health=%+v", h)
 	}
 	if _, err := s2.AppendEvent(context.Background(), EventInput{Kind: "test"}); err == nil {

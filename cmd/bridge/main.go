@@ -145,6 +145,8 @@ func main() {
 		cmdSched(os.Args[2:])
 	case "dynconc":
 		cmdDynconc(os.Args[2:])
+	case "resource-profile", "resource-profiles", "resprofile":
+		cmdResourceProfile(os.Args[2:])
 	case "agent":
 		cmdAgent(os.Args[2:])
 	case "executor":

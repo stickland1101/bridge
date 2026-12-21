@@ -14,16 +14,34 @@ import (
 	"github.com/stickland1101/bridge/internal/client"
 )
 
-// TreeRSS 汇总 root 及其全部子孙的 RSS（MB）和进程数。
-// 进程表按 PID 建索引，避免 O(n²)；不在表里的 root 返回 (0,0)。
-func TreeRSS(list []client.Proc, root int) (rssMB int64, procs int) {
-	children := make(map[int][]client.Proc, len(list))
-	byPID := make(map[int]client.Proc, len(list))
+// Node is one process in a tree snapshot. RSSMB is resident memory in MB and
+// CPUMs is cumulative user+system CPU time in milliseconds.
+type Node struct {
+	PID   int
+	PPID  int
+	RSSMB int64
+	CPUMs int64
+}
+
+// TreeStats is the aggregated observation for a process tree.
+type TreeStats struct {
+	RSSMB int64
+	CPUMs int64
+	Procs int
+}
+
+// TreeAggregate sums RSS/CPU and counts the process tree rooted at root. The
+// table is indexed by PID to avoid O(n²); an unknown root returns the zero
+// TreeStats. Cycles are tolerated defensively.
+func TreeAggregate(list []Node, root int) TreeStats {
+	children := make(map[int][]Node, len(list))
+	byPID := make(map[int]Node, len(list))
 	for _, p := range list {
 		byPID[p.PID] = p
 		children[p.PPID] = append(children[p.PPID], p)
 	}
 	seen := map[int]bool{}
+	var out TreeStats
 	var walk func(int)
 	walk = func(pid int) {
 		if seen[pid] {
@@ -31,15 +49,27 @@ func TreeRSS(list []client.Proc, root int) (rssMB int64, procs int) {
 		}
 		seen[pid] = true
 		if p, ok := byPID[pid]; ok {
-			rssMB += p.RSSM
-			procs++
+			out.RSSMB += p.RSSMB
+			out.CPUMs += p.CPUMs
+			out.Procs++
 		}
 		for _, ch := range children[pid] {
 			walk(ch.PID)
 		}
 	}
 	walk(root)
-	return rssMB, procs
+	return out
+}
+
+// TreeRSS 汇总 root 及其全部子孙的 RSS（MB）和进程数。
+// 进程表按 PID 建索引，避免 O(n²)；不在表里的 root 返回 (0,0)。
+func TreeRSS(list []client.Proc, root int) (rssMB int64, procs int) {
+	nodes := make([]Node, 0, len(list))
+	for _, p := range list {
+		nodes = append(nodes, Node{PID: p.PID, PPID: p.PPID, RSSMB: p.RSSM})
+	}
+	st := TreeAggregate(nodes, root)
+	return st.RSSMB, st.Procs
 }
 
 // Sample 等待 pidCh 给出远端根 PID，然后立即采样一次，之后每 interval

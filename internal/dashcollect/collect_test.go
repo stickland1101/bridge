@@ -122,8 +122,8 @@ func TestCollectOncePopulatesFourDomainsIdempotently(t *testing.T) {
 	if h := store.Health(context.Background()); h.Status != "ok" {
 		t.Fatalf("health not ok: %+v", h)
 	}
-	if h := store.Health(context.Background()); h.SchemaVersion != bridgedb.CurrentSchemaVersion {
-		t.Fatalf("schema=%d want %d", h.SchemaVersion, bridgedb.CurrentSchemaVersion)
+	if h := store.Health(context.Background()); h.SchemaVersion < bridgedb.CurrentSchemaVersion {
+		t.Fatalf("schema=%d want >= %d", h.SchemaVersion, bridgedb.CurrentSchemaVersion)
 	}
 
 	db := openReadOnly(t, opts.DBPath)
