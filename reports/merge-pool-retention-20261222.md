@@ -29,3 +29,19 @@
 ## Status
 
 Checkpoint pushed; integration merge into `beta`, full-tree gates and module smoke pending.
+
+## Checkpoint 2 — fresh Gate0 + per-source verification (pre-merge)
+
+- Fresh executor hostname `9e8255c7ea1b` != `hcss-ecs-47d5`; `/work` exists; `/work/bridge` git repo; origin broker via `insteadOf`; `df -h /work` 107G avail. No credential values read/logged/copied.
+- `git ls-remote origin` heads rechecked at 17:56Z:
+  - `beta` = `77e0890eb6fdac014be4b4c01e546ce9ca2fe1a2`
+  - `fix/pool-collapse-colaba-20261222` = `c4d7ab956b1cdbc0cb10be884351f4f8a1c304d9`
+  - `fix/disk-retention-check-20261222` = `6aae45fdf2bbf5516ebf6440ca7a42d2a1860d6b`
+  - `fix/merge-pool-retention-20261222` baseline = `dc9e4ae09f31b9fcf08e368c43173b4b1b202f9f`
+  - `main` = `2fc3e39c8fd111998f2e4d8f648d9d6ce2f83f21` (untouched)
+- Unique vs beta recomputed from fetched refs: pool-collapse `9` commits, disk-retention `5` commits (earlier checkpoint draft said 10/6; corrected to rev-list counts 9/5). Neither source is already an ancestor/merged in beta.
+- Markers verified in trees: pool report has header + terminal `POOL-COLLAPSE-COLABA-DONE`; disk report declares `DISK-RETENTION-CHECK-DONE` in header line (no terminal separate line).
+- Pre-merge source smoke in isolated `/tmp/wt-pool` and `/tmp/wt-ret`:
+  - pool-collapse: `./scripts/acceptance/pool-collapse-colabh-20261221/acceptance.sh --expect-pass` rc=0; targeted `go test ./cmd/acp-remote -run '^(TestColabaFourWayExhaustionDoesNotCollapseSuspendCap|TestNoAltSuspendEnvMappingAndCapRegistry|TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled)$' -count=1 -v -timeout 180s` rc=0 (real server/WS1006 migration/resume output).
+  - disk-retention: 9 retention Python test suites all rc=0; installer `install.sh --check --cron-file /tmp/bridge-disk-retention.precheck.cron` rc=0 dry-run zero-write. Production state remains UNKNOWN.
+- Merge integration into local beta, whole-tree build/vet + affected module smoke still pending; no main merge, no deploy.
