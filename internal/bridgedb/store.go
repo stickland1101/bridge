@@ -54,6 +54,7 @@ var (
 	ErrInvalidTransition = errors.New("bridgedb: invalid lease transition")
 	ErrSchemaTooNew      = errors.New("bridgedb: database schema is newer than this binary")
 	ErrMigrationChanged  = errors.New("bridgedb: applied migration checksum changed")
+	ErrSchemaIncomplete  = errors.New("bridgedb: applied schema is incomplete")
 	ErrUnsupported       = errors.New("bridgedb: configuration not supported")
 	// ErrStaleEpoch rejects lane writes from an old attempt after a newer claim
 	// allocated a higher fencing epoch.
@@ -282,6 +283,14 @@ func openReadOnly(ctx context.Context, opts Options, abs string) (*Store, error)
 		_ = db.Close()
 		return nil, fmt.Errorf("bridgedb: read schema version read-only: %w", err)
 	}
+	diskVersion := 0
+	if v.Valid {
+		diskVersion = int(v.Int64)
+	}
+	if err := verifySchema(ctx, db, diskVersion); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if v.Valid && v.Int64 > int64(CurrentSchemaVersion) {
 		s.degraded = "schema_newer"
 	}
@@ -355,6 +364,17 @@ func (s *Store) init(ctx context.Context) error {
 			m.Version, m.Name, sum, s.nowMS(), s.opts.Role); err != nil {
 			return fmt.Errorf("bridgedb: record migration %d: %w", m.Version, err)
 		}
+	}
+	var finalMax sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&finalMax); err != nil {
+		return fmt.Errorf("bridgedb: read final schema version: %w", err)
+	}
+	finalVersion := 0
+	if finalMax.Valid {
+		finalVersion = int(finalMax.Int64)
+	}
+	if err := verifySchema(ctx, tx, finalVersion); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("bridgedb: commit migration: %w", err)
