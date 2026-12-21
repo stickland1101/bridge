@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -30,6 +31,8 @@ func CollectSysInfo(name, diskPath string) SysInfo {
 	defer localProbeMu.Unlock()
 	si := localProbe.Sys(diskPath)
 	si.Name = name
+	applyMemoryFrame(&si, "")
+	applyDiskTruth(&si, "")
 	return si
 }
 
@@ -54,6 +57,9 @@ func (s *Server) sysinfo() SysInfo {
 	}
 	si := s.probe.Sys(path)
 	si.Name = s.cfg.Name
+	rt := runtimeLeaseFromEnv()
+	// 内存帧：cgroup 优先，meminfo 退化时带来源标注（见 sysprobe/memframe.go）。
+	applyMemoryFrame(&si, rt.Kind)
 	// cgroup 水位：MemoryHigh 节流是调度准入的关键信号，/proc/meminfo 看不到。
 	cg := sysprobe.ReadCgroup("")
 	si.CgroupPath = cg.Path
@@ -65,7 +71,6 @@ func (s *Server) sysinfo() SysInfo {
 	si.MemOOMKills = cg.OOMKills
 	si.PressureSome10 = cg.PressureSome10
 	si.PressureFull10 = cg.PressureFull10
-	rt := runtimeLeaseFromEnv()
 	si.RuntimeKind = rt.Kind
 	si.RuntimeID = rt.ID
 	si.LeaseStatus = rt.Status
@@ -81,7 +86,52 @@ func (s *Server) sysinfo() SysInfo {
 			si.HomeUsedP = float64(int(si.HomeUsedP*10+0.5)) / 10
 		}
 	}
+	applyDiskTruth(&si, rt.Kind)
 	return si
+}
+
+// applyMemoryFrame 用统一内存帧覆盖画像里的内存字段。Source 未知时不动
+// 原值（保持 UNKNOWN），绝不把缺失写成 0。
+func applyMemoryFrame(si *SysInfo, runtimeKind string) {
+	f := sysprobe.ReadMemoryFrame(sysprobe.MemoryFrameInputs{RuntimeKind: runtimeKind})
+	si.MemSource = f.Source
+	si.BootID = f.BootID
+	si.LoadPerCPU = f.LoadPerCPU
+	if f.PressureCPUOK {
+		si.PressureCPUSome10 = f.PressureCPUSome10
+		si.PressureCPUFull10 = f.PressureCPUFull10
+	}
+	switch f.Source {
+	case sysprobe.MemSourceCgroup, sysprobe.MemSourceMeminfo, sysprobe.MemSourceWindows:
+		si.MemTotalM = f.TotalMB
+		si.MemAvailM = f.AvailMB
+		si.MemUsedM = f.UsedMB
+		if f.TotalMB > 0 {
+			si.MemUsedP = float64(f.UsedMB) * 100 / float64(f.TotalMB)
+		}
+	}
+}
+
+// applyDiskTruth 标记磁盘口径。Kaggle 的磁盘是宿主机幻象（8TB），必须
+// 标 UNKNOWN 并把数字清零：下游（shim 硬门）只认来源码，不会拿幻象做
+// 硬过滤。其它运行时保持 statfs 实测。
+func applyDiskTruth(si *SysInfo, runtimeKind string) {
+	if diskSourceForRuntime(runtimeKind) != sysprobe.DiskSourceUnknown {
+		if si.DiskTotal > 0 || si.HomeTotal > 0 {
+			si.DiskSource = sysprobe.DiskSourceStatfs
+		}
+		return
+	}
+	si.DiskSource = sysprobe.DiskSourceUnknown
+	si.DiskTotal, si.DiskUsed, si.DiskUsedP = 0, 0, 0
+	si.HomeTotal, si.HomeUsed, si.HomeFree, si.HomeUsedP = 0, 0, 0, 0
+}
+
+func diskSourceForRuntime(kind string) string {
+	if strings.EqualFold(strings.TrimSpace(kind), "kaggle") {
+		return sysprobe.DiskSourceUnknown
+	}
+	return sysprobe.DiskSourceStatfs
 }
 
 // handleSysInfo 返回执行端主机画像（与 exec/fs 同一套 HMAC 保护）。

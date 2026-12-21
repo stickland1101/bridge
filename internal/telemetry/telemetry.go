@@ -46,6 +46,15 @@ type Snapshot struct {
 	Load1          *float64 `json:"load1"`
 	ACPSessions    *int64   `json:"acp_sessions"`
 	EstimatedMemMB *int64   `json:"estimated_mem_mb,omitempty"`
+	// 帧口径（旧执行端不报，omitempty 保持兼容）：内存来源、PSI、每核负载、
+	// boot_id。指针字段沿用“缺失≠0”的约定。
+	MemSource         string   `json:"mem_source,omitempty"`
+	PressureSome10    *float64 `json:"pressure_some10,omitempty"`
+	PressureFull10    *float64 `json:"pressure_full10,omitempty"`
+	PressureCPUSome10 *float64 `json:"pressure_cpu_some10,omitempty"`
+	PressureCPUFull10 *float64 `json:"pressure_cpu_full10,omitempty"`
+	LoadPerCPU        *float64 `json:"load_per_cpu,omitempty"`
+	BootID            string   `json:"boot_id,omitempty"`
 }
 
 // View is a read-only dash/placement projection with staleness derived at the
@@ -65,6 +74,13 @@ type View struct {
 	ACPSessions    *int64   `json:"acp_sessions"`
 	EstimatedMemMB *int64   `json:"estimated_mem_mb,omitempty"`
 	MemPct         *float64 `json:"mem_pct,omitempty"`
+	MemSource         string   `json:"mem_source,omitempty"`
+	PressureSome10    *float64 `json:"pressure_some10,omitempty"`
+	PressureFull10    *float64 `json:"pressure_full10,omitempty"`
+	PressureCPUSome10 *float64 `json:"pressure_cpu_some10,omitempty"`
+	PressureCPUFull10 *float64 `json:"pressure_cpu_full10,omitempty"`
+	LoadPerCPU        *float64 `json:"load_per_cpu,omitempty"`
+	BootID            string   `json:"boot_id,omitempty"`
 }
 
 // NewMeasured builds a measured snapshot without turning unavailable values
@@ -131,6 +147,11 @@ func Normalize(s Snapshot) Snapshot {
 	if s.Load1 != nil && *s.Load1 < 0 {
 		s.Load1 = nil
 	}
+	for _, p := range []**float64{&s.PressureSome10, &s.PressureFull10, &s.PressureCPUSome10, &s.PressureCPUFull10, &s.LoadPerCPU} {
+		if *p != nil && **p < 0 {
+			*p = nil
+		}
+	}
 	if s.ACPSessions != nil && *s.ACPSessions < 0 {
 		s.ACPSessions = nil
 	}
@@ -185,6 +206,9 @@ func Evaluate(s Snapshot, now time.Time, staleAfter time.Duration) View {
 		Backend: s.Backend, CapturedAtMS: s.CapturedAtMS, Source: s.Source,
 		Synthetic: s.Synthetic, MemTotalMB: s.MemTotalMB, MemAvailMB: s.MemAvailMB,
 		Load1: s.Load1, ACPSessions: s.ACPSessions, EstimatedMemMB: s.EstimatedMemMB,
+		MemSource: s.MemSource, PressureSome10: s.PressureSome10, PressureFull10: s.PressureFull10,
+		PressureCPUSome10: s.PressureCPUSome10, PressureCPUFull10: s.PressureCPUFull10,
+		LoadPerCPU: s.LoadPerCPU, BootID: s.BootID,
 		Complete: s.Source == SourceMeasured && !s.Synthetic &&
 			s.CapturedAtMS != nil && s.MemTotalMB != nil && s.MemAvailMB != nil &&
 			s.Load1 != nil && s.ACPSessions != nil,
@@ -239,6 +263,13 @@ type snapshotWire struct {
 	Sessions       *int64   `json:"sessions"`
 	EstimatedMemMB *int64   `json:"estimated_mem_mb"`
 	EstMB          *int64   `json:"est_mb"`
+	MemSource         string   `json:"mem_source"`
+	PressureSome10    *float64 `json:"pressure_some10"`
+	PressureFull10    *float64 `json:"pressure_full10"`
+	PressureCPUSome10 *float64 `json:"pressure_cpu_some10"`
+	PressureCPUFull10 *float64 `json:"pressure_cpu_full10"`
+	LoadPerCPU        *float64 `json:"load_per_cpu"`
+	BootID            string   `json:"boot_id"`
 }
 
 // ParseHealthJSON parses one /v1/health body into the telemetry snapshot.
@@ -281,6 +312,9 @@ func ParseHealthJSON(backend string, raw []byte) (Snapshot, error) {
 			Synthetic: sw.Synthetic, MemTotalMB: sw.MemTotalMB,
 			MemAvailMB: sw.MemAvailMB, Load1: sw.Load1,
 			ACPSessions: sessions, EstimatedMemMB: est,
+			MemSource: sw.MemSource, PressureSome10: sw.PressureSome10, PressureFull10: sw.PressureFull10,
+			PressureCPUSome10: sw.PressureCPUSome10, PressureCPUFull10: sw.PressureCPUFull10,
+			LoadPerCPU: sw.LoadPerCPU, BootID: sw.BootID,
 		}
 		return Normalize(s), nil
 	}

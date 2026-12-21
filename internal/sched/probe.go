@@ -533,5 +533,5 @@ func probePassedCandidates(cands []Candidate) []Candidate {
 		}
 		out = append(out, c)
 	}
-	return out
+	return DedupeCandidates(out)
 }

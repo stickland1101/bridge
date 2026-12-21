@@ -10,6 +10,7 @@ import (
 	"github.com/stickland1101/bridge/internal/executor"
 	"github.com/stickland1101/bridge/internal/router"
 	"github.com/stickland1101/bridge/internal/sched"
+	"github.com/stickland1101/bridge/internal/telemetry"
 )
 
 // loadSchedPolicy 读取 sched.json；读失败时返回默认策略（observe），绝不
@@ -77,7 +78,8 @@ func validSessionValue(v string) bool {
 // （执行端自报没有排空标志，见 sched.Candidate.Draining）。
 func buildSchedCandidates(ctx context.Context, rt *router.Router, agent string, mgr *sched.Manager) []sched.Candidate {
 	rows := rt.All(ctx)
-	tiers := executorTierMap()
+	tiers, instances := executorMetaMaps()
+	now := time.Now()
 	out := make([]sched.Candidate, 0, len(rows))
 	for _, row := range rows {
 		if row.Backend.Local {
@@ -86,24 +88,32 @@ func buildSchedCandidates(ctx context.Context, rt *router.Router, agent string, 
 		h := row.Health
 		sat := h.MaxSessions > 0 && h.Sessions >= int64(h.MaxSessions)
 		c := sched.Candidate{
-			Name:           row.Backend.Name,
-			Healthy:        row.OK,
-			Saturated:      sat,
-			Priority:       row.Backend.Priority,
-			CanSession:     row.Backend.Session,
-			CanAgent:       backendCanAgent(row.Backend, agent),
-			MemTotalMB:     h.MemTotalMB,
-			MemAvailMB:     h.MemAvailMB,
-			MemWorkingMB:   h.MemWorkingMB,
-			MemHighMB:      h.MemHighMB,
-			MemMaxMB:       h.MemMaxMB,
-			CgroupKnown:    backendCgroupKnown(row.OK, h),
-			Load1:          h.Load1,
-			CPU:            h.CPU,
-			Sessions:       h.Sessions,
-			MaxSessions:    h.MaxSessions,
-			PressureFull10: h.PressureFull10,
-			MemOOMKills:    h.MemOOMKills,
+			Name:              row.Backend.Name,
+			Healthy:           row.OK,
+			Saturated:         sat,
+			Priority:          row.Backend.Priority,
+			CanSession:        row.Backend.Session,
+			CanAgent:          backendCanAgent(row.Backend, agent),
+			MemTotalMB:        h.MemTotalMB,
+			MemAvailMB:        h.MemAvailMB,
+			MemWorkingMB:      h.MemWorkingMB,
+			MemHighMB:         h.MemHighMB,
+			MemMaxMB:          h.MemMaxMB,
+			CgroupKnown:       backendCgroupKnown(row.OK, h),
+			InstanceID:        firstNonEmptyStr(h.RuntimeID, instances[row.Backend.Name]),
+			BootID:            h.BootID,
+			MemSource:         h.MemSource,
+			MemStale:          h.MemTelemetryStale(now, telemetry.DefaultStaleAfter),
+			Load1:             h.Load1,
+			CPU:               h.CPU,
+			LoadPerCPU:        h.LoadPerCPU,
+			Sessions:          h.Sessions,
+			MaxSessions:       h.MaxSessions,
+			PressureFull10:    h.PressureFull10,
+			PressureSome10:    h.PressureSome10,
+			PressureCPUSome10: h.PressureCPUSome10,
+			PressureCPUFull10: h.PressureCPUFull10,
+			MemOOMKills:       h.MemOOMKills,
 
 			// 临时运行时元信息：Kind 来自 backends.json，其余由执行端自报。
 			Kind:           row.Backend.Kind,
@@ -142,18 +152,26 @@ func buildSchedCandidates(ctx context.Context, rt *router.Router, agent string, 
 //
 // tier 是广义成本派发（P3-H2，影子）的档位输入。读目录失败一律返回空表：
 // 调度不能因为一个可选字段/策略目录读不到就让会话起不来（缺失时权重=1.0）。
-func executorTierMap() map[string]string {
+func executorMetaMaps() (tiers, instances map[string]string) {
 	pols, err := executor.LoadDir(executor.DefaultDir())
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	m := make(map[string]string, len(pols))
+	tiers = make(map[string]string, len(pols))
+	instances = make(map[string]string, len(pols))
 	for _, p := range pols {
 		if p.Tier != "" {
-			m[p.Name] = p.Tier
+			tiers[p.Name] = p.Tier
+		}
+		id := strings.TrimSpace(p.Onboard.InstanceID)
+		if id == "" {
+			id = strings.TrimSpace(p.InstanceID)
+		}
+		if id != "" {
+			instances[p.Name] = id
 		}
 	}
-	return m
+	return tiers, instances
 }
 
 // backendCgroupKnown 判断一个后端上报的 cgroup 数字是否可信。
@@ -169,11 +187,7 @@ func backendCgroupKnown(ok bool, h client.Health) bool {
 	if !ok {
 		return false
 	}
-	if h.CgroupReadable != nil {
-		return *h.CgroupReadable
-	}
-	// 旧执行端不报 cgroup_readable：以"是否报了任何 cgroup 数字"为准。
-	return h.MemWorkingMB > 0 || h.MemHighMB > 0 || h.MemMaxMB > 0
+	return sched.CgroupTrusted(h.CgroupReadable, h.MemWorkingMB, h.MemHighMB, h.MemMaxMB)
 }
 
 // configuredBackends 返回 backends.json 里配置的全部远端后端名。

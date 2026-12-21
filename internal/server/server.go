@@ -410,11 +410,35 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		free = 0
 	}
 	tel := sysprobe.ReadExecutorTelemetry()
+	// PSI 帧：cgroup memory.pressure 优先；cgroup 读不到时用 /proc/pressure/memory。
+	pressureSome, pressureFull := cg.PressureSome10, cg.PressureFull10
+	if !cg.PressureOK && tel.MemPressureOK {
+		pressureSome, pressureFull = tel.MemPressureSome, tel.MemPressureFull
+	}
 	now := time.Now()
 	capturedAtMS := now.UnixMilli()
 	snap := telemetry.NewMeasured(s.cfg.Name, capturedAtMS,
 		tel.MemTotalMB, tel.MemTotalOK, tel.MemAvailMB, tel.MemAvailOK,
 		tel.Load1, tel.Load1OK, sessions, true)
+	// 帧口径：来源、PSI、每核负载、boot_id。缺失保持 nil/空串，不写 0。
+	snap.MemSource = tel.MemSource
+	if tel.MemPressureOK {
+		v := tel.MemPressureSome
+		snap.PressureSome10 = &v
+		w := tel.MemPressureFull
+		snap.PressureFull10 = &w
+	}
+	if tel.CPUPressureOK {
+		v := tel.CPUPressureSome
+		snap.PressureCPUSome10 = &v
+		w := tel.CPUPressureFull
+		snap.PressureCPUFull10 = &w
+	}
+	if tel.Load1OK {
+		v := tel.LoadPerCPU
+		snap.LoadPerCPU = &v
+	}
+	snap.BootID = tel.BootID
 	body := map[string]any{
 		"ok":                      true,
 		"name":                    s.cfg.Name,
@@ -469,8 +493,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"mem_high_events": cg.HighEvents,
 		"mem_max_events":  cg.MaxEvents,
 		"mem_oom_kills":   cg.OOMKills,
-		"pressure_some10": cg.PressureSome10,
-		"pressure_full10": cg.PressureFull10,
+		"pressure_some10": pressureSome,
+		"pressure_full10": pressureFull,
 		"cpu":             runtime.NumCPU(),
 
 		// —— 凭据面就绪度：控制面用它在 dispatch 前判定“这条租约够不够新”——
@@ -504,7 +528,19 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if tel.Load1OK {
 		body["load1"] = tel.Load1
+		body["load_per_cpu"] = tel.LoadPerCPU
 	}
+	if tel.MemSource != "" {
+		body["mem_source"] = tel.MemSource
+	}
+	if tel.CPUPressureOK {
+		body["pressure_cpu_some10"] = tel.CPUPressureSome
+		body["pressure_cpu_full10"] = tel.CPUPressureFull
+	}
+	if tel.BootID != "" {
+		body["boot_id"] = tel.BootID
+	}
+	body["disk_source"] = diskSourceForRuntime(rt.Kind)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(body)

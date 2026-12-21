@@ -197,8 +197,21 @@ type Candidate struct {
 	// CgroupKnown 表示执行端真的读到了自己的 cgroup。false 时 MemWorkingMB
 	// 等数字不可信（旧执行端不报或容器内解析失败），展示要写 "-"。
 	CgroupKnown bool
-	Load1       float64
-	CPU         int
+	// InstanceID/BootID 是去重身份：同一台机器即使有多个 backend 别名
+	// （colab/colab-e、kaggle 三名两台）也只算一次。任一为空时不参与
+	// 去重（UNKNOWN 不等于同一台）。
+	InstanceID string
+	BootID     string
+	// Aliases 是去重时合并进来的其它 backend 名，仅作别名展示。
+	Aliases []string
+	// MemSource 是内存帧来源（cgroup/meminfo/windows/...）。MemStale=true
+	// 表示帧已过期：数字视为 UNKNOWN，准入保守放行而不是拿旧值拒绝。
+	MemSource string
+	MemStale  bool
+	Load1     float64
+	CPU       int
+	// LoadPerCPU 是 load1/CPU 的归一化值（帧原样上报）。
+	LoadPerCPU  float64
 	Sessions    int64
 	MaxSessions int
 	// FreeSessions 是执行端自报的动态空闲会话数（新执行端才报；旧执行端为 0）。
@@ -206,6 +219,11 @@ type Candidate struct {
 	// MaxSessions-Sessions 为准（见 poolScore）。
 	FreeSessions   int
 	PressureFull10 float64
+	// PressureSome10 / PressureCPUSome10 / PressureCPUFull10 是 PSI 帧字段；
+	// 缺失保持 0（旧执行端），准入只把已上报的值当证据。
+	PressureSome10    float64
+	PressureCPUSome10 float64
+	PressureCPUFull10 float64
 	// MemOOMKills 是执行端自报的累计 cgroup OOM kill 计数，用于连续溢出
 	// 降级（新 kill 才推进计数，历史累计不重复计）。
 	MemOOMKills uint64

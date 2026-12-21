@@ -26,6 +26,9 @@ type SysInfo struct {
 	DiskTotal int64   `json:"disk_total_mb"`
 	DiskUsed  int64   `json:"disk_used_mb"`
 	DiskUsedP float64 `json:"disk_used_pct"`
+	// DiskSource 是磁盘口径：statfs（实测）| unknown（如 Kaggle 宿主机
+	// 幻象）。unknown 时上面的数字一律为 0，下游不得据此做硬过滤。
+	DiskSource string `json:"disk_source,omitempty"`
 
 	// 会话 HOME 所在分区（执行端 -child-home，默认 /tmp）。
 	// pi 的会话文件、认证文件、编译缓存都写在这里：写满会 ENOSPC，pi 直接
@@ -66,6 +69,13 @@ type SysInfo struct {
 	MemOOMKills    uint64  `json:"mem_oom_kills,omitempty"`
 	PressureSome10 float64 `json:"pressure_some10,omitempty"`
 	PressureFull10 float64 `json:"pressure_full10,omitempty"`
+	// 内存帧口径：mem_source 为空表示旧执行端；cgroup 才是实测硬限，
+	// meminfo 退化必须被读侧看见。CPU PSI / 每核负载同帧上报。
+	MemSource         string  `json:"mem_source,omitempty"`
+	PressureCPUSome10 float64 `json:"pressure_cpu_some10,omitempty"`
+	PressureCPUFull10 float64 `json:"pressure_cpu_full10,omitempty"`
+	LoadPerCPU        float64 `json:"load_per_cpu,omitempty"`
+	BootID            string  `json:"boot_id,omitempty"`
 
 	// —— 运行时租约（由执行端的启动器自报）——
 	// Colab 执行端不是一台"常驻服务器"：它挂在一个有 TTL、会被回收的 runtime

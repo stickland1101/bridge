@@ -817,6 +817,9 @@ func (m *Manager) poolDecideMem(cands []Candidate, inflight map[string]int, rese
 // （colabAdmissionMem，est/reserved 为 0 时不触发，与旧行为一致）。
 func (m *Manager) poolDecidePinMem(cands []Candidate, inflight map[string]int, reservedMB map[string]int64, estMB int64, now time.Time,
 	sessionSlots bool, pin *PinLease, pinMode string, pinAffinity float64) poolOutcome {
+	// 别名重复台（colab/colab-e、kaggle 三名两台）只按 instance+boot 算一次，
+	// 否则同一台机器的内存在候选集里被算两遍。
+	cands = DedupeCandidates(cands)
 	out := poolOutcome{label: poolLabel(cands)}
 	// pinCode 是 strict 候选过滤（pin 面）产生的原因码，与逐台硬门的候选级
 	// 原因码（out.rejectCode）分开收集，只在没有任何候选级码时才回退使用。
