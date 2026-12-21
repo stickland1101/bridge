@@ -491,3 +491,41 @@ func TestBatchSizePolicyAdjustsOnFailureRate(t *testing.T) {
 		t.Fatalf("after five greens=%d want 2", size)
 	}
 }
+
+func TestMergeGateEntryStillRunsAffectedTests(t *testing.T) {
+	f := newFixture(t)
+	mark := filepath.Join(t.TempDir(), "merge-gate-calls")
+	t.Setenv("MQ_MARK", mark)
+	writeFile(t, f.dir, "scripts/merge-gate.sh", "#!/usr/bin/env bash\necho \"$*\" >> \"$MQ_MARK\"\necho FAKE_MERGE_GATE_PASS\nexit 0\n")
+	runGit(t, f.dir, "add", "-A")
+	runGit(t, f.dir, "commit", "-q", "-m", "fake merge gate")
+	runGit(t, f.dir, "branch", "-f", "beta", "main")
+	bad := f.branch("fix/bad-test", map[string]string{
+		"p/p.go":      "package p\n\nfunc P() int { return 1 }\n",
+		"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestBad(t *testing.T) { t.Fatal(\"boom\") }\n",
+	})
+	s, db := testStore(t)
+	enqueue(t, s, "r", "fix/bad-test", bad)
+	res, err := Run(context.Background(), runOpts(t, f, db, "r"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls, _ := os.ReadFile(mark); !strings.Contains(string(calls), "-C") {
+		t.Fatalf("merge-gate.sh was not invoked (mark=%q)", calls)
+	}
+	if len(res.Ejected) != 1 || res.Ejected[0] != "fix/bad-test" {
+		t.Fatalf("ejected=%v want [fix/bad-test] (affected test failure must not be masked by a green merge-gate entry)", res.Ejected)
+	}
+	var class string
+	for _, b := range res.Branches {
+		if b.Branch == "fix/bad-test" {
+			class = b.Class
+		}
+	}
+	if class != ClassCode {
+		t.Fatalf("class=%q want %q", class, ClassCode)
+	}
+	if res.CheckRun.Conclusion != "FAIL" {
+		t.Fatalf("check_run conclusion=%q want FAIL", res.CheckRun.Conclusion)
+	}
+}

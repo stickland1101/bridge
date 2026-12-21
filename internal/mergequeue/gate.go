@@ -338,6 +338,19 @@ func RunGate(ctx context.Context, opts GateOptions) GateResult {
 		res.Source = "merge-gate.sh"
 		res.Status, res.Class = classify(res.ExitCode, ctx.Err() == context.DeadlineExceeded, res.Output)
 		res.RedPackets = redPacketsFromText(res.Output)
+		// merge-gate.sh owns whole-tree build/vet; the queue still adds the
+		// affected-package tests the spec requires (check.sh, when present,
+		// owns both and is trusted as the single entry point above).
+		if res.Status == GatePass {
+			if tRes := runAffectedTests(ctx, opts.Dir, env, opts.AffectedPackages); tRes.ExitCode != 0 || tRes.Status != GatePass {
+				res.Output += tRes.Output
+				res.ExitCode = tRes.ExitCode
+				res.Status, res.Class = tRes.Status, tRes.Class
+				res.RedPackets = append(res.RedPackets, tRes.RedPackets...)
+			} else {
+				res.Output += tRes.Output
+			}
+		}
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res
 	}
@@ -356,20 +369,35 @@ func RunGate(ctx context.Context, opts GateOptions) GateResult {
 		}
 	}
 	if status == GatePass {
-		for _, pkg := range dedupPackages(opts.AffectedPackages) {
-			res := runCmd(ctx, opts.Dir, env, "go", "test", "./"+pkg)
-			allOut.WriteString(res.Output)
-			if res.ExitCode != 0 {
-				exit = res.ExitCode
-				status, class = classify(res.ExitCode, ctx.Err() == context.DeadlineExceeded, res.Output)
-				break
-			}
+		tRes := runAffectedTests(ctx, opts.Dir, env, opts.AffectedPackages)
+		allOut.WriteString(tRes.Output)
+		if tRes.ExitCode != 0 || tRes.Status != GatePass {
+			exit, status, class = tRes.ExitCode, tRes.Status, tRes.Class
 		}
 	}
 	out := allOut.String()
 	return GateResult{Source: "inline", Status: status, Class: class, ExitCode: exit,
 		RedPackets: redPacketsFromText(out), Output: tail(out, 8000),
 		DurationMS: time.Since(start).Milliseconds()}
+}
+
+// runAffectedTests runs one `go test` per affected package in sorted order and
+// stops at the first red so attribution keeps a single clear culprit.
+func runAffectedTests(ctx context.Context, dir string, env []string, packages []string) GateResult {
+	var out strings.Builder
+	res := GateResult{Status: GatePass}
+	for _, pkg := range dedupPackages(packages) {
+		r := runCmd(ctx, dir, env, "go", "test", "./"+pkg)
+		out.WriteString(r.Output)
+		if r.ExitCode != 0 {
+			res.ExitCode = r.ExitCode
+			res.Status, res.Class = classify(r.ExitCode, ctx.Err() == context.DeadlineExceeded, r.Output)
+			res.RedPackets = redPacketsFromText(r.Output)
+			break
+		}
+	}
+	res.Output = out.String()
+	return res
 }
 
 func fileExists(p string) bool {
