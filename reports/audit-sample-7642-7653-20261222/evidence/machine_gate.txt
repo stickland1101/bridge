@@ -1,0 +1,117 @@
+== Machine gate: remote head / unique / marker / diff ==
+== 7642 okx: fix/okx-crawl35-20261221 (baseline f82198ddd7ac7fd4bb84458a2f99ab47cff39a8f) ==
+$ (subshell sourced staged lane-okx.env; no values printed) git -C /work/audit-7642-okx ls-remote --heads origin refs/heads/fix/okx-crawl35-20261221
+f5ba7d3b75fa10f794ab83561c6b16a1bfbd0e5a	refs/heads/fix/okx-crawl35-20261221
+rc=0
+$ git rev-parse HEAD
+f5ba7d3b75fa10f794ab83561c6b16a1bfbd0e5a
+rc=0
+$ git rev-list --left-right --count f82198d...HEAD
+0	4
+rc=0
+$ git merge-base --is-ancestor f82198d HEAD
+rc=0
+$ git diff --shortstat f82198d..HEAD
+ 29 files changed, 4525 insertions(+)
+$ git log --oneline f82198d..HEAD
+f5ba7d3 docs(crawl35): record local and remote self-check
+6aeb12e feat(crawl35): land 11 new rows and settlement OKX-CRAWL35-DONE
+ec1fd0d checkpoint: crawl35 tool, tests, and plan with crawl34 baseline
+f2879fa checkpoint: crawl35 lane gate0 and plan
+$ git grep -n OKX-CRAWL35-DONE HEAD -- reports/okx-crawl35-20261221/SETTLEMENT.md
+HEAD:reports/okx-crawl35-20261221/SETTLEMENT.md:3:OKX-CRAWL35-DONE
+HEAD:reports/okx-crawl35-20261221/SETTLEMENT.md:250:  baseline `f82198d...`; unique commits > 0; marker `OKX-CRAWL35-DONE`
+rc=0
+$ git show HEAD:reports/okx-crawl35-20261221/verify.log | grep -E "head=|baseline_head|unique_commits"
+head=6aeb12ec5ff19e4ae329871ebc02d2e986b7dc70
+local_head=6aeb12ec5ff19e4ae329871ebc02d2e986b7dc70
+remote_head=6aeb12ec5ff19e4ae329871ebc02d2e986b7dc70
+fetched_head=6aeb12ec5ff19e4ae329871ebc02d2e986b7dc70
+baseline_head=f82198ddd7ac7fd4bb84458a2f99ab47cff39a8f
+unique_commits_vs_baseline=2
+unique_commits_gt_zero=yes
+$ git rev-list --count f82198d..6aeb12e  # actual unique at recorded verify head
+3
+$ git rev-list --count f82198d..HEAD     # actual unique at final head
+4
+
+== 7651 newapi: fix/merge-newapi-next2-20261221 (settlement pre-merge beta baseline 1df61657466f9ffc40f4c0c767005a9aacba5b01) ==
+$ (subshell sourced staged lane-newapi.env; no values printed) git -C /work/audit-7651-newapi ls-remote --heads origin refs/heads/fix/merge-newapi-next2-20261221 refs/heads/beta refs/heads/main
+be666b53422b986746d5150e88a654718a5727f2	refs/heads/beta
+be666b53422b986746d5150e88a654718a5727f2	refs/heads/fix/merge-newapi-next2-20261221
+c0b357adda8d753c804e88b477c53ddf0a729356	refs/heads/main
+rc=0
+$ git -C /work/audit-7651-newapi fetch origin beta  # updates FETCH_HEAD for single-branch clone
+From https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi
+ * branch            beta       -> FETCH_HEAD
+rc=0
+$ git rev-parse HEAD
+be666b53422b986746d5150e88a654718a5727f2
+rc=0
+$ git rev-parse FETCH_HEAD  # remote beta fetched at audit time
+be666b53422b986746d5150e88a654718a5727f2
+$ git config --get-all remote.origin.fetch  # single-branch main; local origin/beta ref stale
++refs/heads/main:refs/remotes/origin/main
+$ git rev-list --left-right --count 1df6165...HEAD  # unique vs settlement pre-merge beta baseline
+0	5
+rc=0
+$ git rev-list --left-right --count FETCH_HEAD...HEAD  # vs remote beta at audit time
+0	0
+rc=0
+$ git merge-base --is-ancestor 1df6165 HEAD
+rc=0
+$ git diff --shortstat 1df6165..HEAD
+ 9 files changed, 479 insertions(+), 14 deletions(-)
+$ git log --oneline 1df6165..HEAD
+be666b5 docs(merge): merge-next2 report (MERGE-NEWAPI-NEXT2-DONE)
+414b6f4 merge: fix/newapi-gap90-20261221 into beta (merge batch next2)
+21e18ba docs(gap90): settlement - NEWAPI-GAP90-DONE
+594dabf fix(gap90): persist logs.username at write time and filter on it (legacy fallback)
+6a7e9b4 test(gap90): failing e2e fixture for logs.username; checkpoint
+$ git grep -n MERGE-NEWAPI-NEXT2-DONE HEAD -- reports/merge-newapi-next2-20261221.md
+HEAD:reports/merge-newapi-next2-20261221.md:3:MERGE-NEWAPI-NEXT2-DONE
+rc=0
+NOTE: remote beta now equals be666b5 (same as lane head). Settlement/done at 16:00Z said beta not pushed; actor/time UNKNOWN. Machine gate head != settlement pre-merge baseline 1df6165 and unique=5 there; vs current remote beta unique=0.
+
+== 7653 bridge: fix/audit-7626-rebuild-20261221 (baseline main 6e16c990f561f366b89eff60513c6ed94fa47a55) ==
+$ git -C /work/audit-7653 ls-remote --heads origin refs/heads/fix/audit-7626-rebuild-20261221
+2fdad7a514e7ffc2d6018314c628fabbf13a6017	refs/heads/fix/audit-7626-rebuild-20261221
+rc=0
+$ git rev-parse HEAD
+2fdad7a514e7ffc2d6018314c628fabbf13a6017
+rc=0
+$ git rev-list --left-right --count 6e16c99...HEAD
+0	1
+rc=0
+$ git merge-base --is-ancestor 6e16c99 HEAD
+rc=0
+$ git diff --shortstat 6e16c99..HEAD
+ 1 file changed, 224 insertions(+)
+$ git log --oneline 6e16c99..HEAD
+2fdad7a audit(7626): lane env injection and exact-repo scope redo report
+$ git grep -n AUDIT-7626-REBUILD-DONE HEAD -- reports/audit-7626-rebuild-20261221.md
+HEAD:reports/audit-7626-rebuild-20261221.md:4:- marker：`AUDIT-7626-REBUILD-DONE`
+HEAD:reports/audit-7626-rebuild-20261221.md:222:- 本报告含 marker：`AUDIT-7626-REBUILD-DONE`。
+rc=0
+
+== 7655 bridge: fix/audit-sample-7638-7641-20261221 (baseline main 6e16c990f561f366b89eff60513c6ed94fa47a55) ==
+$ git -C /work/audit-7655 ls-remote --heads origin refs/heads/fix/audit-sample-7638-7641-20261221
+51731fe8e5a8cd938e1cf4349ec219367f73fbc9	refs/heads/fix/audit-sample-7638-7641-20261221
+rc=0
+$ git rev-parse HEAD
+51731fe8e5a8cd938e1cf4349ec219367f73fbc9
+rc=0
+$ git rev-list --left-right --count 6e16c99...HEAD
+0	2
+rc=0
+$ git merge-base --is-ancestor 6e16c99 HEAD
+rc=0
+$ git diff --shortstat 6e16c99..HEAD
+ 7 files changed, 235 insertions(+)
+$ git log --oneline 6e16c99..HEAD
+51731fe audit: final 7638/7641 verdicts PASS/PASS with reproduced five-table FAIL
+6618447 audit: checkpoint gate0/machine-gate/five-table reproduction for 7638/7641
+$ git grep -n AUDIT-SAMPLE-7638-7641-DONE HEAD -- reports/audit-sample-7638-7641-20261221.md
+HEAD:reports/audit-sample-7638-7641-20261221.md:5:- Marker: `AUDIT-SAMPLE-7638-7641-DONE`
+HEAD:reports/audit-sample-7638-7641-20261221.md:113:AUDIT-SAMPLE-7638-7641-DONE
+rc=0

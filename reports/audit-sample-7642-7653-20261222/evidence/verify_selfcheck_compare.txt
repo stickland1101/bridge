@@ -1,0 +1,41 @@
+== 7642 verify.log self-check vs actual git history ==
+$ git show HEAD:reports/okx-crawl35-20261221/verify.log
+== local verify 2026-12-21T16:01:41Z
+branch=fix/okx-crawl35-20261221
+head=6aeb12ec5ff19e4ae329871ebc02d2e986b7dc70
+marker=OKX-CRAWL35-DONE
+source_files=11
+manifest_rows=11
+manifest_new=11
+manifest_source=11
+duplicates=0
+pytest_tail=131 passed, 5 skipped in 30.13s pytest_rc=PYTEST_RC=0
+smoke_tail=SMOKE_CRAWL_RC=0 SMOKE_VERIFY rows=1 source_file=strategies/round-20261221-35/github-topic/jamking168-backtest-audit-backtest_audit.py-534f2827.py bytes=10491 sha256=8f4dcafe1cca691f280981407bd0a8d1fa15bac948a9a0e250d55bb0ce2b35b9 status=OK  smoke_rc=0
+crawl_tail=round=20261221-35 rows=11 new=11 source_new=11 duplicates=0 errors=0 unknown_surfaces=3 rc=0 out=/work/.okx-lanes/okx-crawl35-20261221-de5359b4/reports/okx-crawl35-20261221  crawl_rc=0
+marker_sha256=aa62bcbb08af45ad981986b1f981a1d60744e57c2b310ab77097449ecd1e06a7
+forbidden_artifacts=0
+max_source_bytes=33832
+== remote self-check 2026-12-21T16:01:41Z
+local_head=6aeb12ec5ff19e4ae329871ebc02d2e986b7dc70
+remote_head=6aeb12ec5ff19e4ae329871ebc02d2e986b7dc70
+fetched_head=6aeb12ec5ff19e4ae329871ebc02d2e986b7dc70
+baseline_head=f82198ddd7ac7fd4bb84458a2f99ab47cff39a8f
+head_differs_from_baseline=yes
+unique_commits_vs_baseline=2
+unique_commits_gt_zero=yes
+marker_on_remote=1
+remote_matches_local=yes
+
+$ git show HEAD:reports/okx-crawl35-20261221/SETTLEMENT.md | sha256sum
+aa62bcbb08af45ad981986b1f981a1d60744e57c2b310ab77097449ecd1e06a7  -
+
+$ git log --format="%h %ci %s" f82198d..HEAD
+f5ba7d3 2026-12-21 16:01:49 +0000 docs(crawl35): record local and remote self-check
+6aeb12e 2026-12-21 16:00:54 +0000 feat(crawl35): land 11 new rows and settlement OKX-CRAWL35-DONE
+ec1fd0d 2026-12-21 15:45:02 +0000 checkpoint: crawl35 tool, tests, and plan with crawl34 baseline
+f2879fa 2026-12-21 15:33:34 +0000 checkpoint: crawl35 lane gate0 and plan
+$ for h in 6aeb12e HEAD; do echo -n "$h unique="; git rev-list --count f82198d..$h; done
+6aeb12e unique=3
+HEAD unique=4
+
+Observation: verify.log recorded head 6aeb12e and unique=2; actual unique at 6aeb12e is 3 and at final HEAD f5ba7d3 is 4; done receipt summary says unique=3. Head!=baseline and unique>0 remain true. verify.log is stale self-check evidence, not a falsified push.

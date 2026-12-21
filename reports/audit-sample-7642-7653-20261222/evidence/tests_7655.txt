@@ -1,0 +1,47 @@
+== 7655 bridge five-table FAIL / coldstart smoke reproduction (pure report branch; no code diff vs main) ==
+note: branch HEAD 51731fe built with:
+$ go build -o /tmp/audit7655_bridge ./cmd/bridge
+BUILD_RC=0 (46.8s; /tmp Go module cache had been dropped by session migration)
+$ sha256sum /tmp/audit7655_bridge
+ac910cd3abae73867b6ca3a24b55f512668d7b6d708c53c27332cbf39e8aca06  /tmp/audit7655_bridge
+$ /tmp/audit7655_bridge version -full
+bridge dev commit 51731fe8e5a8cd938e1cf4349ec219367f73fbc9
+
+$ BRIDGE_BIN=/tmp/audit7655_bridge bash scripts/reconciler-owner-coldstart-smoke.sh
+fixture_work=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.HSkfzb
+db_before=ABSENT
+entrypoint_default_resident_pid=35568
+resident_alive_after_tick=YES
+healthcheck_rc=0
+entrypoint_terminated_rc=0
+reconciler-owner: starting mode=shadow db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.HSkfzb/state/bridge.db interval=60s
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.HSkfzb/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797869838438-d28dc115009b desired=9 clamped=9 errors=0 mode=shadow
+count lanes=1
+count lane_events=1
+count dynconc_ticks=1
+count dynconc_state=1
+count dynconc_metrics=4
+row lanes=('lane-coldstart-smoke-20261221', 'dispatching', 'external')
+row lane_events=('lane-coldstart-smoke-20261221', 'reconcile', 'reconciler-owner', 'unknown: no decisive evidence')
+row dynconc_ticks=('dyn-1797869838438-d28dc115009b', 'shadow', 9, 9)
+row dynconc_state(id,target,breaker_level)=(1, 9, 9)
+rows dynconc_metrics=[('control', 1, 'proc'), ('demand', 1, 'ledger'), ('inflight', 1, 'lanes'), ('supply', 0, 'unknown')]
+COLDSTART_RC=0
+
+$ BRIDGE_BIN=/tmp/audit7655_bridge bash scripts/acceptance-bridge-canary-owner-20261221.sh --db <coldstart DB>
+PASS    gate0                              host=0e5a3c68a44e root=/work/audit-7655 base=/work/bridge git_worktree=true origin_broker=code.stickland.top insteadof_effective=yes lease=present token=present avail_kb=110019500 (>=20971520)
+PASS    db.file                            readable read-only path=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.HSkfzb/state/bridge.db size=868352 tables=51
+PASS    db.table.lanes                     rows=1 (>0)
+FAIL    db.table.lane_queue                rows=0 (empty table is not live wiring evidence; 0 != PASS)
+PASS    db.table.lane_events               rows=1 (>0)
+FAIL    db.table.lane_bindings             rows=0 (empty table is not live wiring evidence; 0 != PASS)
+PASS    db.table.dynconc_ticks             rows=1 (>0)
+UNKNOWN spawn.external_growth              spawn command not configured (--spawn-cmd/DEPLOY_CANARY_SPAWN_CMD); cannot prove external growth
+PASS    capability.exact_repo              rc=0 source=default repo=stickland1101/bridge.git hash_output=6e16c990f561f366b89eff60513c6ed94fa47a55	HEAD dur_ms=1973
+PASS    insteadof.rewrite                  config_rc=0 geturl_rc=0 origin=file:/tmp/.gitconfig effective=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git ssh_rewrite=yes
+UNKNOWN notify.inbox                       inbox root absent: /tmp/.local/state/bridge/lane-inbox (checked=/tmp/.local/state/bridge/lane-inbox,/home/collin/.local/state/bridge/lane-inbox,/home/bridge/.local/state/bridge/lane-inbox,/work/.local/state/bridge/lane-inbox); missing != PASS
+PASS    capability.other_repo_ls_remote    rc=128 denied_class=denied repo=stickland1101/colab-lab.git source=default output=fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git%2Fgithub/stickland1101/colab-lab.git/': The requested URL returned error: 403 dur_ms=1070
+UNKNOWN capability.delete_branch           shape probe command not configured (--delete-branch-cmd/DEPLOY_CANARY_CAPABILITY_DELETE_CMD): gap; read-only script refuses destructive default
+PASS    binary.version_identity            path=/tmp/audit7655_bridge sha256=ac910cd3abae73867b6ca3a24b55f512668d7b6d708c53c27332cbf39e8aca06 version=dev --version_rc=0 version_rc=0 full_rc=0 full='bridge dev commit 51731fe8e5a8cd938e1cf4349ec219367f73fbc9' vcs_revision=51731fe8e5a8cd938e1cf4349ec219367f73fbc9
+SUMMARY pass=9 fail=2 unknown=3 overall=FAIL db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.HSkfzb/state/bridge.db host=0e5a3c68a44e
+ACCEPT_RC=1

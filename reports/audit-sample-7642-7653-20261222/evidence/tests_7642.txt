@@ -1,0 +1,39 @@
+== 7642 okx tests/smoke reproduction ==
+$ python3 -m pytest -q tests
+.................................................sssss.................. [ 52%]
+................................................................         [100%]
+131 passed, 5 skipped in 3.67s
+PYTEST_RC=0
+
+$ python3 tools/okx_crawl_20261221_35.py --help
+usage: okx_crawl_20261221_35.py [-h] --baseline BASELINE [--round ROUND]
+                                [--report-name REPORT_NAME]
+                                [--sources SOURCES]
+                                [--limit-per-source LIMIT_PER_SOURCE]
+                                [--rate RATE] [--timeout TIMEOUT]
+                                [--retries RETRIES] [--out-root OUT_ROOT]
+                                [--append]
+
+OKX strategy crawl -- round 20261221-35.
+
+options:
+  -h, --help            show this help message and exit
+TOOL_HELP_RC=0
+
+$ python3 tools/okx_crawl_20261221_35.py --baseline /tmp/audit7642_baseline.json --sources github-topic --limit-per-source 1 --rate 0.2 --timeout 10 --retries 1 --out-root /tmp/audit7642-smoke
+round=20261221-35 rows=1 new=1 source_new=1 duplicates=0 errors=0 unknown_surfaces=0 rc=0
+out=/tmp/audit7642-smoke/reports/okx-crawl35-20261221
+SMOKE_RC=0
+$ sha256sum /tmp/audit7642-smoke/strategies/round-20261221-35/github-topic/jamking168-backtest-audit-backtest_audit.py-534f2827.py
+8f4dcafe1cca691f280981407bd0a8d1fa15bac948a9a0e250d55bb0ce2b35b9  /tmp/audit7642-smoke/strategies/round-20261221-35/github-topic/jamking168-backtest-audit-backtest_audit.py-534f2827.py
+$ stat -c '%s' /tmp/audit7642-smoke/strategies/round-20261221-35/github-topic/jamking168-backtest-audit-backtest_audit.py-534f2827.py
+10491
+
+$ manifest/source verification (python inline)
+manifest_rows 11 new 11 has_source 11 dup 0
+sha_bad 0 source_len_equals_char_count 11 total_bytes 103482 max_bytes 33832
+summary rows 11 new_rows 11 source_rows 11 duplicates 0 errors {} unknown_surfaces 3
+MANIFEST_VERIFY_RC=0
+
+$ du -sk strategies/round-20261221-35  # report says 124 KiB disk usage
+124	strategies/round-20261221-35

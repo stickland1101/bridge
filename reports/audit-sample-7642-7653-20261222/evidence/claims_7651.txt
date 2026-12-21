@@ -1,0 +1,105 @@
+== 7651 report/claims cross-check ==
+$ git diff --stat 1df6165..HEAD
+ package.json                           |   2 +-
+ reports/merge-newapi-next2-20261221.md | 161 +++++++++++++++++++++++++++++++++
+ reports/newapi-gap90-20261221.md       | 130 ++++++++++++++++++++++++++
+ schema.sql                             |   3 +
+ scripts/migrate.py                     |   9 ++
+ src/db.js                              |  34 ++++---
+ src/log_fields.js                      |  19 +++-
+ tests/test_gap031_log_fields.mjs       |   1 +
+ tests/test_gap090_log_username_e2e.mjs | 134 +++++++++++++++++++++++++++
+ 9 files changed, 479 insertions(+), 14 deletions(-)
+$ git diff --name-only 1df6165..HEAD
+package.json
+reports/merge-newapi-next2-20261221.md
+reports/newapi-gap90-20261221.md
+schema.sql
+scripts/migrate.py
+src/db.js
+src/log_fields.js
+tests/test_gap031_log_fields.mjs
+tests/test_gap090_log_username_e2e.mjs
+$ grep -n "^## \|未推 \|beta\|226\|1939846\|gap92\|gap88" reports/merge-newapi-next2-20261221.md | head -60
+7:- 合并目标: `beta` 血统（本 lane 只推自己的分支；未推 `beta`/`main`，未部署）
+8:- 合前 `beta`: `1df61657466f9ffc40f4c0c767005a9aacba5b01`
+14:## 0. Gate0（环境正面核验）
+28:## 1. 源支核验（ls-remote / 祖先 / 独有 / marker）
+31:$ git merge-base --is-ancestor origin/beta origin/<src>   # 三支均 rc=0
+32:$ git rev-list --count origin/beta..origin/<src>          # 三支均 = 3
+38:| `fix/newapi-gap89b-20261221`（7622） | `3a389f57beff081939846b4ac9da753ab18e5562` | `NEWAPI-GAP89B-DONE` | 3 | **跳过敏（package.json 冲突）** |
+40:| `fix/newapi-gap88-20261221` | `00f5e0847197e040a36eac978c1bf39a12283c9a` | 上批冲突已跳过 | — | **本批不重试**（按指示） |
+41:| `fix/newapi-gap92-20261221`（7644） | `6cd0372ca63f0e408f64669886bafbf727116066` | 在飞 | — | **不合**（在飞） |
+43:- `gap89b@1939846` 的核验：本地全 refs `rev-list --all`、`git cat-file -t 1939846` 与
+44:  `git fetch origin 1939846` 均不存在该对象（`fatal: couldn't find remote ref 1939846`）。
+46:  因此按当前头核验/冒烟，但 **1939846 的确切身份是 UNKNOWN，不等于 PASS**。
+48:## 2. 合并
+51:$ git checkout -B fix/merge-newapi-next2-20261221 origin/beta
+53:    -m "merge: fix/newapi-gap90-20261221 into beta (merge batch next2)"
+61:- 最终本 lane 内容 = `beta` + gap90；未合 `main`。
+63:## 3. 整树门（`test:unit` 逐条拆分）
+69:DONE total=226 green=221 red=5
+72:5 条红在 `origin/beta@1df6165` 的 detached worktree 逐条复跑，rc 与末行一致：
+74:| 测试 | 本 lane | beta 基线 | 判定 |
+85:## 4. 改动模块真冒烟
+116:## 5. 源支删除尝试
+118:`beta` 未更新（本 lane 只推自己的分支），因此只做无破坏的权限探测，不真删：
+128:- **未执行真删**：`beta` 尚未合入，且 gap89b/gap91 未合；现在删除源 ref 会过早丢引用（内容虽在 lane 分支可达）。
+129:  真正删除应放在 lane 合入 `beta` 后的清理步骤。
+132:## 6. 新问题
+134:1. **`gap89b@1939846` 对象不存在**：远端/本地均不可取（见 §1）。当前头 `3a389f5` 已冒烟通过，但该 SHA 的确切身份 UNKNOWN。
+136:3. **5 条既有整树红**：GAP-005 rerank 断言陈旧（Bedrock 与 Cohere 都注册 rerank），在 `beta` 基线同样 rc=1，不属本批。
+137:4. **源删权限与预期不同**：dry-run 可删，不是 403；因未合 `beta` 未真删。
+138:5. **在飞/不重试**：gap92（`6cd0372`）在飞未合；gap88（`00f5e08`）按指示本批不重试。
+141:## 7. 全流程：资源清单 / 不存在怎么办 / 欠账
+149:| `1939846` 对象 | 不存在 | 以当前头 `3a389f5` 核验并如实标 UNKNOWN | 需上游确认该 SHA |
+150:| 隔离 worktree（beta 基线 / gap91 / gap89b） | 不存在 | `git worktree add --detach` + 软链 `node_modules` | 用后清理，不入库 |
+153:| `beta` / `main` | 存在 | 未合并、未推送 | 待控制面合并 |
+158:## 8. 结论
+160:本批合并 **1/3**：gap90 无冲突合入并完成真启动 HTTP 冒烟；gap89b、gap91 因 `package.json` 同行冲突按规则跳过并各自在分支上冒烟通过；gap88 按指示不重试，gap92 在飞不合。
+161:整树 226 段：221 绿 / 5 既有基线红 / 本路新增红 0。未合 `beta`/`main`，未部署；背压/canary UNKNOWN。
+
+$ sed -n "85,106p" reports/merge-newapi-next2-20261221.md  # §4.1 smoke section
+## 4. 改动模块真冒烟
+
+### 4.1 合入模块 GAP-90（logs.username 写读）
+
+| 步骤 | 确切命令 | rc | 结果原文（截取） |
+| --- | --- | ---: | --- |
+| 本地 D1 schema | `CI=1 ./node_modules/.bin/wrangler d1 execute newapi-db --local --file schema.sql -y` | 0 | schema 执行成功 |
+| 种子 | `python3 scripts/seed.py --local --reset --admin-password <local-test-only>` | 0 | `==> seed done. admin / demo users ready.` |
+| 真启动 | `CI=1 WRANGLER_SEND_METRICS=false ./node_modules/.bin/wrangler dev --local --ip 127.0.0.1 --port 18891 --var JWT_SECRET:<local-dev-only>` | ready | 6s 后 `GET /api/status` → **HTTP 200** |
+| 真 HTTP 登录 | `POST /api/user/login`（admin，本地种子口令） | 200 | `{"success":true,"message":"登录成功","data":{"id":1,"username":"admin"}}` |
+| 真 HTTP 签到 | `POST /api/user/checkin`（cookie） | 200 | `{"success":true,"message":"签到成功","data":{"quota_awarded":7636,"checkin_date":"2026-12-21"}}` |
+| 自助日志 | `GET /api/log/self`（cookie） | 200 | `total:1`，item `username:"admin"`、`type:1` |
+| 管理端过滤 | `GET /api/log/?username=admin&page=1&page_size=10` | 200 | `total:1`，item `username:"admin"` |
+| 反例过滤 | `GET /api/log/?username=nobody&page=1&page_size=10` | 200 | `total:0`，`items:[]` |
+| 停服 | 进程组 TERM/KILL | — | `curl` → `HTTP=000`，`curl_rc=7`（端口已关） |
+
+内存级 e2e（真实 worker.fetch + in-process D1）另行复核：
+`node tests/test_gap090_log_username_e2e.mjs` → **rc=0，`GAP-90 e2e: 4 passed, 0 failed`**（含 legacy 空 username 回退）；
+`node tests/test_gap031_log_fields.mjs` → **rc=0，12 passed, 0 failed**。
+
+**GAP-90 冒烟判定：PASS**（真启动 + 真 HTTP 关键路径 + 反例）。
+
+
+$ git show HEAD:scripts/migrate.py | sed -n "387,390p"  # remote head blob line 389
+    # GAP-031: upstream Log.Ip is indexed for IP-scoped log searches.
+    'CREATE INDEX IF NOT EXISTS idx_logs_ip ON logs(ip)',
+    'CREATE INDEX IF NOT EXISTS idx_logs_username ON logs(username)',,
+    'CREATE INDEX IF NOT EXISTS idx_log_export_locks_expires ON log_export_locks(expires_at)',
+
+$ grep -n "migrate.py" tests/test_gap031_log_fields.mjs
+4:// Covers: schema.sql + migrate.py columns, two-pass migration, all four fields
+47:// Pull the real migration entries out of migrate.py so this test cannot pass
+50:  const py = read('scripts/migrate.py');
+100:await t('migrate.py contains one guarded ALTER per new column', () => {
+104:  assert.match(read('scripts/migrate.py'), /idx_logs_ip ON logs\(ip\)/);
+
+$ git cat-file -t 1939846 2>&1; echo rc=$?
+fatal: Not a valid object name 1939846
+rc=128
+$ git rev-parse --is-shallow-repository
+true
+
+Observation: report smoke §4.1 ran schema.sql + seed.py via wrangler, not scripts/migrate.py; test_gap031 only regex-checks migrate.py text; whole-tree has no Python compile step. Report 226-seg summary has no per-seg logs committed; not independently rerun.

@@ -1,0 +1,74 @@
+== 7651 newapi tests/smoke reproduction ==
+note: node_modules symlinked read-only to /work/newapi/node_modules for isolated worktree
+$ node tests/test_gap090_log_username_e2e.mjs
+(node:39229) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[ssrf] note: SSRF_DNS_POST_RESOLVE is inactive on this runtime (non-Workers default); deployed Workers keep post-resolve DNS validation on unless it is explicitly disabled.
+GAP-90 · logs.username e2e (worker.fetch + in-process D1)
+  PASS check-in writes logs.username and /api/log/self returns it
+  PASS admin list exposes username and filters by the stored column
+  PASS legacy rows with empty username still match the admin filter
+  PASS another user does not see the first user log
+
+GAP-90 e2e: 4 passed, 0 failed
+E2E_RC=0
+
+$ node tests/test_gap031_log_fields.mjs
+== schema + migration ==
+  PASS schema.sql declares all four columns with legacy-safe defaults
+  PASS migrate.py contains one guarded ALTER per new column
+  PASS migration is idempotent and leaves legacy rows readable
+== write path ==
+  PASS elapsed seconds match upstream Unix-second delta
+  PASS db.addLog supplies upstream defaults when a caller omits GAP-031 fields
+  PASS other is always a bounded JSON object
+  PASS streaming consume log writes all four fields (fake fixture IP)
+  PASS non-streaming consume log writes all four fields
+  PASS every addLog call site builds the four fields
+== streaming call sites ==
+model rate limit config load failed TypeError: DB.prepare is not a function
+    at loadModelRateLimitConfig (file:///work/audit-7651-newapi/src/model_rate_limit.js:295:27)
+    at Module.admitModelRequest (file:///work/audit-7651-newapi/src/model_rate_limit.js:397:70)
+    at admitModelRequest (file:///work/audit-7651-newapi/src/realtime_ws.js:554:34)
+    at file:///work/audit-7651-newapi/src/realtime_ws.js:738:33
+    at dial (file:///work/audit-7651-newapi/src/realtime_ws.js:816:7)
+    at handleRealtimeUpgrade (file:///work/audit-7651-newapi/src/realtime_ws.js:915:11)
+    at file:///work/audit-7651-newapi/tests/test_gap031_log_fields.mjs:243:9
+    at t (file:///work/audit-7651-newapi/tests/test_gap031_log_fields.mjs:21:15)
+    at file:///work/audit-7651-newapi/tests/test_gap031_log_fields.mjs:224:7
+(node:39268) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+  PASS realtime WebSocket bill writes all four fields (fake fixture IP)
+== read / query path ==
+  PASS all log query surfaces expose the new fields
+  PASS legacy rows without the columns do not break read-side projection
+
+GAP-031 unit: 12 passed, 0 failed
+GAP031_RC=0
+
+$ python3 -m py_compile scripts/migrate.py
+  File "scripts/migrate.py", line 389
+    'CREATE INDEX IF NOT EXISTS idx_logs_username ON logs(username)',,
+                                                                     ^
+SyntaxError: invalid syntax
+PY_COMPILE_RC=1
+
+$ python3 scripts/migrate.py --help
+  File "/work/audit-7651-newapi/scripts/migrate.py", line 389
+    'CREATE INDEX IF NOT EXISTS idx_logs_username ON logs(username)',,
+                                                                     ^
+SyntaxError: invalid syntax
+MIGRATE_HELP_RC=1
+
+$ nl -ba scripts/migrate.py | sed -n "386,391p"
+   386	    'CREATE INDEX IF NOT EXISTS idx_logs_request_id ON logs(request_id)',
+   387	    # GAP-031: upstream Log.Ip is indexed for IP-scoped log searches.
+   388	    'CREATE INDEX IF NOT EXISTS idx_logs_ip ON logs(ip)',
+   389	    'CREATE INDEX IF NOT EXISTS idx_logs_username ON logs(username)',,
+   390	    'CREATE INDEX IF NOT EXISTS idx_log_export_locks_expires ON log_export_locks(expires_at)',
+   391	    # GAP-030: the upstream User struct indexes every name/identity lookup
+
+$ git show origin/beta:scripts/migrate.py > /tmp/beta_migrate_audit7651.py && python3 -m py_compile /tmp/beta_migrate_audit7651.py
+BETA_PY_COMPILE_RC=0
+
+note: report smoke section §4.1 ran wrangler with schema.sql + seed.py; it does not execute scripts/migrate.py, so SyntaxError escaped that smoke and whole-tree (test_gap031 only regex-reads migrate.py text).

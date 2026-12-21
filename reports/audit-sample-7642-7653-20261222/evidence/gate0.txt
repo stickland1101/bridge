@@ -1,0 +1,57 @@
+== Gate0 positive checks ==
+$ date -u
+2026-12-21T16:20:33Z
+$ hostname
+0e5a3c68a44e
+control_host=hcss-ecs-47d5 (workspace_info; local_root=/home/collin/bridge remote_root=/work/bridge)
+host_ne_control=yes (hostname is not used alone as sandbox proof)
+$ ls -d /work /work/bridge /work/colab-lab /work/newapi /work/one-agent /work/okx
+/work
+/work/bridge
+/work/colab-lab
+/work/newapi
+/work/okx
+/work/one-agent
+rc=0
+$ git -C /work/bridge rev-parse --is-inside-work-tree
+true
+rc=0
+$ git -C /work/bridge remote get-url origin
+https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+$ git -C /work/bridge config --get-regexp '^url\..*\.insteadof$'
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+rc=0
+$ git -C /work/bridge config --get credential.helper
+!cred-git-helper
+rc=0
+$ df -h / /work
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  2.9G  105G   3% /
+overlay         108G  2.9G  105G   3% /
+$ git -C /work/bridge status --short (other lane dirty file, not committed by this audit)
+?? .pi/mcp.json
+$ staged per-repo env files (metadata only, values never read/printed):
+600 304 lane-okx.env
+600 306 lane.env
+600 310 lane-newapi.env
+600 316 lane-colab-lab.env
+600 316 lane-one-agent.env
+$ default lane-shell ls-remote (no per-repo env sourcing):
+$ git -C /work/bridge ls-remote --heads origin | wc -l
+199
+rc=0
+$ git -C /work/colab-lab ls-remote --heads origin
+rc=128 heads=0
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/colab-lab.git/': The requested URL returned error: 403
+$ git -C /work/newapi ls-remote --heads origin
+rc=128 heads=0
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 403
+$ git -C /work/one-agent ls-remote --heads origin
+rc=128 heads=0
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/one-agent.git/': The requested URL returned error: 403
+$ git -C /work/okx ls-remote --heads origin
+rc=128 heads=0
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/okx.git/': The requested URL returned error: 403

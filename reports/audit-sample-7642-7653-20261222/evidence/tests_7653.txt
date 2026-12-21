@@ -1,0 +1,75 @@
+== 7653 bridge report key claims reproduction (pure report branch; no module diff) ==
+$ if [ -n "${BRIDGE_CRED_LEASE_ENV_FILE:-}" ]; then echo present; else echo "BRIDGE_CRED_LEASE_ENV_FILE=absent"; fi
+BRIDGE_CRED_LEASE_ENV_FILE=absent
+
+$ bridge cred doctor -no-broker
+bridge 4c29f40 credential plane mode=full (ready=true)
+  features: dispatch-env,git-helper,lease
+  [ok  ] env        7/7 keys
+  [ok  ] helpers    helper+lease present
+  [ok  ] gitconfig  credential.helper = capability helper
+  [ok  ] broker-remote url.<broker>/v1/git/git/github/insteadOf -> https://github.com/ present
+  [ok  ] staged-pat no staged PAT on disk
+  [ok  ] static-token-env no static token variables
+  [ok  ] version    4c29f40
+  [ok  ] broker     skipped
+DOCTOR_RC=0
+
+$ python3 deploy/path-selfcheck.py --broker-url https://code.stickland.top/v1/cred --timeout 12
+PATH_SELFCHECK_RC=2
+overall= UNKNOWN
+classification_detail= git path unknown: spawn_evidence,ls_remote
+git_rewrite PASS - url.<broker>.insteadOf -> https://github.com/ present in gitconfig
+cred_helper PASS - credential.helper configured and executable: !cred-git-helper
+ls_remote UNKNOWN - 4 repos: bridge=PASS refs=199; colab-lab=UNKNOWN scope/http=403; one-agent=UNKNOWN scope/http=403; newapi=UNKNOWN scope/http=403
+spawn_evidence UNKNOWN - external dispatch ledger missing (/tmp/.local/state/bridge/dispatches.jsonl); env alone is not spawn evidence
+
+$ code paths supporting report root cause (read-only excerpts)
+--- internal/credgate/gate.go:858-880 resolveCreds only CredKeys (7 keys) ---
+// credentials as a cross-lane fallback. Only the seven contract keys are copied.
+func (g *Gate) resolveCreds(extra, sourced map[string]string) (map[string]string, error) {
+	creds := credEnvFromMap(extra)
+	merge := func(m map[string]string, overwrite bool) {
+		for _, k := range credtools.CredKeys() {
+			v, present := m[k]
+			_, existing := creds[k]
+			if present && (overwrite || !existing) {
+				creds[k] = v
+			}
+		}
+	}
+	merge(sourced, true)
+	if len(creds) < len(credtools.CredKeys()) && g.cfg.LaneEnvFile != "" {
+		p, ok := g.safeEnvFile(g.cfg.LaneEnvFile)
+		if !ok {
+			return nil, errors.New("lane_env_error")
+		}
+		raw, err := g.deps.ReadFile(p)
+		if err != nil {
+			return nil, errors.New("lane_env_error")
+		}
+		if len(raw) > 64<<10 {
+--- internal/server/server.go:262-270 prepareSpawnEnv injects only creds map ---
+		return nil, fmt.Errorf("%s: %w", proto.CredSpawnRejected, err)
+	}
+	// os/exec keeps the last entry for duplicate keys. Only the seven
+	// credential keys are injected; Git config selectors cannot change here.
+	for k, v := range creds {
+		env = append(env, k+"="+v)
+	}
+	return env, nil
+}
+--- internal/credtools/githelper.go:68-73 EnvCredToken only ---
+const EnvCredToken = "BRIDGE_CRED_TOKEN"
+const EnvCredUsername = "BRIDGE_CRED_USERNAME"
+
+// EnvCredURL is the broker base URL; its host is the only host a cbt_ may be handed to.
+const EnvCredURL = "BRIDGE_CRED_URL"
+
+
+--- internal/credtools/githelper.go:423-426,466 token read path ---
+	token := strings.TrimSpace(getenv(EnvCredToken))
+	user := strings.TrimSpace(getenv(EnvCredUsername))
+	if user == "" {
+		user = DefaultCredUsername
+		if !tokenAllowedForRequest(token, req, getenv(EnvCredURL)) {

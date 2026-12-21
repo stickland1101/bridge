@@ -26,3 +26,6 @@
 5. **inbox 仅在控制面 MCP 可读**：执行器 `/work/.local/state/bridge/lane-inbox` 不存在；done 收据需通过 workspace MCP 读取，建议做只读镜像/挂载。
 6. **共享脏工作树**：`/work/bridge` 有他路未跟踪 `.pi/mcp.json`；本审计使用独立 worktree `/work/audit-7642-7653`，不提交他路脏文件。
 7. **资源迁移残留**：`/tmp` Go module cache 被会话迁移清过，coldstart 首次构建超时；已重建缓存并构建 `51731fe` 二进制复现，后续 sample 建议缓存放持久目录或记录预构建二进制路径。
+8. **7651 远端 beta 状态漂移（新发现）**：done 收据（16:00Z）称 beta/main 未推；审计时 16:20Z broker `ls-remote` 显示 `refs/heads/beta` == `be666b5`（与 lane 头相同），`main` 仍 `c0b357a`。浅克隆/远端 ref 无操作者与时间戳，无法确认是 lane 事后推的还是控制面/其他流程合并，标 actor/time UNKNOWN；若 beta 真前移，`scripts/migrate.py` 语法错误已在 beta 上。机器门只能按结算合前基线 `1df6165` 计 unique=5；对当前远端 beta unique=0。控制面需记录 beta 推进者/时间并核查合并门。
+9. **7651 整树 226 段汇总缺逐段日志**：分支只提交合并报告/结论，未提交 226 段逐条日志；审计未全量复跑整树门（仅复跑 GAP-090 e2e rc=0、GAP-031 rc=0），故 221 绿/5 既有红/0 新红汇总标 UNKNOWN 未独立复现；`gap89b@1939846` 在浅克隆/本地 `cat-file` 不可取，也只能 UNKNOWN。
+10. **测试/口径细节债务**：7642 manifest `source_len` 为 UTF-8 字符数而非字节数（例 jamking `source_len=8297` vs 文件 10491 B；总内容 103482 B，`du -sk` 124 KiB 与实际磁盘相符），结算须写清口径；7653 报告 `ls-remote` 195 refs 到审计时漂移为 199（PASS 事实不变），`provision complete=true all 5` 未在审计内重跑；全局 `/usr/local/bin/bridge` 仍为旧版 `4c29f40`（不支持 `reconciler-owner`），复现须从分支头构建；验收脚本 `notify.inbox` 因执行器无 inbox 根仍 UNKNOWN。
