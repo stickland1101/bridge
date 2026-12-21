@@ -1,0 +1,23 @@
+== date ==
+Mon Dec 21 16:04:31 UTC 2026
+== hostname ==
+bc69f98ffcbe
+== work ==
+work_exists=yes
+== bridge git repo ==
+/work/bridge
+6e16c990f561f366b89eff60513c6ed94fa47a55
+== origin ==
+origin	https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git (fetch)
+origin	https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git (push)
+== insteadOf ==
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+== df ==
+overlay         108G  2.5G  106G   3% /
+== dirty worktree note ==
+## main...origin/main
+ M Makefile
+ M cmd/acp-remote/migrate.go

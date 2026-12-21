@@ -1,0 +1,18 @@
+== five-table acceptance on real owner-run DB ==
+$ bash scripts/acceptance-bridge-canary-owner-20261221.sh --db /tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.LVQuo5/state/bridge.db
+PASS    gate0                              host=bc69f98ffcbe root=/work/audit-7641 base=/work/bridge git_worktree=true origin_broker=code.stickland.top insteadof_effective=yes lease=present token=present avail_kb=110370068 (>=20971520)
+PASS    db.file                            readable read-only path=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.LVQuo5/state/bridge.db size=868352 tables=51
+PASS    db.table.lanes                     rows=1 (>0)
+FAIL    db.table.lane_queue                rows=0 (empty table is not live wiring evidence; 0 != PASS)
+PASS    db.table.lane_events               rows=1 (>0)
+FAIL    db.table.lane_bindings             rows=0 (empty table is not live wiring evidence; 0 != PASS)
+PASS    db.table.dynconc_ticks             rows=1 (>0)
+UNKNOWN spawn.external_growth              spawn command not configured (--spawn-cmd/DEPLOY_CANARY_SPAWN_CMD); cannot prove external growth
+PASS    capability.exact_repo              rc=0 source=default repo=stickland1101/bridge.git hash_output=6e16c990f561f366b89eff60513c6ed94fa47a55	HEAD dur_ms=1833
+PASS    insteadof.rewrite                  config_rc=0 geturl_rc=0 origin=file:/tmp/.gitconfig effective=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git ssh_rewrite=yes
+UNKNOWN notify.inbox                       inbox root absent: /tmp/.local/state/bridge/lane-inbox (checked=/tmp/.local/state/bridge/lane-inbox,/home/collin/.local/state/bridge/lane-inbox,/home/bridge/.local/state/bridge/lane-inbox,/work/.local/state/bridge/lane-inbox); missing != PASS
+PASS    capability.other_repo_ls_remote    rc=128 denied_class=denied repo=stickland1101/colab-lab.git source=default output=fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git%2Fgithub/stickland1101/colab-lab.git/': The requested URL returned error: 403 dur_ms=921
+UNKNOWN capability.delete_branch           shape probe command not configured (--delete-branch-cmd/DEPLOY_CANARY_CAPABILITY_DELETE_CMD): gap; read-only script refuses destructive default
+PASS    binary.version_identity            path=/usr/local/bin/bridge sha256=141b2fd0bce2d9fd5bca7d3352e8cb112e4aea1871409835dab886fed1112420 version=4c29f40 --version_rc=0 version_rc=0 full_rc=0 full='bridge 4c29f40' vcs_revision=none
+SUMMARY pass=9 fail=2 unknown=3 overall=FAIL db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.LVQuo5/state/bridge.db host=bc69f98ffcbe
+ACCEPT_RC=1

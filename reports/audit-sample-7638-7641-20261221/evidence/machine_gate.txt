@@ -1,0 +1,46 @@
+===== fix/audit-sample-7626-7635-20261221
+== ls-remote ==
+f421338f9ca78a4e22d3ecceaf075be948a6eec6	refs/heads/fix/audit-sample-7626-7635-20261221
+lsremote_rc=0
+== local head ==
+f421338f9ca78a4e22d3ecceaf075be948a6eec6
+revparse_rc=0
+== unique vs main (left=main-only right=branch-only) ==
+0	4
+revlist_rc=0
+== ancestor main ==
+rc=1
+== ancestor beta ==
+rc=1
+== diffstat vs main ==
+ .../evidence/selfcheck_postpush.txt                |  21 ++++
+ .../evidence/settlement_gate_smoke.log             |  61 +++++++++++
+ 11 files changed, 355 insertions(+)
+===== fix/canary-6e16c99-verify-20261221
+== ls-remote ==
+621081d6a0504fd7301aa60e9278c18e2ad68429	refs/heads/fix/canary-6e16c99-verify-20261221
+lsremote_rc=0
+== local head ==
+621081d6a0504fd7301aa60e9278c18e2ad68429
+revparse_rc=0
+== unique vs main (left=main-only right=branch-only) ==
+0	1
+revlist_rc=0
+== ancestor main ==
+rc=1
+== ancestor beta ==
+rc=1
+== diffstat vs main ==
+ reports/canary-6e16c99-verify-20261221.md | 229 ++++++++++++++++++++++++++++++
+ 1 file changed, 229 insertions(+)
+===== markers/head-only
+origin/fix/audit-sample-7626-7635-20261221:reports/audit-sample-7626-7635-20261221.md:5:- Marker: `AUDIT-SAMPLE-7626-7635-DONE`
+origin/fix/audit-sample-7626-7635-20261221:reports/audit-sample-7626-7635-20261221.md:111:AUDIT-SAMPLE-7626-7635-DONE
+origin/fix/audit-sample-7626-7635-20261221:reports/audit-sample-7626-7635-20261221/evidence/selfcheck_postpush.txt:14:63caa4b7e8ffbfd7d9ccdb4172004661a37d9c49:reports/audit-sample-7626-7635-20261221.md:5:- Marker: `AUDIT-SAMPLE-7626-7635-DONE`
+origin/fix/audit-sample-7626-7635-20261221:reports/audit-sample-7626-7635-20261221/evidence/selfcheck_postpush.txt:15:63caa4b7e8ffbfd7d9ccdb4172004661a37d9c49:reports/audit-sample-7626-7635-20261221.md:107:AUDIT-SAMPLE-7626-7635-DONE
+fatal: path 'reports/audit-sample-7626-7635-20261221.md' does not exist in 'origin/main'
+7638_baseline_path_rc=128
+origin/fix/canary-6e16c99-verify-20261221:reports/canary-6e16c99-verify-20261221.md:6:- Marker：`CANARY-6E16C99-VERIFY-DONE`
+origin/fix/canary-6e16c99-verify-20261221:reports/canary-6e16c99-verify-20261221.md:218:- Marker：`CANARY-6E16C99-VERIFY-DONE`
+fatal: path 'reports/canary-6e16c99-verify-20261221.md' does not exist in 'origin/main'
+7641_baseline_path_rc=128

@@ -1,0 +1,7 @@
+== control-plane lane-inbox done receipts (read via workspace MCP; metadata only) ==
+/home/collin/.local/state/bridge/lane-inbox/audit-sample-7626-7635-20261221/1-done-20261221T154628Z.json
+{"branch": "fix/audit-sample-7626-7635-20261221", "commit": "f421338f9ca78a4e22d3ecceaf075be948a6eec6", "external_id": "audit-sample-7626-7635-20261221", "host": "hcss-ecs-47d5", "kind": "done", "lane_id": "audit-sample-7626-7635-20261221", "marker": "AUDIT-SAMPLE-7626-7635-DONE", "seq": 1, "summary_truncated": false, "trace": "0ae50764", "ts": "2026-12-21T15:46:28Z", "ts_compact": "20261221T154628Z", "v": 1}
+/home/collin/.local/state/bridge/lane-inbox/fix-canary-6e16c99-verify-20261221/2-done-20261221T154022Z.json
+{"branch": "fix/canary-6e16c99-verify-20261221", "commit": "621081d6a0504fd7301aa60e9278c18e2ad68429", "external_id": "9155a02c", "host": "hcss-ecs-47d5", "kind": "done", "lane_id": "fix-canary-6e16c99-verify-20261221", "marker": "CANARY-6E16C99-VERIFY-DONE", "seq": 2, "summary_truncated": false, "trace": "9155a02c", "ts": "2026-12-21T15:40:22Z", "ts_compact": "20261221T154022Z", "v": 1}
+== note ==
+executor cannot see the inbox root directly (/work/.local/state/bridge absent); receipts read through the control-plane workspace MCP.
