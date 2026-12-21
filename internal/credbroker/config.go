@@ -242,6 +242,10 @@ type Config struct {
 	// KeyFile is the path to the 32-byte master key (0600). Required when
 	// Keystore is on; there is no default and no plaintext fallback.
 	KeyFile string `json:"key_file,omitempty"`
+
+	// Promoter enables the trusted admin-socket fast-forward promoter. Nil/absent
+	// keeps every /v1/promoter/* route unregistered (zero behavior change).
+	Promoter *PromoterConfig `json:"promoter,omitempty"`
 }
 
 // KeyRefs returns the distinct, trimmed keystore entry names this config
@@ -404,6 +408,11 @@ func (c *Config) Validate() error {
 			// static PAT. In capability-only mode it must be keystore-backed, so
 			// there is no env/file fallback left for the production credential.
 			return fmt.Errorf("cred-broker: capability_only requires GitHub entry %q to use key_ref (not token_env or token_file)", e.Name)
+		}
+	}
+	if c.Promoter != nil {
+		if err := normalizePromoterConfig(c.Promoter, c.StateDir, c.EntryMap()); err != nil {
+			return err
 		}
 	}
 	return nil

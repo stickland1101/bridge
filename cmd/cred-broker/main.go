@@ -218,6 +218,18 @@ func main() {
 			source, source == "db" && !disableMirror, len(ks.List()))
 	}
 
+	if cfg.Promoter != nil {
+		if err := srv.EnablePromoter(*cfg.Promoter, cfg.StateDir); err != nil {
+			log.Printf("cred-broker: promoter: %v", err)
+			os.Exit(1)
+		}
+		mode := "shadow"
+		if cfg.Promoter.RealPush {
+			mode = "shadow+real-escape(allowlist=" + fmt.Sprintf("%d", len(cfg.Promoter.RealPushRepos)) + ")"
+		}
+		log.Printf("cred-broker: trusted promoter enabled (admin socket only, mode=%s, entry=%s)", mode, cfg.Promoter.Entry)
+	}
+
 	// Admin plane: unix socket only, 0600. Remove a stale socket first, but
 	// only if it is a socket (never clobber a regular file).
 	if fi, statErr := os.Lstat(cfg.AdminSocket); statErr == nil {

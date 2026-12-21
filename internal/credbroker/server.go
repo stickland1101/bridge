@@ -26,6 +26,9 @@ type Server struct {
 	// Lease is the Stage6 lease-bootstrap issuance plane (admin socket only).
 	// Nil (the default) means /v1/lease/* is not registered.
 	Lease *LeaseIssuer
+	// Promoter is the admin-socket-only trusted fast-forward promoter. Nil (the
+	// default) means no /v1/promoter/* route is registered anywhere.
+	Promoter *Promoter
 	// CapabilityOnly is the Stage8 fail-closed mode: when true the legacy
 	// issue route only accepts requests bound to a lease. Off by default.
 	CapabilityOnly bool
@@ -61,6 +64,18 @@ func (s *Server) EnableBundlePush(maxBytes int64) {
 // answers /v1/lease/* with the mux's 404 and no token can be minted for a lease.
 func (s *Server) EnableLeaseBootstrap() {
 	s.Lease = NewLeaseIssuer(s.Store, s.Audit, s.entries)
+}
+
+// EnablePromoter mounts the trusted fast-forward promoter on the admin socket.
+// It reuses the broker's existing git entry credential and audit log; no lane
+// capability or second credential pathway is involved.
+func (s *Server) EnablePromoter(cfg PromoterConfig, stateDir string) error {
+	p, err := NewPromoter(s, cfg, stateDir)
+	if err != nil {
+		return err
+	}
+	s.Promoter = p
+	return nil
 }
 
 // SetKeyStore attaches the encrypted entry keystore. It is deliberately an
@@ -216,6 +231,13 @@ func (s *Server) AdminHandler() http.Handler {
 		// Stage7: the dispatch/bootstrap path reuses a lease capability here
 		// (share for the lease's own lane, one-hop derive for another lane).
 		mux.HandleFunc("/v1/lease/derive", s.handleLeaseDerive)
+	}
+	if s.Promoter != nil {
+		// Promoter admin surface: unix socket only, never on the data plane.
+		mux.HandleFunc("/v1/promoter/promote", s.handlePromoterPromote)
+		mux.HandleFunc("/v1/promoter/probe", s.handlePromoterProbe)
+		mux.HandleFunc("/v1/promoter/probe/ff", s.handlePromoterDrill)
+		mux.HandleFunc("/v1/promoter/audit", s.handlePromoterAudit)
 	}
 	return mux
 }
