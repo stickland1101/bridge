@@ -1,0 +1,20 @@
+=== coldstart smoke wt-7571 ===
+fixture_work=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.tat1hR
+db_before=ABSENT
+entrypoint_default_resident_pid=246205
+resident_alive_after_tick=YES
+healthcheck_rc=0
+entrypoint_terminated_rc=0
+reconciler-owner: starting mode=shadow db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.tat1hR/state/bridge.db interval=60s
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.tat1hR/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797867644317-cfeaa1c5999b desired=9 clamped=9 errors=0 mode=shadow
+count lanes=1
+count lane_events=1
+count dynconc_ticks=1
+count dynconc_state=1
+count dynconc_metrics=4
+row lanes=('lane-coldstart-smoke-20261221', 'dispatching', 'external')
+row lane_events=('lane-coldstart-smoke-20261221', 'reconcile', 'reconciler-owner', 'unknown: no decisive evidence')
+row dynconc_ticks=('dyn-1797867644317-cfeaa1c5999b', 'shadow', 9, 9)
+row dynconc_state(id,target,breaker_level)=(1, 9, 9)
+rows dynconc_metrics=[('control', 1, 'proc'), ('demand', 1, 'ledger'), ('inflight', 1, 'lanes'), ('supply', 0, 'unknown')]
+COLDSTART_RC=0

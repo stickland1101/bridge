@@ -1,0 +1,18 @@
+=== manual entrypoint fixture wt-7590 ===
+fixture=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.hPXPLq
+db_before=ABSENT
+resident_alive=YES
+healthcheck_rc=0
+count lanes=1
+count lane_events=1
+count dynconc_ticks=1
+count dynconc_state=1
+count dynconc_metrics=4
+row lanes= [('lane-manual-audit-2003', 'dispatching', 'external')]
+row lane_events= [('lane-manual-audit-2003', 'reconcile', 'reconciler-owner')]
+counts_rc=0
+entrypoint_terminated_rc=0
+reconciler-owner: starting mode=shadow db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.hPXPLq/state/bridge.db interval=2s
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.hPXPLq/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797867736859-ebaf330a135f desired=9 clamped=9 errors=0 mode=shadow
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.hPXPLq/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797867739174-56c786436cd0 desired=6 clamped=6 errors=0 mode=shadow
+MANUAL_RC=0
