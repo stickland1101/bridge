@@ -27,6 +27,7 @@
 #   --json PATH     unified JSON output (default: <artifact-dir>/fault-inject-3scenes.json)
 #   --artifact-dir  where JSON + raw go-test log live (default: mktemp -d)
 #   --timeout DUR   go test timeout (default: 180s)
+#   --fixture PATH  override the overlay fixture (tri-state self-test)
 #   --keep          keep the temporary work dir
 #
 # Exit codes: 0 all PASS, 1 any FAIL, 2 any UNKNOWN (UNKNOWN is never PASS).
@@ -37,6 +38,7 @@ ROOT="$SELF_DIR/.."
 JSON_OUT=""
 ARTIFACT_DIR=""
 TIMEOUT="180s"
+FIXTURE_OVERRIDE=""
 KEEP=0
 
 usage() { sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
@@ -49,6 +51,8 @@ while [ $# -gt 0 ]; do
     --artifact-dir=*) ARTIFACT_DIR="${1#*=}"; shift ;;
     --timeout) TIMEOUT="${2:-}"; shift 2 ;;
     --timeout=*) TIMEOUT="${1#*=}"; shift ;;
+    --fixture) FIXTURE_OVERRIDE="${2:-}"; shift 2 ;;
+    --fixture=*) FIXTURE_OVERRIDE="${1#*=}"; shift ;;
     --keep) KEEP=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "fault-inject: unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -60,7 +64,7 @@ if [ ! -d "$ROOT/.git" ] && ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1
   echo "fault-inject: not a git repository: $ROOT" >&2
   exit 2
 fi
-FIXTURE="$ROOT/scripts/acceptance/fault-injection-3scenes-20261221/fault_inject_3scenes_test.go.fixture"
+FIXTURE="${FIXTURE_OVERRIDE:-$ROOT/scripts/acceptance/fault-injection-3scenes-20261221/fault_inject_3scenes_test.go.fixture}"
 [ -f "$FIXTURE" ] || { echo "fault-inject: fixture missing: $FIXTURE" >&2; exit 2; }
 command -v go >/dev/null 2>&1 || { echo "fault-inject: go not found in PATH" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "fault-inject: python3 not found in PATH" >&2; exit 2; }
@@ -131,10 +135,13 @@ def redact(text):
 
 outputs = {}   # test name -> [lines]
 results = {}   # test name -> (action, elapsed)
+pkg_output = []  # package-level output (build errors, panics before a test)
 for ev in events:
     test = ev.get("Test", "")
     action = ev.get("Action", "")
     if not test:
+        if action == "output":
+            pkg_output.append(ev.get("Output", ""))
         continue
     if action == "output":
         outputs.setdefault(test, []).append(ev.get("Output", ""))
@@ -147,7 +154,7 @@ for scene, prefix, what in SCENES:
     matched = sorted(n for n in results if n.startswith(prefix))
     if not matched:
         # A build failure or a panic before any test event: honest UNKNOWN.
-        detail = redact("\n".join(parse_errors[-40:])).strip()
+        detail = redact("\n".join(pkg_output[-40:] + parse_errors[-40:])).strip()
         cases.append({
             "name": scene, "module": "cmd/acp-remote", "attempt": 1,
             "conclusion": "UNKNOWN", "duration_ms": 0,
@@ -175,7 +182,7 @@ for scene, prefix, what in SCENES:
             chunks.append(f"--- {n} [{results[n][0]}] ---\n{tail}")
         detail = redact("\n".join(chunks)).strip()
         if not detail:
-            detail = redact("\n".join(parse_errors[-40:])).strip() or f"{what}: no detail (rc={rc})"
+            detail = redact("\n".join(pkg_output[-40:] + parse_errors[-40:])).strip() or f"{what}: no detail (rc={rc})"
     ms = int(round(sum(results[n][1] for n in matched) * 1000))
     cases.append({
         "name": scene, "module": "cmd/acp-remote", "attempt": 1,
