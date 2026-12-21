@@ -1,0 +1,20 @@
+== post-push self-check (after final report/evidence commit 443e96a) ==
+$ date -u
+2026-12-21T17:18:00Z
+$ git ls-remote --heads origin refs/heads/fix/audit-sample-7659-7661-20261222
+443e96a44b57b27668017c44673fd34d6c0d5e92	refs/heads/fix/audit-sample-7659-7661-20261222
+$ git rev-parse HEAD
+443e96a44b57b27668017c44673fd34d6c0d5e92
+$ git rev-list --left-right --count 6e16c990f561f366b89eff60513c6ed94fa47a55...HEAD
+0	2
+$ git merge-base --is-ancestor 6e16c990f561f366b89eff60513c6ed94fa47a55 HEAD; echo rc=$?
+rc=0
+$ git grep -n AUDIT-SAMPLE-7659-7661-DONE HEAD -- reports/audit-sample-7659-7661-20261222.md
+HEAD:reports/audit-sample-7659-7661-20261222.md:6:- 目标 marker：`AUDIT-SAMPLE-7659-7661-DONE`
+HEAD:reports/audit-sample-7659-7661-20261222.md:127:- 目标 marker `AUDIT-SAMPLE-7659-7661-DONE` 必须位于本报告且在本审计分支最终头内。
+HEAD:reports/audit-sample-7659-7661-20261222.md:131:  - `git grep -n AUDIT-SAMPLE-7659-7661-DONE HEAD -- reports/audit-sample-7659-7661-20261222.md`
+HEAD:reports/audit-sample-7659-7661-20261222.md:134:AUDIT-SAMPLE-7659-7661-DONE
+rc=0
+
+Self-check result: remote head 443e96a4... == local HEAD != main baseline 6e16c990...; unique=2 > 0; marker present in head.
+NOTE: a follow-up evidence-only commit adds this file; its final remote head/unique are recorded in the done lane_notify receipt.
