@@ -1,0 +1,12 @@
+=== 7661 gap89b conflict check (current remote head) ===
+From https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi
+ * [new branch]      fix/newapi-gap89b-20261221 -> origin/fix/newapi-gap89b-20261221
+FETCH_GAP89B_RC=0
+gap89b_head=3a389f57beff081939846b4ac9da753ab18e5562
+gap89b_in_head_rc=1
+MERGE_TREE_RC=1
+2:100644 b78bbfc05657ab6203985b59c6948ac80ae80c82 1	package.json
+3:100644 52fc25e3abf4952b0ea732ab679d316bc1ed9cb2 2	package.json
+4:100644 b052e7b861e63ec984dadee8103d536c9578ec08 3	package.json
+6:Auto-merging package.json
+7:CONFLICT (content): Merge conflict in package.json

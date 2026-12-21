@@ -1,0 +1,16 @@
+=== 7661 gap92 ancestry/count claim ===
+be666b5...a1c4a49: 5	6
+be666b5..a1c4a49 count: 6
+a1c4a49 62eaced (origin/fix/newapi-gap92-20261221) docs(gap92): settlement - NEWAPI-GAP92-DONE
+62eaced 6cd0372 fix(gap92): accept explicit legacy gjson affinity rule source
+6cd0372 796b536 test(gap92): reproduce explicit gjson source disabling affinity policy
+796b536 91eb67c docs(gap91): settlement report NEWAPI-GAP91-DONE
+91eb67c 671cd77 fix(gap91): feed settled relay usage into affinity cache stats
+671cd77 1df6165 test(gap91): reproduce zero affinity usage tokens across relay bills
+ancestor_796b536_rc=0
+=== 7661 remote other source branches ===
+3a389f57beff081939846b4ac9da753ab18e5562	refs/heads/fix/newapi-gap89b-20261221
+796b53670d6af55d85c3d86b08bcd74c8ebcc52b	refs/heads/fix/newapi-gap91-20261221
+a1c4a497c0b47a678a6c2cd2f8c8990e793234c5	refs/heads/fix/newapi-gap92-20261221
+1face39295831d9590880e7badfc271edfbead90	refs/heads/fix/newapi-gap93-20261221
+LS_OTHER_RC=0

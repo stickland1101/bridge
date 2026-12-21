@@ -1,0 +1,4 @@
+=== 7661 merge e54ec55 per-file integrity vs parents ===
+p1-f593790 files=9 non-package-match=PASS mismatches=[]
+p2-a1c4a49 files=8 non-package-match=PASS mismatches=[]
+package union: len_p1=227 len_p2=227 len_merge=228 p1_subset=True p2_subset=True union_equals=True

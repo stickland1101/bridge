@@ -1,0 +1,113 @@
+=== GATE0 ===
+19202af7a685
+/work/bridge
+drwxr-xr-x 14 root root 4096 Dec 21 17:03 /work
+drwxr-xr-x 14 root root 4096 Dec 21 16:54 /work/bridge
+drwxr-xr-x 13 root root 4096 Dec 21 16:55 /work/newapi
+true
+true
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+overlay         108G  1.7G  107G   2% /
+docker=ABSENT rc=1
+
+=== 7659 bridge ls-remote ===
+77e0890eb6fdac014be4b4c01e546ce9ca2fe1a2	refs/heads/beta
+3c9f989f179614a431446060b6900f1eddde0e12	refs/heads/fix/audit-sample-7659-7661-20261222
+3323f7134021b86db15c94252d8dd4a3e3afede7	refs/heads/fix/merge-owner-race-a-20261222
+8c4708c45a3536e275a90869baad358699227ae0	refs/heads/fix/owner-entrypoint-race-b-20261221
+6e16c990f561f366b89eff60513c6ed94fa47a55	refs/heads/main
+LS_RC=0
+source_branch_lines=0
+
+=== 7659 refs/ancestry/unique ===
+7bb058bfc0cedad05926c56ad8201cd08d8541c3
+6217a43651b6ec111157cd331bb8c9f041b3ae41
+77e0890eb6fdac014be4b4c01e546ce9ca2fe1a2
+3323f7134021b86db15c94252d8dd4a3e3afede7
+7bb058b..77e0890: 0	4
+7bb058b..3323f713: 0	2
+6e16c99..77e0890: 0	3
+ancestor_7bb_in_77e_rc=0
+ancestor_621_in_77e_rc=0
+fatal: Not a valid object name 8c4708c
+ancestor_raceB_in_77e_rc=1
+=== 7659 remaining gate checks ===
+diff_77e0890_vs_6217a43_lines: 0
+tree_diff_rc=0
+diff_7bb058b_vs_77e0890:  13 files changed, 1006 insertions(+), 5 deletions(-)
+diff_6e16c99_vs_77e0890:  13 files changed, 1006 insertions(+), 5 deletions(-)
+diff_7bb058b_vs_6e16c99_lines: 0
+marker DS branch:
+3323f713:reports/merge-owner-race-a-20261222.md:4:- Marker: `MERGE-OWNER-RACE-A-DONE`
+3323f713:reports/merge-owner-race-a-20261222.md:250:`MERGE-OWNER-RACE-A-DONE`
+marker source:
+6217a43:reports/owner-entrypoint-race-a-20261221.md:4:Marker: `OWNER-ENTRYPOINT-RACE-A-DONE`
+baseline 6e16c99 lacks DEFAULT_CREATE_MISSING:
+absent rc=1
+head 77e0890 has DEFAULT_CREATE_MISSING:
+67:DEFAULT_CREATE_MISSING = ("reconciler-owner",)
+compose reconciler-owner profiles absent:
+profiles absent rc=1
+run-control-compose owner/systemd handling:
+    65	$SUDO -v
+    66	STATE="$HOME/.local/state/bridge"
+    67	mkdir -p "$STATE"
+    68	
+    69	log "=== 0. 当前会话（切之前先看一眼）==="
+    70	~/.local/bin/bridge sched leases 2>&1 | head -15 || true
+    71	
+    72	log "=== 1. 停旧的 systemd / 容器 / 宿主进程 ==="
+    73	$SUDO systemctl stop bridge-relay 2>/dev/null || true
+    74	$SUDO systemctl disable bridge-relay 2>/dev/null || true
+    75	# reconciler-owner 随 compose 默认常驻；停掉宿主同名 unit，避免两个单写者
+    76	# 抢 SQLite writer lock / 重复 tick。
+    77	$SUDO systemctl stop bridge-reconciler-owner.service 2>/dev/null || true
+    78	$SUDO systemctl disable bridge-reconciler-owner.service 2>/dev/null || true
+    79	systemctl --user stop bridge-dash 2>/dev/null || true
+    80	systemctl --user disable bridge-dash 2>/dev/null || true
+    81	for c in bridge-relay bridge-dash bridge-colab-relay; do
+    82	  $SUDO docker rm -f "$c" 2>/dev/null || true
+    83	done
+    84	bash deploy/mcp-bridge-keepalive.sh --stop 2>/dev/null || true
+    85	bash deploy/ui-proxy-keepalive.sh --stop 2>/dev/null || true
+   145	  log "  disk-retention cron + dry-run smoke OK"
+   146	else
+   147	  log "  WARN: disk-retention check 失败（不阻断部署；未删除任何文件）"
+   148	fi
+   149	curl -fsS http://127.0.0.1:18881/v1/health >/dev/null 2>&1 && log "  relay 18881 /v1/health OK" || log "  relay 18881 /v1/health FAIL"
+   150	if [ "${#LANEQ_COMPOSE_ARGS[@]}" -gt 0 ]; then
+   151	  curl -fsS http://127.0.0.1:8790/healthz >/dev/null 2>&1 && log "  laneq serve 8790 /healthz OK" || log "  laneq serve 8790 /healthz FAIL"
+   152	  curl -fsS http://127.0.0.1:8791/healthz >/dev/null 2>&1 && log "  laneq sink 8791 /healthz OK" || log "  laneq sink 8791 /healthz FAIL"
+   153	fi
+   154	# reconciler-owner 必须已经跑出新鲜 shadow tick 并写入 five-table rows；
+   155	# 否则不能宣称默认部署完成。
+   156	if $SUDO docker compose -f deploy/docker/compose.control.yml --env-file "$ENV_FILE" \
+   157	    exec -T reconciler-owner /usr/local/bin/healthcheck-reconciler-owner; then
+   158	  log "  reconciler-owner fresh shadow tick + rows OK"
+   159	else
+   160	  log "ERROR: reconciler-owner health/tick check failed; refusing to claim deploy complete"
+   161	  exit 1
+   162	fi
+   163	log "=== 5. mcp-relay override 固化校验（失败即整脚本失败）==="
+   164	$SUDO python3 deploy/check_mcp_relay_override.py --live || {
+   165	  log "ERROR: mcp-relay override --live 校验失败；检查只读 bind、工具表与 BLOCKED_TOOLS，请按 README 重建后重试"
+   166	  exit 1
+   167	}
+   168	log "=== 6. 镜像保留（线上+2 回滚，删更旧；显式 --apply，失败非致命）==="
+   169	# 逃生开关 BRIDGE_IMAGE_RETENTION_DISABLED=1|true|yes|on 时传 --disabled（零动作）。
+   170	# 仅按当前 docker ps 判线上，判不了/无 docker 的仓库整组跳过。
+=== default lane newapi readonly ls-remote (no staged env) ===
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 403
+DEFAULT_NEWAPI_LS_REMOTE_RC=128
+=== repo origin urls (broker only, no credential values) ===
+https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git
+=== 7659 DS branch unique vs main/baseline ===
+6e16c99...3323f713: 1	2
+6e16c99..3323f713 count: 2
+DS branch log since 7bb058b:
+3323f71 docs(report): settle MERGE-OWNER-RACE-A-DONE (PASS; beta 77e0890)
+9625a78 checkpoint(merge-owner-race-a): gate0 and review start

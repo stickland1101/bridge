@@ -1,0 +1,119 @@
+=== 7661 targeted node tests (head ab38b55) ===
+--- tests/test_gap091_affinity_usage_e2e.mjs ---
+(node:14716) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[ssrf] note: SSRF_DNS_POST_RESOLVE is inactive on this runtime (non-Workers default); deployed Workers keep post-resolve DNS validation on unless it is explicitly disabled.
+[ssrf] WARN escape hatch open: SSRF_ALLOW_PRIVATE_IP — private / reserved IP targets are allowed for channel outbound requests; loopback, RFC1918 and link-local (cloud metadata) endpoints become dialable.
+  ok  - chat completion records affinity prompt/completion/cached tokens
+  ok  - anthropic messages records affinity token counters
+  ok  - responses records affinity token counters
+  ok  - gemini generateContent records affinity token counters
+GAP-091 tests: 4 passed, 0 failed
+RC_tests/test_gap091_affinity_usage_e2e.mjs=0
+--- tests/test_gap051_channel_affinity.mjs ---
+== GAP-051 channel affinity ==
+ok 1 - config: admin patch persists, compiles and rejects invalid rules
+ok 2 - config: KV policy cache is explicit-delete, not TTL-dependent
+ok 3 - affinity hit: pin wins inside the top-priority tier
+ok 4 - priority semantics: a lower-priority pin never outranks a higher tier
+ok 5 - unavailable channel: disabled pin is deleted and routing falls back
+ok 6 - cache view/clear: scoped clear forces recomputation; no dirty pin survives
+ok 7 - permissions: config admin-only, usage read follows log:read rules
+ok 8 - no KV binding: affinity degrades to ordinary routing without deadlock
+GAP-051 tests: 8 passed, 0 failed
+RC_tests/test_gap051_channel_affinity.mjs=0
+--- tests/test_admin_affinity_ui.mjs ---
+ok 1 - syntax: module compiles as a classic script
+ok 2 - html: panel, ids, action and submit wiring exist exactly once
+ok 3 - helpers: scope / key sources / match / ttl / query validation
+ok 4 - render: config snapshot, rules table and cache distribution
+ok 5 - usage: validation errors stay local, success renders the payload
+ok 6 - usage: the per-rule button prefills the query form
+ok 7 - cache: rule-scoped and full clears use the DELETE contract
+ok 8 - channels view: show refreshes silently, render repaints the panel
+ok 9 - errors: a failed load surfaces in the panel and as a toast
+
+== RESULT: 9 passed, 0 failed ==
+RC_tests/test_admin_affinity_ui.mjs=0
+--- tests/test_gap032.mjs ---
+  ok  - ps/size fallbacks and cap
+== firstHttpUrl / taskRowToDto ==
+  ok  - firstHttpUrl finds nested result url
+  ok  - taskRowToDto success fields
+  ok  - taskRowToDto failure has no result_url
+== task queries ==
+  ok  - listUserTasks scopes to owner
+  ok  - listUserTasks filters platform/status/time
+  ok  - listUserTasks paginates
+  ok  - listAllTasks joins username and filters channel
+  ok  - listAllTasks task_id filter
+== audit self ==
+  ok  - listAuditForUser returns only own operator rows
+== affinity usage cache ==
+  ok  - key requires rule and fingerprint
+  ok  - miss returns zeroed upstream shape
+  ok  - stored counters are read and clamped
+== dashboard artifacts ==
+  ok  - successful task projects artifact rows
+  ok  - failed task exposes no artifacts
+  ok  - unknown task id never resolves another owner
+
+17 passed, 0 failed
+(node:14938) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+RC_tests/test_gap032.mjs=0
+--- tests/test_gap032_route_matrix.mjs ---
+== upstream route matrix ==
+  ok  - all eight GAP-032 paths are registered upstream at 185e1e5
+  ok  - exact paths are dispatched before prefix handlers in index.js
+  ok  - audit admin gate uses the catalog AuditRead permission
+== handler and DTO parity ==
+  ok  - non-GET requests are not claimed by GAP-032
+  ok  - pageFromUrl accepts upstream p/page_size aliases
+  ok  - affinity cache key is namespaced and encoded
+  ok  - task DTO keeps upstream keys and hides channel id from the self view
+  ok  - G3 dynamic task route is additive and never changes static task route shape
+  ok  - artifacts only appear on successful tasks and keep upstream keys
+  ok  - audit self list is scoped to the operator id
+
+10 passed, 0 failed
+RC_tests/test_gap032_route_matrix.mjs=0
+--- tests/test_gap031_log_fields.mjs ---
+  PASS elapsed seconds match upstream Unix-second delta
+  PASS db.addLog supplies upstream defaults when a caller omits GAP-031 fields
+  PASS other is always a bounded JSON object
+  PASS streaming consume log writes all four fields (fake fixture IP)
+  PASS non-streaming consume log writes all four fields
+  PASS every addLog call site builds the four fields
+== streaming call sites ==
+model rate limit config load failed TypeError: DB.prepare is not a function
+    at loadModelRateLimitConfig (file:///work/audit-7661-newapi/src/model_rate_limit.js:295:27)
+    at Module.admitModelRequest (file:///work/audit-7661-newapi/src/model_rate_limit.js:397:70)
+    at admitModelRequest (file:///work/audit-7661-newapi/src/realtime_ws.js:554:34)
+    at file:///work/audit-7661-newapi/src/realtime_ws.js:738:33
+    at dial (file:///work/audit-7661-newapi/src/realtime_ws.js:816:7)
+    at handleRealtimeUpgrade (file:///work/audit-7661-newapi/src/realtime_ws.js:915:11)
+    at file:///work/audit-7661-newapi/tests/test_gap031_log_fields.mjs:243:9
+    at t (file:///work/audit-7661-newapi/tests/test_gap031_log_fields.mjs:21:15)
+    at file:///work/audit-7661-newapi/tests/test_gap031_log_fields.mjs:224:7
+(node:14985) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+  PASS realtime WebSocket bill writes all four fields (fake fixture IP)
+== read / query path ==
+  PASS all log query surfaces expose the new fields
+  PASS legacy rows without the columns do not break read-side projection
+
+GAP-031 unit: 12 passed, 0 failed
+RC_tests/test_gap031_log_fields.mjs=0
+--- tests/test_gap090_log_username_e2e.mjs ---
+(node:15027) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[ssrf] note: SSRF_DNS_POST_RESOLVE is inactive on this runtime (non-Workers default); deployed Workers keep post-resolve DNS validation on unless it is explicitly disabled.
+GAP-90 · logs.username e2e (worker.fetch + in-process D1)
+  PASS check-in writes logs.username and /api/log/self returns it
+  PASS admin list exposes username and filters by the stored column
+  PASS legacy rows with empty username still match the admin filter
+  PASS another user does not see the first user log
+
+GAP-90 e2e: 4 passed, 0 failed
+RC_tests/test_gap090_log_username_e2e.mjs=0

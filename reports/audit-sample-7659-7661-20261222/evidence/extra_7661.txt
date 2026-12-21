@@ -1,0 +1,82 @@
+=== 7661 additional claimed tests ===
+--- tests/test_gap025_channel_fields.mjs ---
+== router + audit wiring (source assertions) ==
+  ok  - normalizeChannel delegates to GAP-025 and channelView exposes the fields
+  ok  - channel create/update are admin-only and write admin_audit with field names only
+  ok  - violation fee uses the shared accumulator instead of an inline UPDATE
+
+== GAP-025: 17 passed, 0 failed ==
+(node:22296) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+RC_tests/test_gap025_channel_fields.mjs=0
+--- tests/test_gap056_data_ops.mjs ---
+(node:22316) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok  - backup has timestamp + checksum; restore drill passes in isolation
+  ok  - manual adjustment passes the request id from the router
+  ok  - GAP-053 registry owns the three new data-ops tasks
+  ok  - scheduled handlers execute backup / reconcile / metric flush
+
+== RESULT: 12 passed, 0 failed ==
+RC_tests/test_gap056_data_ops.mjs=0
+--- tests/test_gap001_wiring.mjs ---
+  ok  - POST /v1/video/generations + GET /v1/video/generations/{id} are wired
+  ok  - POST /v1/videos/{id}/remix inherits the completed parent
+== injected polling: status transitions and timeout status ==
+  ok  - queued -> running -> success via on-demand refresh
+  ok  - upstream failure moves the task to FAILURE with a reason
+  ok  - timeout is reflected as terminal FAILURE without polling the provider again
+
+GAP-001 wiring: 19 passed, 0 failed
+RC_tests/test_gap001_wiring.mjs=0
+=== 7661 migrate.py INDEXES real sqlite check ===
+idx_logs_username_statements=['CREATE INDEX IF NOT EXISTS idx_logs_username ON logs(username)']
+sqlite_execute_rc=0
+INDEX_SQL_RC=0
+=== 7661 merge e54ec55 integrity check ===
+merge_base=1df61657466f9ffc40f4c0c767005a9aacba5b01
+--- parent1 f593790 changed files vs base ---
+package.json
+reports/merge-newapi-next2-20261221.md
+reports/newapi-gap90-20261221.md
+schema.sql
+scripts/migrate.py
+src/db.js
+src/log_fields.js
+tests/test_gap031_log_fields.mjs
+tests/test_gap090_log_username_e2e.mjs
+--- parent2 a1c4a49 changed files vs base ---
+package.json
+reports/newapi-gap91-20261221.md
+reports/newapi-gap92-20261221.md
+src/channel_affinity.js
+src/gap032.js
+src/index.js
+src/option_request_policy.js
+tests/test_gap091_affinity_usage_e2e.mjs
+--- e54ec55 vs f593790 ---
+ package.json                             |   2 +-
+ reports/newapi-gap91-20261221.md         | 181 --------------------------
+ reports/newapi-gap92-20261221.md         | 179 -------------------------
+ src/channel_affinity.js                  |  23 +---
+ src/gap032.js                            |   5 +-
+ src/index.js                             |  28 ----
+ src/option_request_policy.js             |   8 +-
+ tests/test_gap091_affinity_usage_e2e.mjs | 216 -------------------------------
+ 8 files changed, 11 insertions(+), 631 deletions(-)
+--- e54ec55 vs a1c4a49 ---
+ package.json                           |   2 +-
+ reports/merge-newapi-next2-20261221.md | 161 ---------------------------------
+ reports/newapi-gap90-20261221.md       | 130 --------------------------
+ schema.sql                             |   3 -
+ scripts/migrate.py                     |   9 --
+ src/db.js                              |  34 +++----
+ src/log_fields.js                      |  19 +---
+ tests/test_gap031_log_fields.mjs       |   1 -
+ tests/test_gap090_log_username_e2e.mjs | 134 ---------------------------
+ 9 files changed, 14 insertions(+), 479 deletions(-)
+--- e54ec55 parents ---
+e54ec55ce71d094f5ac1ade2ff8e7fb737d0c16a f593790ccbae8513a90e61beba69daab63a1587d a1c4a497c0b47a678a6c2cd2f8c8990e793234c5
+--- ab38b55 vs e54ec55 ---
+ reports/merge-newapi-next4-20261222.md | 168 +++++++++++++++++++++++++++++++++
+ 1 file changed, 168 insertions(+)

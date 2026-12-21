@@ -1,0 +1,30 @@
+=== 7661 newapi ls-remote (staged capability env in child shell, values not printed) ===
+be666b53422b986746d5150e88a654718a5727f2	refs/heads/beta
+ab38b553b7b2080811dc427d825d41bd079e772d	refs/heads/fix/merge-newapi-next4-20261222
+a1c4a497c0b47a678a6c2cd2f8c8990e793234c5	refs/heads/fix/newapi-gap92-20261221
+c0b357adda8d753c804e88b477c53ddf0a729356	refs/heads/main
+LS_RC=0
+
+=== 7661 refs/ancestry/unique ===
+be666b53422b986746d5150e88a654718a5727f2
+f593790ccbae8513a90e61beba69daab63a1587d
+a1c4a497c0b47a678a6c2cd2f8c8990e793234c5
+e54ec55ce71d094f5ac1ade2ff8e7fb737d0c16a
+ab38b553b7b2080811dc427d825d41bd079e772d
+be666b5..ab38b55: 0	9
+c0b357a..ab38b55: 0	436
+ancestor_beta_in_head_rc=0
+ancestor_f593_in_head_rc=0
+ancestor_a1c_in_head_rc=0
+diff_be666b5..ab38b55:  10 files changed, 800 insertions(+), 12 deletions(-)
+diff_e54ec55_vs_f593790:  8 files changed, 11 insertions(+), 631 deletions(-)
+diff_e54ec55_vs_a1c4a49:  9 files changed, 14 insertions(+), 479 deletions(-)
+marker:
+ab38b55:reports/merge-newapi-next4-20261222.md:3:MERGE-NEWAPI-NEXT4-DONE
+ab38b55:reports/merge-newapi-next4-20261222.md:5:- Lane: `fix/merge-newapi-next4-20261222`（marker `MERGE-NEWAPI-NEXT4-DONE`）
+ab38b55:reports/merge-newapi-next4-20261222.md:168:MERGE-NEWAPI-NEXT4-DONE
+conflict markers changed files check:
+no conflict markers rc=1
+package.json parse & test:unit count:
+package_json_parse=PASS segments=228
+has_gap090=True has_gap091=True

@@ -1,0 +1,16 @@
+=== 7659 merge 77e0890 tree integrity ===
+parents: 77e0890eb6fdac014be4b4c01e546ce9ca2fe1a2 7bb058bfc0cedad05926c56ad8201cd08d8541c3 6217a43651b6ec111157cd331bb8c9f041b3ae41
+TREE_DIFF_77e_vs_621_rc=0
+source marker: 6217a43:reports/owner-entrypoint-race-a-20261221.md:4:Marker: `OWNER-ENTRYPOINT-RACE-A-DONE`
+source report new-problem/full-process headings:
+227:## New-problems section
+249:## Full-process section
+merge report headings:
+12:## 0. Gate0
+23:## 1. Independent source verification (6217a43)
+120:## 2. Merge into beta (pre-condition exception)
+152:## 3. Post-merge smoke on beta `77e0890`
+200:## 4. PR material / handoff
+212:## 5. Source branch deletion attempt
+223:## 6. New problems
+231:## 7. Full-process section
