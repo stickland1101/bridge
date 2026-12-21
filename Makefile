@@ -26,6 +26,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	test-disk-memory-audit \
 	test-relay-streamdrop-backtest test-wip-checkpoint test-live-shape-gate \
 	test-collect-cron collect-cron-install collect-cron-check collect-cron-verify \
+	settlement-gate test-settlement-gate \
 	windows-dist
 
 all: build
@@ -93,6 +94,14 @@ test-disk-watermark-governor:
 # 统一分级保留策略：policy JSON 单一真相源、dry-run 清单、归档校验后删原、备份、session-git 已合判定、cap/lock/escape。
 test-disk-retention:
 	python3 deploy/test_disk_retention.py
+
+# 结算机器门（五条规则；规则 ID 唯一真相源 scripts/settlement-gate.py）
+# shadow 登记与到期复核见 docs/machine-gate-registry.md。
+settlement-gate:
+	python3 scripts/settlement-gate.py --repo . --base $${BASE:-origin/main} --head $${HEAD:-HEAD} $${STRICT:+--strict}
+
+test-settlement-gate:
+	python3 scripts/settlement-gate.py --self-test
 
 # 镜像保留：线上+2 回滚/旧镜像候选/未知组跳过/假清单 dry-run/假 docker apply。
 test-image-retention:
