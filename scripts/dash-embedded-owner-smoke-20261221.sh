@@ -49,14 +49,14 @@ seed_dispatch() {
   local state="$1" lane="$2"
   mkdir -p "$state/lane-inbox"
   cat > "$state/dispatches.jsonl" <<JSON
-{"dispatch_id":"disp-$lane","execution_ref":"exec-$lane","seq":1,"ts_ms":"$(ms)","kind":"started","agent":"pi","lane_id":"$lane","external_id":"ext-$lane"}
+{"dispatch_id":"disp-$lane","execution_ref":"exec-$lane","seq":1,"ts_ms":$(ms),"kind":"started","agent":"pi","lane_id":"$lane","external_id":"ext-$lane"}
 JSON
 }
 
 wait_http() {
   local port="$1" deadline=$((SECONDS+15))
   while (( SECONDS < deadline )); do
-    if curl -fsS --max-time 1 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; then
+    if curl -fsS --max-time 1 -H 'X-Forwarded-User: smoke' "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.2
@@ -104,7 +104,7 @@ stop_dash() {
   kill -TERM "$pid" 2>/dev/null || true
   local rc=0
   wait "$pid" || rc=$?
-  echo "$rc"
+  LAST_RC=$rc
   # remove from PIDS
   local out=()
   for p in "${PIDS[@]}"; do [[ "$p" == "$pid" ]] || out+=("$p"); done
@@ -159,7 +159,7 @@ start_dash "$S1" "$P1" "$L1" default; PID1=$LAST_PID
 check "s1 dash /healthz responds 200" wait_http "$P1"
 check "s1 embedded tick log present" wait_log "$L1" "reconciler-owner embedded shadow tick"
 check "s1 shadow mode logged" grep -q "mode=shadow" "$L1"
-RC1=$(stop_dash "$PID1")
+stop_dash "$PID1"; RC1=$LAST_RC
 C1=$(table_counts "$S1/.local/state/bridge/bridge.db")
 echo "s1_stop_rc=$RC1"
 echo "s1_counts: $C1"
@@ -190,7 +190,7 @@ echo "=== scenario=restart-idempotence port=$P2 same_state=$S1 ==="
 start_dash "$S1" "$P2" "$L2" default; PID2=$LAST_PID
 check "s2 dash /healthz responds 200" wait_http "$P2"
 check "s2 tick log present after restart" wait_log "$L2" "reconciler-owner embedded shadow tick"
-RC2=$(stop_dash "$PID2")
+stop_dash "$PID2"; RC2=$LAST_RC
 C2=$(table_counts "$S1/.local/state/bridge/bridge.db")
 echo "s2_stop_rc=$RC2"
 echo "s2_counts: $C2"
@@ -214,7 +214,7 @@ echo "=== scenario=switch-off BRIDGE_DASH_OWNER=off port=$P3 state=$S3 ==="
 start_dash "$S3" "$P3" "$L3" off BRIDGE_DASH_OWNER=off; PID3=$LAST_PID
 check "s3 dash /healthz responds 200" wait_http "$P3"
 sleep 1
-RC3=$(stop_dash "$PID3")
+stop_dash "$PID3"; RC3=$LAST_RC
 C3=$(table_counts "$S3/.local/state/bridge/bridge.db")
 echo "s3_stop_rc=$RC3"
 echo "s3_counts: $C3"
@@ -241,11 +241,11 @@ check "s4 instance B health" wait_http "$P4B"
 check "s4 instance B follower log" wait_log "$L4B" "follower: leader lock busy"
 sleep 1.2
 check "s4 instance B no tick while follower" bash -c "! grep -q 'reconciler-owner embedded shadow tick' '$L4B'"
-RC4A=$(stop_dash "$PID4A")
+stop_dash "$PID4A"; RC4A=$LAST_RC
 echo "s4_instance_a_stop_rc=$RC4A"
 check "s4 instance B acquires leadership after A stops" wait_log "$L4B" "leader acquired: db="
 check "s4 instance B tick after failover" wait_log "$L4B" "reconciler-owner embedded shadow tick"
-RC4B=$(stop_dash "$PID4B")
+stop_dash "$PID4B"; RC4B=$LAST_RC
 C4=$(table_counts "$S4/.local/state/bridge/bridge.db")
 echo "s4_instance_b_stop_rc=$RC4B"
 echo "s4_counts: $C4"
