@@ -1,0 +1,18 @@
+== cross-repo ls-remote check 2026-12-21T15:05:09Z ==
+-- /work/newapi rc=128 --
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 403
+-- /work/okx rc=128 --
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/okx.git/': The requested URL returned error: 403
+-- /work/one-agent rc=128 --
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/one-agent.git/': The requested URL returned error: 403
+-- /work/colab-lab rc=128 --
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/colab-lab.git/': The requested URL returned error: 403
+== newapi local refs/objects ==
+refs/remotes/origin/fix/newapi-gap87-20261221 -> e58893a83f866cde04e53b41f9d2793672645fbe rc=0
+refs/remotes/origin/fix/newapi-gap88-20261221 -> 00f5e0847197e040a36eac978c1bf39a12283c9a rc=0
+newapi cat-file e58893a83f866cde04e53b41f9d2793672645fbe -> commit rc=0
+newapi cat-file 00f5e0847197e040a36eac978c1bf39a12283c9a -> commit rc=0
+== okx shallow/object ==
+-rw-r--r-- 1 root root 164 Dec 21 14:53 /work/okx/.git/shallow
+fatal: git cat-file: could not get object info
+okx_cat_rc=128
