@@ -18,6 +18,10 @@
   "ignore": [
     "**/node_modules/**",
     "**/vendor/**",
+    "**/*.gen.go",
+    "**/zz_generated*.go",
+    "**/generated/**",
+    "**/migrations/**",
     "**/testdata/**",
     "**/fixtures/**",
     "**/*_test.go",
@@ -37,6 +41,10 @@
   "_exclusion_reasons": {
     "**/node_modules/**": "third-party packages, not bridge source",
     "**/vendor/**": "vendored dependencies, not bridge source",
+    "**/*.gen.go": "generated Go code, not hand-maintained source",
+    "**/zz_generated*.go": "generated Go code, not hand-maintained source",
+    "**/generated/**": "generated code directory",
+    "**/migrations/**": "migration history, not current source",
     "**/testdata/**": "test fixtures, intentionally repetitive",
     "**/fixtures/**": "test fixtures, intentionally repetitive",
     "**/*_test.go": "tests are exempt from this first batch; scan them as a separate run if wanted",
