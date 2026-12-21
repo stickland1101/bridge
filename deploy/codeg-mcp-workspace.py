@@ -308,6 +308,94 @@ def validate_done_fields(branch, commit, marker):
     return problems
 
 
+DONE_GATE_ENV = "LANE_NOTIFY_DONE_GATE"
+DONE_GATE_MODES = ("enforce", "shadow")
+DONE_GIT_DIR_ENV = "LANE_NOTIFY_GIT_DIR"
+DONE_GATE_TIMEOUT_ENV = "LANE_NOTIFY_DONE_TIMEOUT"
+
+
+def _done_gate_mode():
+    mode = str(os.environ.get(DONE_GATE_ENV) or "enforce").strip().lower()
+    return mode if mode in DONE_GATE_MODES else "enforce"
+
+
+def _lane_bool(v):
+    if isinstance(v, bool):
+        return v
+    return str(v or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _find_done_repo():
+    """Locate a git worktree whose origin can answer ls-remote."""
+    override = os.environ.get(DONE_GIT_DIR_ENV)
+    if override is not None:
+        base = override.strip()
+        if not base or base.lower() in ("none", "off", "0"):
+            return ""
+        base = to_local(base)
+    else:
+        base = to_local(REMOTE_CWD or os.getcwd())
+    if not base or not os.path.isdir(base):
+        return ""
+    cur = os.path.abspath(base)
+    while True:
+        dotgit = os.path.join(cur, ".git")
+        if os.path.isdir(dotgit) or os.path.isfile(dotgit):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
+
+
+def verify_done_remote(branch, commit):
+    """Check the task branch head on origin (ok, detail, remote_head)."""
+    branch = "" if branch is None else str(branch).strip()
+    commit = "" if commit is None else str(commit).strip().lower()
+    ref = branch if branch.startswith("refs/") else "refs/heads/" + branch
+    if not ref.startswith("refs/heads/"):
+        return False, "done branch must be a heads ref, got %r" % branch, ""
+    if ref.endswith("-wip") or ref.startswith("refs/heads/wip/") or "/wip/" in ref:
+        return False, ("done must name the task branch, not a WIP checkpoint (%s)"
+                       % ref), ""
+    repo = _find_done_repo()
+    if not repo:
+        return False, ("no git repository found to verify origin; run in the "
+                       "task workspace or set %s" % DONE_GIT_DIR_ENV), ""
+    try:
+        timeout = int(os.environ.get(DONE_GATE_TIMEOUT_ENV) or "20")
+    except ValueError:
+        timeout = 20
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo, "ls-remote", "--heads", "origin", ref],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+            env=env, universal_newlines=True)
+    except subprocess.TimeoutExpired:
+        return False, "git ls-remote timed out after %ds" % timeout, ""
+    except OSError as exc:
+        return False, "git ls-remote could not run: %s" % exc, ""
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return False, ("git ls-remote failed: %s"
+                       % (err[-1] if err else "exit %d" % proc.returncode)), ""
+    heads = {}
+    for line in (proc.stdout or "").splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[1].startswith("refs/heads/"):
+            heads[fields[1]] = fields[0].lower()
+    head = heads.get(ref, "")
+    if not head:
+        return False, ("remote branch %s does not exist on origin; push it first"
+                       % ref), ""
+    if not head.startswith(commit):
+        return False, ("remote %s head is %s, not %s; push the reported head "
+                       "or report the real one" % (ref, head, commit)), head
+    return True, "origin %s @ %s" % (ref, head), head
+
+
 def _lane_text(value, limit):
     s = "" if value is None else str(value)
     s = s.replace("\x00", "").strip()
@@ -394,14 +482,21 @@ def lane_notify(args):
     trace, _ = _lane_text(args.get("trace"), LANE_MAX_REF)
     branch, _ = _lane_text(args.get("branch"), LANE_MAX_REF)
     commit, _ = _lane_text(args.get("commit"), LANE_MAX_REF)
+    done_gate = ""
+    done_gate_detail = ""
+    report_only = False
     if kind == "done":
+        report_only = _lane_bool(args.get("report_only"))
         # 写盘前拒写：缺字段的 done 一字不落（连 lane 目录都不建）。
-        problems = validate_done_fields(branch, commit, marker)
+        # report-only 是显式豁免：仍要 marker，但不要求分支/commit。
+        if report_only:
+            problems = [] if marker else ["marker is required (non-empty)"]
+        else:
+            problems = validate_done_fields(branch, commit, marker)
         if problems:
             return text_result(
                 "lane_notify: done requires branch+commit+marker "
-                "(commit must look like a pushed head: 7-40 hex chars; "
-                "format check only, no ls-remote): "
+                "(commit must look like a pushed head: 7-40 hex chars): "
                 + "; ".join(problems)
                 + ". Push the branch first, then retry, or backfill with "
                   "lane_notify(kind='done', lane_id=%s, branch=<pushed branch>, "
@@ -409,6 +504,23 @@ def lane_notify(args):
                   "resend is deduped. Refused, nothing written." % lane_id,
                 True)
         commit = commit.lower()
+        if report_only:
+            done_gate = "report-exempt"
+            done_gate_detail = "explicit report_only=true; remote head not checked"
+        else:
+            ok, detail, _head = verify_done_remote(branch, commit)
+            done_gate_detail = detail
+            if ok:
+                done_gate = "verified"
+            elif _done_gate_mode() == "shadow":
+                # shadow 出口：不假装 PASS，落盘但标注未核实，读侧可见。
+                done_gate = "shadow-unverified"
+            else:
+                return text_result(
+                    "lane_notify: done refused: %s. Push the task branch "
+                    "(or its head) to origin, then retry; for a report-only "
+                    "lane pass report_only=true (explicit exemption). "
+                    "Refused, nothing written." % detail, True)
     raw_seq = args.get("seq")
     seq = None
     if raw_seq not in (None, ""):
@@ -520,7 +632,11 @@ def lane_notify(args):
                     "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
                     "ts_compact": ts_compact,
                     "host": os.uname().nodename,
+                    "report_only": report_only,
+                    "done_gate": done_gate,
                 }
+                if done_gate_detail:
+                    payload["done_gate_detail"] = done_gate_detail[:500]
                 _atomic_write(path, json.dumps(payload, ensure_ascii=False,
                                                sort_keys=True) + "\n")
                 if not dedup:
@@ -537,6 +653,12 @@ def lane_notify(args):
                     "path": path,
                     "dedup": dedup,
                 }
+                if kind == "done":
+                    result["done_gate"] = done_gate
+                    if done_gate == "shadow-unverified":
+                        result["warning"] = (
+                            "done recorded but remote head was NOT verified: "
+                            + done_gate_detail)
                 if commit_dedup:
                     result["dedup_reason"] = (
                         "same lane+commit done already recorded")
@@ -752,7 +874,9 @@ WORKSPACE_TOOLS = [
                        "idempotent; a done resend with the same lane_id+commit is also "
                        "deduped (settlement backfill path). kind=done requires non-empty "
                        "branch+marker and a commit that looks like a pushed head "
-                       "(7-40 hex chars, format check only) and is refused otherwise. "
+                       "(7-40 hex chars) and the task branch head exists on origin; it is "
+                       "refused otherwise (report_only=true is the explicit "
+                       "report-lane exemption). "
                        "kind must be start|milestone|done|blocked. The inbox "
                        "is a hint only: readers must still verify branch/commit/receipts.",
         "inputSchema": {
@@ -775,7 +899,11 @@ WORKSPACE_TOOLS = [
                            "description": "pushed branch; required (non-empty) for kind=done"},
                 "commit": {"type": "string",
                            "description": "pushed head sha, 7-40 hex chars; "
-                                          "required for kind=done (format check only)"},
+                                          "required for kind=done unless report_only"},
+                "report_only": {"type": "boolean",
+                                "description": "explicit exemption for report-only lanes: "
+                                               "skip the remote branch-head check (marker still "
+                                               "required)"},
             },
             "required": ["lane_id", "kind"],
         },

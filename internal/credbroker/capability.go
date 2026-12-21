@@ -697,7 +697,69 @@ func (c *Capability) Authorize(now time.Time, entry, repo, op, ref string) *Deni
 		}
 	}
 	return &Denial{Code: CodeScopeExceeded, Entry: entry, Op: op, Scope: ref,
-		Hint: "ref is outside ref_allow or the lane policy"}
+		Hint: pushScopeHint(c, g, target)}
+}
+
+// pushScopeHint 只给 agent 当场能改的两件事：真正可用的 ref 前缀，以及
+// 本 lane 的任务支（含 WIP 变体）。它不列 ref_deny/报告支，也不把
+// ref_allow 之外的任何前缀说成可用；ref_allow 本身绝不因提示而放宽。
+func pushScopeHint(c *Capability, g *Grant, target string) string {
+	var allowed []string
+	for _, pat := range g.RefAllow {
+		pat = strings.TrimSpace(pat)
+		if pat == "" {
+			continue
+		}
+		// 与授权循环同口径：被 lane policy 挡掉的持久化模式不算“允许”。
+		if laneBranchPattern(pat, target) == nil {
+			allowed = append(allowed, pat)
+		}
+	}
+	prefixes := "none usable for this lane"
+	if len(allowed) > 0 {
+		prefixes = strings.Join(allowed, ", ")
+	}
+	hint := "push only to the allowed prefixes " + prefixes
+	if task := taskBranchHint(c, allowed); task != "" {
+		// lane 往往只是 lane id，不一定是分支名；给可执行的建议而不是
+		// 谎称它就是任务支。
+		hint += "; your task branch should be " + task + " (WIP checkpoints: " + task + "-wip)"
+	}
+	return hint
+}
+
+// taskBranchHint 用 lane 身份给出具体分支名：lane 已是 fix/feat 分支就
+// 原样用，否则按可用前缀归一（默认 fix/）。
+func taskBranchHint(c *Capability, allowed []string) string {
+	if c == nil {
+		return ""
+	}
+	lane := strings.TrimSpace(c.Lane)
+	lane = strings.TrimPrefix(lane, "refs/heads/")
+	lane = strings.TrimPrefix(lane, "origin/")
+	if lane == "" {
+		return ""
+	}
+	if strings.HasPrefix(lane, "fix/") || strings.HasPrefix(lane, "feat/") {
+		return "refs/heads/" + lane
+	}
+	prefix := "fix/"
+	hasFix := false
+	for _, pat := range allowed {
+		if strings.Contains(pat, "/fix/") || strings.HasPrefix(pat, "fix/") {
+			hasFix = true
+			break
+		}
+	}
+	if !hasFix {
+		for _, pat := range allowed {
+			if strings.Contains(pat, "/feat/") || strings.HasPrefix(pat, "feat/") {
+				prefix = "feat/"
+				break
+			}
+		}
+	}
+	return "refs/heads/" + prefix + lane
 }
 
 // checkDeleteGrant is the static deletion gate used by both relays after

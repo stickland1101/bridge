@@ -12,6 +12,7 @@ The three scenarios from the lane task book are covered end-to-end:
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,11 +51,23 @@ class LaneNotifyTest(unittest.TestCase):
         self._prev_root = ws.LANE_INBOX_ROOT
         self._prev_rate = ws.LANE_RATE_PER_MIN
         ws.LANE_INBOX_ROOT = self.root
+        # 旧用例聚焦格式/去重/限流，不建真 remote；done 远端硬门在
+        # LaneNotifyRemoteGateTest 与 backfill 用例里单独覆盖。
+        self._prev_gate = os.environ.get("LANE_NOTIFY_DONE_GATE")
+        self._prev_gitdir = os.environ.get("LANE_NOTIFY_GIT_DIR")
+        os.environ["LANE_NOTIFY_DONE_GATE"] = "shadow"
+        os.environ["LANE_NOTIFY_GIT_DIR"] = ""
         self.addCleanup(self._restore)
 
     def _restore(self):
         ws.LANE_INBOX_ROOT = self._prev_root
         ws.LANE_RATE_PER_MIN = self._prev_rate
+        for key, prev in (("LANE_NOTIFY_DONE_GATE", self._prev_gate),
+                          ("LANE_NOTIFY_GIT_DIR", self._prev_gitdir)):
+            if prev is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev
 
     def notify(self, kind, seq=None, external_id=EXT, summary="ok",
                branch="fix/lane-notify-inbox-20261212", commit="abc1234"):
@@ -441,6 +454,122 @@ class LaneNotifyTest(unittest.TestCase):
         out = self.notify("done")
         self.assertEqual(out["seq"], 2)
         self.assertTrue(outside.exists())
+
+class LaneNotifyRemoteGateTest(unittest.TestCase):
+    """done 远端硬门：任务支远端头存在才收，缺失/不符拒写。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="lane-remote-gate-")
+        self.addCleanup(self._tmp.cleanup)
+        self.root = os.path.join(self._tmp.name, "lane-inbox")
+        self.repo = os.path.join(self._tmp.name, "work")
+        self.remote = os.path.join(self._tmp.name, "origin.git")
+        self._prev_root = ws.LANE_INBOX_ROOT
+        self._prev = {k: os.environ.get(k) for k in
+                      ("LANE_NOTIFY_GIT_DIR", "LANE_NOTIFY_DONE_GATE")}
+        ws.LANE_INBOX_ROOT = self.root
+        subprocess.run(["git", "init", "-q", "--bare", self.remote], check=True)
+        os.makedirs(self.repo)
+        self.git("init", "-q")
+        self.git("config", "user.email", "t@t")
+        self.git("config", "user.name", "t")
+        Path(self.repo, "a.txt").write_text("base\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        self.git("remote", "add", "origin", self.remote)
+        self.branch = "fix/remote-gate"
+        self.git("push", "-q", "origin", "HEAD:refs/heads/" + self.branch)
+        self.head = self.git("rev-parse", "HEAD")
+        os.environ["LANE_NOTIFY_GIT_DIR"] = self.repo
+        os.environ["LANE_NOTIFY_DONE_GATE"] = "enforce"
+
+    def tearDown(self):
+        ws.LANE_INBOX_ROOT = self._prev_root
+        for k, v in self._prev.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.repo] + list(args),
+                              check=True, stdout=subprocess.PIPE,
+                              universal_newlines=True).stdout.strip()
+
+    def events(self):
+        lane_dir = os.path.join(self.root, LANE)
+        if not os.path.isdir(lane_dir):
+            return []
+        return sorted(n for n in os.listdir(lane_dir)
+                      if n.endswith(".json") and not n.startswith("."))
+
+    def done(self, **kw):
+        args = {"lane_id": LANE, "kind": "done", "external_id": EXT,
+                "marker": "REMOTE-GATE-DONE", "branch": self.branch,
+                "commit": self.head}
+        args.update(kw)
+        return ws.handle_workspace_tool("lane_notify", args)
+
+    def test_unpushed_done_refused_then_pushed_accepted(self):
+        res = self.done(branch="fix/never-pushed")
+        self.assertTrue(res.get("isError"), res)
+        self.assertIn("does not exist on origin", res["content"][0]["text"])
+        self.assertEqual(self.events(), [])
+        # 推了同一任务支（7 位短 sha 也接受）才落盘。
+        res = self.done(commit=self.head[:12])
+        self.assertFalse(res.get("isError"), res)
+        out = json.loads(res["content"][0]["text"])
+        self.assertEqual(out["done_gate"], "verified", out)
+        doc = json.loads((Path(self.root) / LANE / self.events()[0]).read_text())
+        self.assertEqual(doc["done_gate"], "verified")
+        self.assertEqual(doc["report_only"], False)
+
+    def test_head_mismatch_and_wip_branch_refused(self):
+        res = self.done(commit="0" * 40)
+        self.assertTrue(res.get("isError"), res)
+        self.assertIn("head is", res["content"][0]["text"])
+        self.git("push", "-q", "origin", "HEAD:refs/heads/" + self.branch + "-wip")
+        res = self.done(branch=self.branch + "-wip")
+        self.assertTrue(res.get("isError"), res)
+        self.assertIn("WIP checkpoint", res["content"][0]["text"])
+        self.assertEqual(self.events(), [])
+
+    def test_report_only_exemption_and_shadow_exit(self):
+        res = self.done(branch="", commit="", report_only=True)
+        self.assertFalse(res.get("isError"), res)
+        doc = json.loads((Path(self.root) / LANE / self.events()[0]).read_text())
+        self.assertEqual(doc["done_gate"], "report-exempt")
+        self.assertTrue(doc["report_only"])
+        # shadow 出口：不假装 PASS，标注未核实后落盘。
+        os.environ["LANE_NOTIFY_DONE_GATE"] = "shadow"
+        os.environ["LANE_NOTIFY_GIT_DIR"] = ""
+        res = self.done(branch="fix/shadow-unverified", commit="abc1234",
+                        external_id="shadow-ext")
+        self.assertFalse(res.get("isError"), res)
+        out = json.loads(res["content"][0]["text"])
+        self.assertEqual(out["done_gate"], "shadow-unverified", out)
+        self.assertIn("warning", out, out)
+
+    def test_backfill_remote_gate_and_report_only(self):
+        with self.assertRaises(ValueError) as ctx:
+            inbox.write_done(self.root, lane_id=LANE,
+                             branch="fix/never-pushed", commit=self.head,
+                             marker="M")
+        self.assertIn("done refused", str(ctx.exception))
+        out = inbox.write_done(self.root, lane_id=LANE, branch=self.branch,
+                               commit=self.head, marker="M")
+        doc = json.loads(Path(out["path"]).read_text())
+        self.assertEqual(doc["done_gate"], "verified")
+        out2 = inbox.write_done(self.root, lane_id=LANE, marker="M",
+                                report_only=True)
+        doc2 = json.loads(Path(out2["path"]).read_text())
+        self.assertEqual(doc2["done_gate"], "report-exempt")
+        # 读侧认可显式 report-only 豁免。
+        item = [u for u in inbox.scan(self.root)["unseen"]
+                if u["seq"] == out2["seq"]][0]
+        self.assertEqual(item["decision"], "done", item)
+        self.assertIn("report-only", item["reason"])
+
 
 
 if __name__ == "__main__":

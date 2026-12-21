@@ -75,6 +75,10 @@ type sessionSyncer struct {
 	// 远端隔离目录快照的节流状态（默认 90s，BRIDGE_SESSION_GIT_INTERVAL 可调）。
 	lastRemoteGitAt   time.Time
 	remoteGitInterval time.Duration
+	// 旁路 WIP 早推的节流/记账（默认 10min）。失败只累加计数，不改 lane。
+	wipPushInterval time.Duration
+	lastWIPPushAt   time.Time
+	wipPushFailures int
 
 	// runMu 序列化一轮同步。syncOnce 有三个触发源（ticker、turn_end 行、
 	// 迁移后的立即同步），Puller 的增量偏移不是并发安全的：两条协程同时
@@ -417,6 +421,9 @@ type gitSnapshot struct {
 	UntrackedContents []snapshotFile    `json:"untracked_contents,omitempty"`
 	Skipped           []snapshotSkipped `json:"skipped,omitempty"`
 	Warnings          []string          `json:"warnings,omitempty"`
+	// Wip 是旁路 WIP 早推的结果（outcome 信号）：失败不改变 lane 状态，
+	// 但会留在这里供结算/观察面读取。
+	Wip []wipPushResult `json:"wip,omitempty"`
 }
 
 const gitSnapshotMaxDiff = 256 << 10
@@ -507,6 +514,15 @@ func (s *sessionSyncer) gitSync(ctx context.Context, c *client.Client, reason st
 			s.r.logf("SESSION-GIT-REMOTE-EMPTY sid=%s reason=%s（尚未发现本会话隔离目录，下周期重试）", s.sid, reason)
 		default:
 			s.recordGitSnapshot(snap, reason, "remote")
+			// WIP 早推是旁路：独立超时，失败只记账，不影响本轮同步。
+			wctx, wcancel := context.WithTimeout(context.Background(), wipPushTimeout)
+			s.maybePushWIP(wctx, c, snap, reason)
+			wcancel()
+			// 早推耗时也属于本轮；节流窗口从本轮结束算起，避免一次慢
+			// push 让紧接着的调用误以为已过周期。
+			s.mu.Lock()
+			s.lastRemoteGitAt = time.Now()
+			s.mu.Unlock()
 			return
 		}
 	}

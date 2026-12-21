@@ -16,8 +16,10 @@ supervisor crons (and tests) share one interpretation:
   * unseen cursor lives in <lane_dir>/.keeper-seen.json (opt-in --commit);
   * a `done` event is only a claim: the writer (codeg-mcp-workspace.py)
     refuses `done` without branch+commit+marker or with a commit that does
-    not look like a pushed head (7-40 hex, format only); this reader applies
-    the same gate to legacy/manual files and downgrades them to `unknown`.
+    not look like a pushed head (7-40 hex) or whose branch head is absent on
+    origin; this reader applies the field gate to legacy/manual files and
+    downgrades them to `unknown` (an explicit report_only=true event is the
+    documented exemption).
     `blocked` when tasks.jsonl has an error_code / non-zero exit for the
     event's trace. Facts still come from git ls-remote, receipts and
     tasks.jsonl — never from the summary text.
@@ -44,12 +46,14 @@ import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
 EVENT_RE = re.compile(r"^(\d+)-([a-z]+)-(\d{8}T\d{6}Z)\.json$")
 KINDS = ("start", "milestone", "done", "blocked")
-# done 门（与 codeg-mcp-workspace.py 保持同口径）：只做格式校验，不做网络。
+# done 字段门（与 codeg-mcp-workspace.py 保持同口径）；远端头检查见
+# verify_done_remote（写时门，不在 classify 的纯读路径里跑网络）。
 COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 LANE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SEEN_FILE = ".keeper-seen.json"
@@ -210,6 +214,85 @@ def validate_done_fields(branch, commit, marker):
     return problems
 
 
+DONE_GATE_ENV = "LANE_NOTIFY_DONE_GATE"
+DONE_GIT_DIR_ENV = "LANE_NOTIFY_GIT_DIR"
+DONE_GATE_TIMEOUT_ENV = "LANE_NOTIFY_DONE_TIMEOUT"
+
+
+def _done_gate_mode():
+    mode = str(os.environ.get(DONE_GATE_ENV) or "enforce").strip().lower()
+    return mode if mode in ("enforce", "shadow") else "enforce"
+
+
+def _find_done_repo():
+    override = os.environ.get(DONE_GIT_DIR_ENV)
+    if override is not None:
+        base = override.strip()
+        if not base or base.lower() in ("none", "off", "0"):
+            return ""
+    else:
+        base = os.environ.get("CODEG_REMOTE_CWD") or os.getcwd()
+    if not base or not os.path.isdir(base):
+        return ""
+    cur = os.path.abspath(base)
+    while True:
+        dotgit = os.path.join(cur, ".git")
+        if os.path.isdir(dotgit) or os.path.isfile(dotgit):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
+
+
+def verify_done_remote(branch, commit):
+    """Check the task branch head on origin (ok, detail, remote_head)."""
+    branch = "" if branch is None else str(branch).strip()
+    commit = "" if commit is None else str(commit).strip().lower()
+    ref = branch if branch.startswith("refs/") else "refs/heads/" + branch
+    if not ref.startswith("refs/heads/"):
+        return False, "done branch must be a heads ref, got %r" % branch, ""
+    if ref.endswith("-wip") or ref.startswith("refs/heads/wip/") or "/wip/" in ref:
+        return False, ("done must name the task branch, not a WIP checkpoint (%s)"
+                       % ref), ""
+    repo = _find_done_repo()
+    if not repo:
+        return False, ("no git repository found to verify origin; run in the "
+                       "task workspace or set %s" % DONE_GIT_DIR_ENV), ""
+    try:
+        timeout = int(os.environ.get(DONE_GATE_TIMEOUT_ENV) or "20")
+    except ValueError:
+        timeout = 20
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo, "ls-remote", "--heads", "origin", ref],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+            env=env, universal_newlines=True)
+    except subprocess.TimeoutExpired:
+        return False, "git ls-remote timed out after %ds" % timeout, ""
+    except OSError as exc:
+        return False, "git ls-remote could not run: %s" % exc, ""
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return False, ("git ls-remote failed: %s"
+                       % (err[-1] if err else "exit %d" % proc.returncode)), ""
+    heads = {}
+    for line in (proc.stdout or "").splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[1].startswith("refs/heads/"):
+            heads[fields[1]] = fields[0].lower()
+    head = heads.get(ref, "")
+    if not head:
+        return False, ("remote branch %s does not exist on origin; push it first"
+                       % ref), ""
+    if not head.startswith(commit):
+        return False, ("remote %s head is %s, not %s; push the reported head "
+                       "or report the real one" % (ref, head, commit)), head
+    return True, "origin %s @ %s" % (ref, head), head
+
+
 def classify(event, tasks=None):
     """Return (decision, reason). decision: board|done|blocked|unknown."""
     kind = event.get("kind")
@@ -222,6 +305,10 @@ def classify(event, tasks=None):
         return "unknown", "unknown kind %r" % (kind,)
     branch = event.get("branch") or ""
     commit = event.get("commit") or ""
+    if event.get("report_only") is True:
+        if not str(event.get("marker") or "").strip():
+            return "unknown", "report-only done still requires a marker"
+        return "done", "report-only exemption (explicit); no remote branch check"
     problems = validate_done_fields(branch, commit, event.get("marker") or "")
     if problems:
         return "unknown", ("done event lacks/invalid fields (%s); "
@@ -303,14 +390,17 @@ def _atomic_write_json(path, payload):
 
 
 def write_done(root=None, lane_id=None, branch=None, commit=None, marker=None,
-               summary="", external_id="", trace="", seq=None):
+               summary="", external_id="", trace="", seq=None,
+               report_only=False):
     """Idempotently补写 one `done` event (settlement-side backfill interface).
 
     For lanes that pushed their branch but whose turn_end ended without a
-    done inbox event. Validates branch+commit+marker (format only, no
-    network) and raises ValueError with a readable message — writing
-    nothing — on any problem. Same lane+commit done already present =>
-    returns the existing event with dedup=True and writes nothing new.
+    done inbox event. Validates branch+commit+marker and verifies the task
+    branch head on origin (report_only=True is the explicit report-lane
+    exemption; shadow mode records done_gate=shadow-unverified) and raises
+    ValueError with a readable message — writing nothing — on any problem.
+    Same lane+commit done already present => returns the existing event with
+    dedup=True and writes nothing new.
     Returns {ok, lane_id, seq, kind, path, dedup, ...}.
     """
     root = root or DEFAULT_ROOT
@@ -321,16 +411,36 @@ def write_done(root=None, lane_id=None, branch=None, commit=None, marker=None,
     branch = str(branch or "").strip()
     marker = str(marker or "").strip()
     commit = str(commit or "").strip().lower()
-    problems = validate_done_fields(branch, commit, marker)
-    if problems:
-        raise ValueError(
-            "done requires branch+commit+marker (commit must look like a "
-            "pushed head: 7-40 hex chars; format check only, no ls-remote): "
-            + "; ".join(problems)
-            + ". Nothing written; push the branch, then backfill with "
-              "--lane %s --done-branch <pushed branch> "
-              "--done-commit <pushed head sha> --done-marker <marker>."
-              % lane_id)
+    report_only = bool(report_only)
+    done_gate = ""
+    done_gate_detail = ""
+    if report_only:
+        if not marker:
+            raise ValueError("report-only done still requires a marker")
+        done_gate = "report-exempt"
+        done_gate_detail = "explicit report_only; remote head not checked"
+    else:
+        problems = validate_done_fields(branch, commit, marker)
+        if problems:
+            raise ValueError(
+                "done requires branch+commit+marker (commit must look like a "
+                "pushed head: 7-40 hex chars): "
+                + "; ".join(problems)
+                + ". Nothing written; push the branch, then backfill with "
+                  "--lane %s --done-branch <pushed branch> "
+                  "--done-commit <pushed head sha> --done-marker <marker>."
+                  % lane_id)
+        ok, detail, _head = verify_done_remote(branch, commit)
+        done_gate_detail = detail
+        if ok:
+            done_gate = "verified"
+        elif _done_gate_mode() == "shadow":
+            done_gate = "shadow-unverified"
+        else:
+            raise ValueError(
+                "done refused: %s. Nothing written; push the task branch "
+                "(or its head), then retry, or use --done-report-only for a "
+                "report-only lane." % detail)
     if seq is not None:
         try:
             seq = int(seq)
@@ -388,7 +498,11 @@ def write_done(root=None, lane_id=None, branch=None, commit=None, marker=None,
                     "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
                     "ts_compact": ts_compact,
                     "host": os.uname().nodename,
+                    "report_only": report_only,
+                    "done_gate": done_gate,
                 }
+                if done_gate_detail:
+                    payload["done_gate_detail"] = done_gate_detail[:500]
                 _atomic_write_json(path, payload)
                 return {"ok": True, "lane_id": lane_id,
                         "external_id": payload["external_id"],
@@ -421,6 +535,9 @@ def main(argv=None):
     ap.add_argument("--external-id", default="")
     ap.add_argument("--trace", default="")
     ap.add_argument("--seq", type=int, default=None)
+    ap.add_argument("--done-report-only", action="store_true",
+                    help="explicit exemption: report-only lane, no remote "
+                         "branch head check")
     args = ap.parse_args(argv)
     if args.backfill_done:
         if not args.lane or len(args.lane) != 1:
@@ -433,7 +550,8 @@ def main(argv=None):
                                 commit=args.done_commit,
                                 marker=args.done_marker, summary=args.summary,
                                 external_id=args.external_id,
-                                trace=args.trace, seq=args.seq)
+                                trace=args.trace, seq=args.seq,
+                                report_only=args.done_report_only)
         except ValueError as exc:
             sys.stdout.write(json.dumps(
                 {"ok": False, "error": str(exc)}, ensure_ascii=False) + "\n")

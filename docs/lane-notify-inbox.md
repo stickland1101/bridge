@@ -85,7 +85,7 @@
 |---|---|---|
 | `start` | lane 开工，声明分支/任务 | 更新看板；登记 `external_id` |
 | `milestone` | 阶段进展 | 更新看板；不需要验分支 |
-| `done` | lane 自报完成（**claim**） | **写时门**：`lane_notify` 对 `branch`+`commit`+`marker` 非空、`commit` 形似已推 head（7–40 位 hex，**只做格式校验、不做网络 ls-remote**）才落盘，缺字段拒写并返回可读错误；**读时门**：读者对存量/手工文件同口径校验，不过 ⇒ `unknown`。再验：`trace` 对应 `tasks.jsonl` 不能有 `error_code`/非零 `exit_code`；最后用 `git ls-remote` + 收据确认分支真的在 origin。任一步失败 ⇒ 按 `blocked/unknown` 处理 |
+| `done` | lane 自报完成（**claim**） | **写时门**：`lane_notify` 先校验 `branch`+`commit`+`marker` 非空、`commit` 形似 head（7–40 位 hex），再用 `git ls-remote --heads origin` 核任务支远端头存在且与 `commit` 相符；缺失/不符/网络错误都拒写并返回可读错误，逼 agent 先推。显式 `report_only=true`（报告型 lane）豁免远端检查并记 `done_gate=report-exempt`；`LANE_NOTIFY_DONE_GATE=shadow` 是 shadow 出口（落盘但标 `shadow-unverified`，不假装 PASS）。**读时门**：读者对存量/手工文件做字段校验，不过 ⇒ `unknown`；`report_only=true` 的事件按显式豁免记 done。再验：`trace` 对应 `tasks.jsonl` 不能有 `error_code`/非零 `exit_code`；结算侧仍用 `git ls-remote` + 收据复核。任一步失败 ⇒ 按 `blocked/unknown` 处理 |
 | `blocked` | lane 自报阻塞 | 立刻回报；附原因摘要，事实仍看 `tasks.jsonl`/转录 |
 
 `done` 的降级规则（写时拒写 + 参考读者已实现）：
@@ -121,12 +121,15 @@ python3 deploy/lane_inbox.py --backfill-done --lane <lane_id> \
     --done-marker <结尾 marker> [--summary ...] [--external-id ...] [--trace ...]
 # 成功：JSON {"ok": true, "seq": N, "path": ".../<seq>-done-<ts>.json", "dedup": false}
 # 重复补写（同 lane 同 commit，大小写不敏感）：同上但 dedup=true、seq/path 不变。
-# 缺字段/坏 commit：JSON {"ok": false, "error": "done requires ..."}，退出码 2，一字不落。
+# 缺字段/坏 commit/远端无此分支：JSON {"ok": false, "error": "..."}，退出码 2，一字不落。
+# 报告型 lane（无代码分支）显式豁免远端检查：
+python3 deploy/lane_inbox.py --backfill-done --lane <lane_id> \
+    --done-marker <marker> --done-report-only
 # 注：--commit 已占用为「推进 keeper 游标」，故补写参数带 done- 前缀。
 ```
 
-补写仍只是 claim：keeper 必须照第 5 节用 `git ls-remote` 核分支 head == `commit`
-后才认 done。别在分支推成功前补写（格式校验拦不住「sha 形似但未推送」）。
+补写默认同样过远端硬门（`git ls-remote` 核分支 head == `commit`）；只有显式
+`--done-report-only` 才跳过。别在分支推成功前补写。
 
 > 防伪造：inbox 只是**线索**。lane 能写控制面文件，也能写假摘要；因此任何
 > “完成/阻塞”事实都以分支、收据（`receipts.jsonl`）、`tasks.jsonl` 为准。
