@@ -1,0 +1,6 @@
+PWD=/tmp/audit-wt-okx-7649 HEAD=524dd30bd611ed37dd94942ca1f50fddca986293
+$ python3 -m pytest -q
+............sssss....................................................... [ 72%]
+...........................                                              [100%]
+94 passed, 5 skipped in 6.17s
+pytest_rc=0

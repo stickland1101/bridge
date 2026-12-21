@@ -1,0 +1,116 @@
+=== bridge audit branches structure ===
+--- 7640 35aa0c0423af3317e5448dc20193f56d9d3f60a0 reports/audit-sample-7621-7632-20261221.md marker=AUDIT-SAMPLE-7621-7632-DONE ---
+4:Marker: `AUDIT-SAMPLE-7621-7632-DONE`
+175:  `origin/main..HEAD` > 0，头内 marker `AUDIT-SAMPLE-7621-7632-DONE` 存在；
+182:AUDIT-SAMPLE-7621-7632-DONE
+13:## Gate0（正面核对）
+76:## 新问题
+116:## 全流程（资源 / 缺失处理 / 欠账入 PLAN）
+170:## 自核（推支后实测）
+180:## Marker
+all_changed_under_reports_audit_dir
+PLAN files:
+reports/audit-sample-7621-7632-20261221/PLAN.md
+--- 7647 69936f3a243b5bc71e63a95e9038da5acfc7f451 reports/audit-sample-7613-7637-20261221.md marker=AUDIT-SAMPLE-7613-7637-DONE ---
+1:# AUDIT-SAMPLE-7613-7637-DONE — 独立抽样审计（7613 / 7620 / 7623 / 7627 / 7628 / 7631 / 7633 / 7634 / 7637）
+4:- **Marker**: `AUDIT-SAMPLE-7613-7637-DONE`
+191:AUDIT-SAMPLE-7613-7637-DONE
+8:## 0. Gate0 正面核落点
+24:## 1. 远端 pin / 头与独有提交自核
+143:## 5. 新问题节（本次审计新发现/复现登记）
+155:## 6. 全流程节（触碰资源 / 缺失兜底 / 欠账入 PLAN）
+185:## 7. 最终自核
+all_changed_under_reports_audit_dir
+PLAN files:
+reports/audit-sample-7613-7637-20261221/PLAN.md
+--- 7655 51731fe8e5a8cd938e1cf4349ec219367f73fbc9 reports/audit-sample-7638-7641-20261221.md marker=AUDIT-SAMPLE-7638-7641-DONE ---
+5:- Marker: `AUDIT-SAMPLE-7638-7641-DONE`
+113:AUDIT-SAMPLE-7638-7641-DONE
+20:## Gate0（正面核对）
+84:## 新问题
+92:## 全流程节（资源 / 缺失处理 / 欠账入 PLAN）
+105:## 自核（推支后实测）
+111:## Marker
+all_changed_under_reports_audit_dir
+PLAN files:
+reports/audit-sample-7638-7641-20261221/PLAN.md
+=== okx markers/diff/debts ===
+7639 marker file:
+OKX-VALIDATE-CK-DONE
+7639 nonreport changed:
+CKPT-OKX-VALIDATE-CK.md
+OKX-VALIDATE-CK-DONE
+TODO.md
+poolCK/meta/dedupe.txt
+poolCK/meta/manifestCK.jsonl
+poolCK/meta/selection.json
+poolCK/src/0NWRtU59.pine
+poolCK/src/43eIQfDj.pine
+poolCK/src/7gcvFvlg.pine
+poolCK/src/8oH4qCeH.pine
+poolCK/src/9VZKhSFJ.pine
+poolCK/src/NeEiwmDq.pine
+poolCK/src/OKxIjdsz.pine
+poolCK/src/YnLk5B6z.pine
+poolCK/src/t578EfVb.pine
+poolCK/src/zrDoqm9F.pine
+tools/okx_online_validate_batchCH.py
+tools/okx_online_validate_batchCK.py
+tools/okx_online_validate_v7.py
+7639 PLAN exists?
+7639 TODO changed yes
+7643 marker file:
+OKX-COMPLETE139-DONE
+branch: fix/okx-complete139-20261221
+base: 8a001674b4ea83a467041ecf115772507ded1592
+settlement: reports/okx-complete139-20261221/SETTLEMENT.md
+7643 nonreport changed:
+none
+7643 PLAN:
+reports/okx-complete139-20261221/PLAN.md
+7649 marker file:
+OKX-COMPLETE140-DONE
+7649 nonreport changed:
+none
+7649 PLAN:
+reports/okx-complete140-20261221/PLAN.md
+7654 marker files anywhere:
+NONE
+7654 marker text:
+6326558:reports/okx-crawl36-20261221/PLAN.md:5:- Base: crawl35 @ `6aeb12ec5ff19e4ae329871ebc02d2e986b7dc70` (remote crawl35 advanced from checkpoint `ec1fd0d` and settled 11 rows). Remote crawl36 checkpoint `79cec112` was based on old `ec1fd0d`; force-push was rejected HTTP 403, so updated crawl35 was merged fast-forward-safe into this branch (`a0a9ede6`) before the code checkpoint (`e6e716de`). Target marker `OKX-CRAWL36-DONE`.
+6326558:reports/okx-crawl36-20261221/SETTLEMENT.md:3:OKX-CRAWL36-DONE
+6326558:reports/okx-crawl36-20261221/SETTLEMENT.md:291:  `6aeb12ec...`; unique commits > 0; marker `OKX-CRAWL36-DONE` present on remote
+7654 verify.log head/count:
+local_head=beee1e3088eef2f7aa1094a77c32248a1d90c9e6
+remote_head=beee1e3088eef2f7aa1094a77c32248a1d90c9e6
+unique_commits_vs_base=4
+marker_on_remote=1
+7654 nonreport changed vs crawl35:
+TODO.md
+strategies/round-20261221-36/github-topic/Patrick-code-Bot-nautilus_AItrader-strategy-deepseek_str-e56a2bdb.py
+strategies/round-20261221-36/github-topic/Patrick-code-Bot-nautilus_AItrader-utils-telegram_bot.py-a22f5e7e.py
+strategies/round-20261221-36/github-topic/ericxuzhesheng-Avellaneda-Stoikov-Reproduction-track_a_h-73db8914.py
+strategies/round-20261221-36/github-topic/etbethait-jpg-lightland-indicators-SmartMoneyLevel.mq4-604eb96a.mq4
+strategies/round-20261221-36/github-topic/flashgari-nautilus-momentum-strategy-scripts-run_backtes-3bd3241e.py
+strategies/round-20261221-36/github-topic/flashgari-nautilus-momentum-strategy-strategy-momentum_s-3ee5eb07.py
+strategies/round-20261221-36/github-topic/srarr-proea-indicators-indicators-ict-levels-desk-mit.pi-575236c5.pine
+strategies/round-20261221-36/github-topic/srarr-proea-indicators-strategies-closed-bar-webhook-str-2a0229d7.pine
+stratsrc/batch.py
+stratsrc/round_helpers.py
+stratsrc/sources/github_topic.py
+stratsrc/sources/gitlab.py
+tests/test_crawl36.py
+tools/okx_crawl_20261221_36.py
+=== newapi 7657 report/plan/diff ===
+marker occurrences:
+55afc23:reports/merge-newapi-next3-20261222.md:3:MERGE-NEWAPI-NEXT3-DONE
+PLAN-like root files:
+NONE
+nonreport changed vs 1df6165:
+package.json
+schema.sql
+scripts/migrate.py
+src/db.js
+src/log_fields.js
+tests/test_gap031_log_fields.mjs
+tests/test_gap090_log_username_e2e.mjs

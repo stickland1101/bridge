@@ -1,0 +1,17 @@
+PWD=/tmp/audit-wt-okx-7639 HEAD=dfa7faa4cfbd5d322959e987ce69bd7391d543bf
+$ python3 -m py_compile tools/okx_online_validate_batchCK.py tools/okx_online_validate_batchCH.py tools/okx_online_validate_v7.py
+compile_rc=0
+$ python3 tools/okx_online_validate_batchCK.py list
+t578EfVb   BINANCE:BTCUSDT    4h     Ineficient market
+7gcvFvlg   BINANCE:BTCUSDT    4h     Fractal Memory Strategy [Jayadev Rana]
+cards=10
+list_rc=0
+$ python3 tools/okx_online_validate_batchCK.py verify
+t578EfVb   e90b84844bdfe4c9 OK
+7gcvFvlg   ab252a1576aef7fc OK
+pool_sha_verified 10 / 10
+verify_rc=0
+$ python3 -m pytest -q tests/test_validate.py
+..............................                                           [100%]
+30 passed in 3.72s
+pytest_rc=0

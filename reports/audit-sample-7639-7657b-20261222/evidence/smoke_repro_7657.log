@@ -1,0 +1,23 @@
+PWD=/tmp/audit-wt-newapi-7657 HEAD=55afc2330b2fa4f37cbafb05decc0d48f3d1a6ae
+$ node tests/test_gap090_log_username_e2e.mjs
+(node:46530) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[ssrf] note: SSRF_DNS_POST_RESOLVE is inactive on this runtime (non-Workers default); deployed Workers keep post-resolve DNS validation on unless it is explicitly disabled.
+GAP-90 · logs.username e2e (worker.fetch + in-process D1)
+  PASS check-in writes logs.username and /api/log/self returns it
+  PASS admin list exposes username and filters by the stored column
+  PASS legacy rows with empty username still match the admin filter
+  PASS another user does not see the first user log
+
+GAP-90 e2e: 4 passed, 0 failed
+gap90_e2e_rc=0
+$ node tests/test_gap031_log_fields.mjs
+(node:46588) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+  PASS realtime WebSocket bill writes all four fields (fake fixture IP)
+== read / query path ==
+  PASS all log query surfaces expose the new fields
+  PASS legacy rows without the columns do not break read-side projection
+
+GAP-031 unit: 12 passed, 0 failed
+gap031_rc=0

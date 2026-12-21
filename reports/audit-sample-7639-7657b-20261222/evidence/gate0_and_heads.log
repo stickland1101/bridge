@@ -1,0 +1,14 @@
+GATE0_AUDIT_DATE=2026-12-21T17:05:23Z
+hostname=ba6b8d04279a
+pwd=/work/bridge
+work_exists=yes
+bridge_git=true
+bridge_origin=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+insteadOf:
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+df:
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  2.3G  106G   3% /
