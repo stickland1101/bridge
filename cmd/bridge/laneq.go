@@ -18,6 +18,7 @@ import (
 
 	"github.com/stickland1101/bridge/internal/branchcleanup"
 	"github.com/stickland1101/bridge/internal/bridgedb"
+	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/dispatch"
 	"github.com/stickland1101/bridge/internal/envsep"
 	"github.com/stickland1101/bridge/internal/fslock"
@@ -306,6 +307,15 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktes
 	if len(mergeSources) > 0 && strings.TrimSpace(mergeSourceRecord) == "" {
 		fmt.Fprintln(os.Stderr, "-merge-source 需要 -merge-source-record（被拦决策必须记账）")
 		os.Exit(2)
+	}
+	// Dispatch-side branch policy: a merge source must be inside the current
+	// lane ref policy (fix/feat/beta/crawl). report/investigate/bare names are
+	// refused before the queue is touched, with a rename hint.
+	for _, src := range mergeSources {
+		if err := credbroker.ValidateLaneBranchName(src); err != nil {
+			fmt.Fprintf(os.Stderr, "bridge laneq enqueue: merge source refused: %v\n", err)
+			os.Exit(2)
+		}
 	}
 	ctx := context.Background()
 	// Pre-dispatch gate: a merge lane whose source branch is not on the

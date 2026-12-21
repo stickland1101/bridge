@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/bridgedb"
+	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/lanelledger"
 	"github.com/stickland1101/bridge/internal/lanequeue"
 )
@@ -76,8 +78,13 @@ func cmdLaneLedger(args []string) {
 	planPath := fs.String("plan", defaultPlanPath(), "reconcile: PLAN 文件路径（缺失为空态）")
 	gitTimeout := fs.Duration("git-timeout", 5*time.Second, "settle/scan: ls-remote 超时")
 	evalForce := fs.Bool("force", false, "eval: 强制重算并覆盖评估")
+	outcomeMode := fs.String("mode", lanelledger.OutcomeModeShadow, "outcome: shadow（只记账，默认）| active（保留，需书面出口条件）")
+	cacheTTL := fs.Duration("cache-ttl", 10*time.Minute, "outcome: 远端头缓存时长（避免每轮全量 ls-remote）")
+	reportExempt := fs.Bool("report-exempt", false, "outcome: 显式报告豁免（只对报告型分支生效，必须记入证据）")
+	skipRemote := fs.Bool("skip-remote", false, "outcome: 跳过远端探测（仅本地分类）")
+	outcomeClass := fs.String("outcome", "", "outcomes: 只看某个终局分类")
 
-	flagArgs, rest := splitFlags(args, "json", "verify-remote", "allow-no-marker", "allow-unpushed", "no-inbox", "no-settle", "no-eval", "skip-inbox", "skip-unified-queue", "force")
+	flagArgs, rest := splitFlags(args, "json", "verify-remote", "allow-no-marker", "allow-unpushed", "no-inbox", "no-settle", "no-eval", "skip-inbox", "skip-unified-queue", "force", "report-exempt", "skip-remote")
 	fs.Parse(flagArgs)
 	sub := "help"
 	if len(rest) > 0 {
@@ -114,6 +121,15 @@ func cmdLaneLedger(args []string) {
 		}
 		l := open(true)
 		defer l.Close()
+		if b := strings.TrimSpace(*branch); b != "" {
+			// Legacy lanes keep their historical branch on enrichment; only a
+			// new lane identity is gated at registration/dispatch time.
+			if _, gerr := l.Get(ctx, id); errors.Is(gerr, lanelledger.ErrNotFound) {
+				if err := credbroker.ValidateLaneBranchName(b); err != nil {
+					fail(err)
+				}
+			}
+		}
 		lane, err := l.Register(ctx, lanelledger.RegisterInput{
 			LaneID: id, State: *state, ExternalID: *externalID, Source: *source,
 			Branch: *branch, Marker: *marker, Repo: *repo, Folder: *folder,
@@ -162,6 +178,46 @@ func cmdLaneLedger(args []string) {
 			if hasEval {
 				fmt.Printf("  eval: verdict=%s score=%d failure=%s conclusion=%s\n", ev.Verdict, ev.Score, ev.FailureClass, ev.Conclusion)
 			}
+		}
+	case "outcome":
+		id := positionalID()
+		if id == "" {
+			fail(fmt.Errorf("需要 lane_id"))
+		}
+		l := open(true)
+		defer l.Close()
+		o, err := l.RecordOutcome(ctx, id, lanelledger.OutcomeOptions{
+			Now: time.Now(), CacheTTL: *cacheTTL, GitTimeout: *gitTimeout,
+			ReportExempt: *reportExempt, Mode: *outcomeMode, SkipRemote: *skipRemote,
+		})
+		if err != nil {
+			fail(err)
+		}
+		if *jsonOut {
+			ledgerPrintJSON(o)
+		} else {
+			fmt.Printf("lane=%s outcome=%s model=%s branch=%s remote=%s head=%s mode=%s\n",
+				o.LaneID, o.Outcome, o.Model, o.Branch, o.RemoteState, o.RemoteHead, o.Mode)
+			if reason, _ := o.Evidence["reason"].(string); reason != "" {
+				fmt.Printf("  reason=%s evidence=%s\n", reason, clipCLI(fmt.Sprintf("%v", o.Evidence), 220))
+			}
+		}
+	case "outcomes":
+		l := open(false)
+		defer l.Close()
+		rows, err := l.ListOutcomes(ctx, *outcomeClass, *limit)
+		if err != nil {
+			fail(err)
+		}
+		if *jsonOut {
+			ledgerPrintJSON(rows)
+		} else {
+			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "LANE\tOUTCOME\tMODEL\tREMOTE\tHEAD\tMODE\tUPDATED")
+			for _, o := range rows {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\n", o.LaneID, o.Outcome, o.Model, o.RemoteState, o.RemoteHead, o.Mode, o.UpdatedAt)
+			}
+			_ = tw.Flush()
 		}
 	case "list", "ls":
 		l := open(false)
@@ -424,7 +480,7 @@ func clipCLI(s string, n int) string {
 }
 
 func laneLedgerUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge lane-ledger <register|show|list|scan|settle|eval|evals|snapshot|sync-queue|backfill|reconcile> [flags]
+	fmt.Fprint(w, `用法: bridge lane-ledger <register|show|list|scan|settle|outcome|outcomes|eval|evals|snapshot|sync-queue|backfill|reconcile> [flags]
 
 register -lane-id ID [-state STATE] [-branch B] [-marker M] [-model M] [-task-class C]
          [-repo R] [-folder DIR] [-ticket-id ID] [-dispatch-id ID] [-session-id ID]
@@ -436,6 +492,8 @@ scan     [-transcript-root DIR] [-inbox-root DIR] [-stall-after 10m]
          [-verify-remote] [-allow-no-marker] [-no-inbox] [-no-settle] [-no-eval]
          [-interval 3s] [-max-ticks N] [-json]
 settle   <lane_id> [-marker M] [-head SHA] [-verify-remote] [-allow-no-marker] [-allow-unpushed] [-no-eval] [-json]
+outcome  <lane_id> [-mode shadow|active] [-cache-ttl 10m] [-report-exempt] [-skip-remote] [-json]
+outcomes [-outcome CLASS] [-limit N] [-json]   终局核验账本（只读）
 eval     [<lane_id>] [-force] [-json]       无 lane_id 时评估所有已结算/失败 lane
 evals    [-limit N] [-json]
 snapshot [-json]                             keeper/API 读模型（含按模型/任务类聚合）

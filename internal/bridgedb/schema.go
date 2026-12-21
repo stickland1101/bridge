@@ -882,6 +882,35 @@ ALTER TABLE lane_queue ADD COLUMN authority TEXT NOT NULL DEFAULT 'unclassified'
 	CHECK (authority IN ('unclassified','native','legacy_mirror'));
 `
 
+// schemaV9 adds lane_outcomes: the terminal outcome verification record.
+// It is accounting only (shadow by default) and never rewrites lanes or the
+// queue; remote_head/checked_at let the verifier cache a single-ref ls-remote
+// instead of probing every branch on every pass.
+const laneOutcomeSchemaVersion = 9
+const schemaV9 = `
+CREATE TABLE lane_outcomes (
+	lane_id TEXT PRIMARY KEY,
+	outcome TEXT NOT NULL CHECK (outcome IN ('settled_verified','unpushed','silent_degenerate','zombie','cancelled')),
+	model TEXT NOT NULL DEFAULT '',
+	branch TEXT NOT NULL DEFAULT '',
+	remote_head TEXT NOT NULL DEFAULT '',
+	remote_state TEXT NOT NULL DEFAULT '',
+	mode TEXT NOT NULL DEFAULT 'shadow' CHECK (mode IN ('shadow','active')),
+	evidence_json TEXT NOT NULL DEFAULT '{}',
+	checked_at INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	CHECK (length(lane_id) BETWEEN 1 AND 128),
+	CHECK (length(model) <= 256),
+	CHECK (length(branch) <= 512),
+	CHECK (length(remote_head) <= 128),
+	CHECK (length(remote_state) <= 32),
+	CHECK (length(evidence_json) <= 16384)
+);
+CREATE INDEX idx_lane_outcomes_outcome ON lane_outcomes(outcome, updated_at);
+CREATE INDEX idx_lane_outcomes_branch ON lane_outcomes(branch);
+`
+
 var migrations = []migration{
 	{Version: 1, Name: "initial_unified_schema", SQL: schemaV1},
 	{Version: 2, Name: "cross_executor_mailbox_v1", SQL: schemaV2},
@@ -891,6 +920,7 @@ var migrations = []migration{
 	{Version: 6, Name: "executor_memory_telemetry", SQL: schemaV6},
 	{Version: 7, Name: "lane_ledger_evaluations", SQL: schemaV7},
 	{Version: laneAuthoritySchemaVersion, Name: "lane_queue_authority", SQL: schemaV8},
+	{Version: laneOutcomeSchemaVersion, Name: "lane_outcomes", SQL: schemaV9},
 }
 
 const schemaMigrationsSQL = `
