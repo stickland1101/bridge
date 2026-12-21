@@ -160,7 +160,7 @@ def write_json_atomic(path, payload):
         raise
 
 
-def _lane_dir_safe(root, lane_id):
+def _lane_dir_safe(root, lane_id=LANE_ID):
     if not LANE_ID_RE.match(lane_id):
         return None
     if os.path.islink(root):
@@ -182,9 +182,17 @@ def _lane_dir_safe(root, lane_id):
     return lane_dir
 
 
-def write_lane_alert(root, payload):
-    """Write one v1 lane-inbox blocked event atomically; return (path, error)."""
-    lane_dir = _lane_dir_safe(root, LANE_ID)
+def write_lane_alert(root, payload, lane_id=LANE_ID,
+                     external_id="disk-watermark-governor",
+                     marker="DISK-WATERMARK-CRITICAL-ALERT",
+                     schema="disk-watermark-alert/v1"):
+    """Write one v1 lane-inbox blocked event atomically; return (path, error).
+
+    Defaults preserve the governor's historical event. Other disk-watermark
+    consumers (e.g. deploy/disk-retention.py) pass their own lane_id/marker so
+    the alert channel and the writer stay single-sourced.
+    """
+    lane_dir = _lane_dir_safe(root, lane_id)
     if lane_dir is None:
         return None, "lane-root-unsafe-or-unwritable"
     lock_path = os.path.join(lane_dir, ".lock")
@@ -212,22 +220,22 @@ def write_lane_alert(root, payload):
             ts_compact = now.strftime("%Y%m%dT%H%M%SZ")
             event = {
                 "v": 1,
-                "lane_id": LANE_ID,
-                "external_id": "disk-watermark-governor",
+                "lane_id": lane_id,
+                "external_id": external_id,
                 "seq": seq,
                 "kind": "blocked",
-                "marker": "DISK-WATERMARK-CRITICAL-ALERT",
+                "marker": marker,
                 "summary": payload.get("summary", "")[:4000],
                 "summary_truncated": False,
                 "trace": os.environ.get("BRIDGE_TRACE_ID", ""),
                 "ts": ts_iso,
                 "ts_compact": ts_compact,
                 "host": socket.gethostname(),
-                "schema": "disk-watermark-alert/v1",
+                "schema": schema,
             }
             event.update(payload)
             event["v"] = 1
-            event["lane_id"] = LANE_ID
+            event["lane_id"] = lane_id
             event["seq"] = seq
             event["kind"] = "blocked"
             event["ts"] = ts_iso

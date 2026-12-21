@@ -42,6 +42,9 @@ DEFAULT_POLICY = os.path.join(HERE, "disk-retention-policy.json")
 GIB = 1 << 30
 DEFAULT_ESCAPE_ENV = "BRIDGE_DISK_RETENTION_DISABLED"
 DEFAULT_CAP_ENV = "BRIDGE_DISK_RETENTION_MAX_RECLAIM_BYTES"
+DEFAULT_APPLY_ACK_ENV = "BRIDGE_DISK_RETENTION_APPLY_ACK"
+DEFAULT_ALERT_COOLDOWN_SECONDS = 3600
+DEFAULT_LANE_INBOX_ROOT = "~/.local/state/bridge/lane-inbox"
 SNAPSHOT_NAME_RE = re.compile(r"^snapshot-[0-9]+\.json$")
 HEX_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 
@@ -60,6 +63,10 @@ SA = _load_module("bridge_session_archive_retention",
                   "session-archive-retention.py")
 SB = _load_module("bridge_session_backups_retention",
                   "session-backups-retention.py")
+# Reuse the disk-watermark governor's lane-inbox writer/format instead of
+# keeping a second alert implementation.
+WM = _load_module("bridge_disk_watermark_governor",
+                  "disk-watermark-governor.py")
 
 
 def _truthy(raw):
@@ -912,6 +919,135 @@ def _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source):
     return s
 
 
+def _alert_settings(policy, args):
+    cfg = policy.get("alerts", {}) if isinstance(policy, dict) else {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    root = args.lane_inbox_root or cfg.get("lane_inbox_root") \
+        or DEFAULT_LANE_INBOX_ROOT
+    cooldown = args.alert_cooldown_seconds
+    if cooldown is None:
+        try:
+            cooldown = int(cfg.get("cooldown_seconds",
+                                   DEFAULT_ALERT_COOLDOWN_SECONDS))
+        except (TypeError, ValueError):
+            cooldown = DEFAULT_ALERT_COOLDOWN_SECONDS
+    tiers = cfg.get("tiers") or ["critical"]
+    if not isinstance(tiers, list):
+        tiers = ["critical"]
+    return {
+        "enabled": bool(cfg.get("enabled", True)) and not args.no_alert,
+        "root": _expand(root),
+        "cooldown_seconds": max(0, int(cooldown)),
+        "tiers": [str(t) for t in tiers],
+        "lane_id": str(cfg.get("lane_id") or "disk-watermark-alerts"),
+        "external_id": str(cfg.get("external_id") or "disk-retention"),
+        "marker_critical": str(cfg.get("marker_critical")
+                               or "DISK-WATERMARK-CRITICAL-ALERT"),
+        "marker_low": str(cfg.get("marker_low")
+                          or "DISK-WATERMARK-LOW-ALERT"),
+        "schema": str(cfg.get("schema") or "disk-watermark-alert/v1"),
+    }
+
+
+def _last_alert_mtime(root, lane_id):
+    lane_dir = os.path.join(root, lane_id)
+    latest = None
+    try:
+        names = os.listdir(lane_dir)
+    except OSError:
+        return None
+    for name in names:
+        if not WM.EVENT_RE.match(name):
+            continue
+        try:
+            mtime = os.path.getmtime(os.path.join(lane_dir, name))
+        except OSError:
+            continue
+        if latest is None or mtime > latest:
+            latest = mtime
+    return latest
+
+
+def _maybe_alert(s, policy, args, now):
+    """Attach watermark-alert outcome to summary; never mutates data."""
+    cfg = _alert_settings(policy, args)
+    tier = s.get("tier")
+    free = s.get("free_bytes")
+    triggered = bool(cfg["enabled"] and free is not None
+                     and tier in cfg["tiers"])
+    s["alert_triggered"] = triggered
+    s["alert_written"] = False
+    s["alert_lane_id"] = cfg["lane_id"]
+    s["alert_marker"] = (cfg["marker_critical"] if tier == "critical"
+                         else cfg["marker_low"])
+    s["alert_skipped"] = "" if triggered else (
+        "disabled" if not cfg["enabled"] else "above-alert-threshold")
+    s["alert_error"] = ""
+    if not triggered:
+        return s
+    last = _last_alert_mtime(cfg["root"], cfg["lane_id"])
+    if last is not None and cfg["cooldown_seconds"] > 0 \
+            and (now - last) < cfg["cooldown_seconds"]:
+        s["alert_skipped"] = "cooldown"
+        return s
+    payload = {
+        "source": "disk-retention",
+        "tier": tier,
+        "mode": s.get("mode"),
+        "apply_requested": bool(s.get("apply_requested")),
+        "free_bytes": free,
+        "free_gib": None if free is None else round(int(free) / GIB, 4),
+        "low_below_gib": (s.get("watermark") or {}).get("low_below_gib"),
+        "critical_below_gib": (s.get("watermark") or {}).get(
+            "critical_below_gib"),
+        "policy": s.get("retention", {}).get("source"),
+        "reclaimed_bytes": s.get("reclaimed_bytes"),
+        "actions": s.get("actions"),
+        "skipped": s.get("skipped"),
+        "summary": ("disk watermark %s: free=%.2fGiB; retention mode=%s "
+                    "apply_requested=%s"
+                    % (tier, int(free) / GIB, s.get("mode"),
+                       str(bool(s.get("apply_requested"))).lower())),
+    }
+    path, error = WM.write_lane_alert(
+        cfg["root"], payload, lane_id=cfg["lane_id"],
+        external_id=cfg["external_id"], marker=s["alert_marker"],
+        schema=cfg["schema"])
+    if path:
+        s["alert_written"] = True
+        s["alert_path"] = path
+    else:
+        s["alert_error"] = error or "unknown"
+        s["alert_skipped"] = "lane-inbox-failed"
+    return s
+
+
+def _apply_gate(policy, args):
+    gate = policy.get("apply_gate", {}) if isinstance(policy, dict) else {}
+    if not isinstance(gate, dict):
+        gate = {}
+    if not args.apply:
+        return True, {"apply_gate": "not-requested"}
+    expected = str(gate.get("ack") or "")
+    env_name = str(gate.get("ack_env") or DEFAULT_APPLY_ACK_ENV)
+    given = args.apply_ack if args.apply_ack is not None \
+        else os.environ.get(env_name)
+    source = "cli:--apply-ack" if args.apply_ack is not None \
+        else "env:%s" % env_name
+    if not gate.get("enabled", True) or not expected:
+        return True, {"apply_gate": "open"}
+    if not given:
+        return False, {"apply_gate": "blocked",
+                       "apply_gate_reason": "missing-ack",
+                       "apply_gate_source": source}
+    if str(given) != expected:
+        return False, {"apply_gate": "blocked",
+                       "apply_gate_reason": "ack-mismatch",
+                       "apply_gate_source": source}
+    return True, {"apply_gate": "passed", "apply_gate_source": source}
+
+
 def main(argv=None, out=print):
     parser = argparse.ArgumentParser(
         description="Tiered disk retention runner; dry-run inventory by default.")
@@ -934,6 +1070,16 @@ def main(argv=None, out=print):
                         help="explicit dry-run inventory (default)")
     parser.add_argument("--apply", action="store_true",
                         help="execute the selected plan (default dry-run)")
+    parser.add_argument("--apply-ack", default=None,
+                        help="explicit acknowledgement required by the "
+                             "policy apply gate (or set the policy ack_env)")
+    parser.add_argument("--lane-inbox-root", default=None,
+                        help="lane-inbox root for watermark alerts "
+                             "(default: policy alerts.lane_inbox_root)")
+    parser.add_argument("--alert-cooldown-seconds", type=int, default=None,
+                        help="minimum seconds between watermark alerts")
+    parser.add_argument("--no-alert", action="store_true",
+                        help="do not emit a watermark alert event")
     parser.add_argument("--disabled", action="store_true",
                         help="escape switch: halt all actions")
     args = parser.parse_args(argv)
@@ -992,6 +1138,24 @@ def main(argv=None, out=print):
               actions_log=s["actions_log"])
         _emit(out, "summary", **s)
         return 0
+
+    # Apply gate: --apply is inert until the policy acknowledgement is given.
+    # Checked before the lock is created so a blocked apply writes nothing.
+    gate_ok, gate_info = _apply_gate(policy, args)
+    if not gate_ok:
+        s = _summary_base("dry-run", args.apply, tier, free_bytes,
+                          probe_source, actions, False, cap,
+                          _actions_log(actions, False, tier))
+        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source)
+        s.update(gate_info)
+        s["mode"] = "dry-run"
+        s["apply_requested"] = True
+        s["halted"] = True
+        _emit(out, "apply_gate", state="blocked",
+              reason=gate_info.get("apply_gate_reason"),
+              env=gate_info.get("apply_gate_source"))
+        _emit(out, "summary", **s)
+        return 2
 
     # Concurrency lock: lock-held yields without touching roots.
     lock_parent = os.path.dirname(os.path.abspath(roots["lock"])) or "."
@@ -1097,6 +1261,7 @@ def main(argv=None, out=print):
                           actions, False, cap,
                           _actions_log(actions, False, tier))
         _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source)
+        s.update(gate_info)
         s.update({
             "reclaimed_bytes": int(reclaimed),
             "actions": int(action_count),
@@ -1112,6 +1277,7 @@ def main(argv=None, out=print):
                 "total": int(cap_hits + protected_hits),
             },
         })
+        _maybe_alert(s, policy, args, now)
         _emit(out, "summary", **s)
         if args.apply:
             try:

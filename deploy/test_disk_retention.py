@@ -26,6 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOL = HERE / "disk-retention.py"
 POLICY = HERE / "disk-retention-policy.json"
+APPLY_ACK = "keeper-reviewed-dryrun"
 
 
 def age_path(path, days):
@@ -237,7 +238,7 @@ class DiskRetentionTest(unittest.TestCase):
         self.assertGreater(predicted, 0)
 
         # real run once on temp tree
-        proc, events2 = self.run_tool("--disk-free-gib", "8.0", "--apply")
+        proc, events2 = self.run_tool("--disk-free-gib", "8.0", "--apply", "--apply-ack", APPLY_ACK)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         s2 = self.summary(events2)
         self.assertEqual(s2.get("mode"), "apply")
@@ -269,7 +270,7 @@ class DiskRetentionTest(unittest.TestCase):
         self.assertTrue(all(p.exists() for p in self.unmerged_paths))
 
         # second apply: idempotent, zero reclaimed
-        proc, events3 = self.run_tool("--disk-free-gib", "8.0", "--apply")
+        proc, events3 = self.run_tool("--disk-free-gib", "8.0", "--apply", "--apply-ack", APPLY_ACK)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         s3 = self.summary(events3)
         self.assertEqual(s3["reclaimed_bytes"], 0)
@@ -302,7 +303,7 @@ class DiskRetentionTest(unittest.TestCase):
         self.assertIn("delete_expired_archives=True", s.get("actions_log", ""))
         # escape: halt all deletion/actions and log explicitly
         before = tree_digest(self.tree)
-        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply",
+        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply", "--apply-ack", APPLY_ACK,
                                  env={"BRIDGE_DISK_RETENTION_DISABLED": "1"})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         s = self.summary(ev)
@@ -316,7 +317,7 @@ class DiskRetentionTest(unittest.TestCase):
         fd = os.open(str(self.lock), os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply")
+        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply", "--apply-ack", APPLY_ACK)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         s = self.summary(ev)
         self.assertEqual(s.get("skipped"), "lock-held")
@@ -518,7 +519,7 @@ class DiskRetentionTest(unittest.TestCase):
             fh.write(payload)
         age_path(gz, 120)
         # without index record -> skip, never delete
-        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply")
+        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply", "--apply-ack", APPLY_ACK)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(gz.exists())
         self.assertTrue(any(e.get("path") == str(gz)
@@ -540,7 +541,7 @@ class DiskRetentionTest(unittest.TestCase):
         self.assertTrue(any(e.get("path") == str(gz)
                             and e.get("action") == "delete-expired-archive"
                             for e in self.items(ev)))
-        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply",
+        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply", "--apply-ack", APPLY_ACK,
                                  "--transcripts-root", str(self.tree / "acp-transcripts"),
                                  "--backups-root", str(self.tmp / "no-backups"),
                                  "--session-git-root", str(self.tmp / "no-git"))

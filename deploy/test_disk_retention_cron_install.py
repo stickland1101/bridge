@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "deploy/disk-retention-cron/install.sh"
 CRON = ROOT / "deploy/cron/bridge-disk-retention.cron"
+SYSTEMD_SERVICE = ROOT / "deploy/systemd/bridge-disk-retention.service"
+SYSTEMD_TIMER = ROOT / "deploy/systemd/bridge-disk-retention.timer"
 
 
 def sha256(path):
@@ -164,6 +166,69 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertIn("unsafe:", proc.stderr)
 
+    def test_systemd_owner_enable_check_status_disable(self):
+        with tempfile.TemporaryDirectory() as td:
+            unit_dir = Path(td) / "systemd/user"
+            proc = self.run_installer(
+                "--enable", "--dry-run", "--systemd-dir", unit_dir)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("[dry-run] would create:", proc.stdout)
+            self.assertFalse(unit_dir.exists())
+
+            for _ in range(2):
+                proc = self.run_installer(
+                    "--enable", "--systemd-dir", unit_dir)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(sha256(unit_dir / SYSTEMD_SERVICE.name),
+                             sha256(SYSTEMD_SERVICE))
+            self.assertEqual(sha256(unit_dir / SYSTEMD_TIMER.name),
+                             sha256(SYSTEMD_TIMER))
+
+            proc = self.run_installer(
+                "--check", "--no-smoke", "--systemd-dir", unit_dir)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("installed:", proc.stdout)
+
+            with (unit_dir / SYSTEMD_TIMER.name).open("a") as fh:
+                fh.write("\n# drift\n")
+            proc = self.run_installer(
+                "--check", "--no-smoke", "--systemd-dir", unit_dir)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("drift:", proc.stderr)
+
+            proc = self.run_installer(
+                "--disable", "--dry-run", "--systemd-dir", unit_dir)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue((unit_dir / SYSTEMD_SERVICE.name).exists())
+            self.assertIn("[dry-run] would remove:", proc.stdout)
+
+            proc = self.run_installer("--disable", "--systemd-dir", unit_dir)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((unit_dir / SYSTEMD_SERVICE.name).exists())
+            self.assertFalse((unit_dir / SYSTEMD_TIMER.name).exists())
+
+    def test_systemd_check_smoke_writes_alert_and_rejects_apply(self):
+        with tempfile.TemporaryDirectory() as td:
+            unit_dir = Path(td) / "units"
+            proc = self.run_installer("--enable", "--systemd-dir", unit_dir)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            proc = self.run_installer("--check", "--systemd-dir", unit_dir)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("alert=written", proc.stdout)
+
+            svc = unit_dir / SYSTEMD_SERVICE.name
+            svc.write_text(
+                svc.read_text(encoding="utf-8").replace(
+                    "ExecStart=/usr/bin/python3 %h/bridge/deploy/"
+                    "disk-retention.py\n",
+                    "ExecStart=/usr/bin/python3 %h/bridge/deploy/"
+                    "disk-retention.py --apply\n", 1),
+                encoding="utf-8")
+            proc = self.run_installer(
+                "--check", "--no-smoke", "--systemd-dir", unit_dir)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("unsafe:", proc.stderr)
+
     def test_deploy_scripts_and_makefile_wire_disk_retention_cron(self):
         compose = (ROOT / "deploy/docker/run-control-compose.sh").read_text(encoding="utf-8")
         docker = (ROOT / "deploy/docker/run-control-docker.sh").read_text(encoding="utf-8")
@@ -174,6 +239,14 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
         for target in ("test-disk-retention-cron", "disk-retention-cron-install",
                        "disk-retention-cron-check"):
             self.assertIn(f"{target}:", makefile)
+        # The owner path (systemd units) and the shadow registration must be
+        # wired by the same installer / registry, not left as loose files.
+        self.assertIn("--systemd-dir", INSTALLER.read_text(encoding="utf-8"))
+        self.assertIn("disk-retention.py", SYSTEMD_SERVICE.read_text(encoding="utf-8"))
+        self.assertIn("Unit=bridge-disk-retention.service",
+                      SYSTEMD_TIMER.read_text(encoding="utf-8"))
+        self.assertIn("disk-retention-dryrun-owner",
+                      (ROOT / "docs/lifecycle-registry.md").read_text(encoding="utf-8"))
 
     def test_temp_crontab_file_two_installs_disable_and_uninstall(self):
         with tempfile.TemporaryDirectory() as td:

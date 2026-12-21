@@ -7,6 +7,26 @@
     "max_reclaim_bytes_per_round": 2147483648,
     "max_reclaim_bytes_env": "BRIDGE_DISK_RETENTION_MAX_RECLAIM_BYTES"
   },
+  "apply_gate": {
+    "enabled": true,
+    "ack": "keeper-reviewed-dryrun",
+    "ack_env": "BRIDGE_DISK_RETENTION_APPLY_ACK",
+    "reason": "--apply is inert until the keeper acknowledges a reviewed dry-run inventory"
+  },
+  "alerts": {
+    "enabled": true,
+    "lane_inbox_root": "~/.local/state/bridge/lane-inbox",
+    "cooldown_seconds": 3600,
+    "tiers": [
+      "critical"
+    ],
+    "lane_id": "disk-watermark-alerts",
+    "external_id": "disk-retention",
+    "marker_critical": "DISK-WATERMARK-CRITICAL-ALERT",
+    "marker_low": "DISK-WATERMARK-LOW-ALERT",
+    "schema": "disk-watermark-alert/v1",
+    "writer": "deploy/disk-watermark-governor.py:write_lane_alert (reused)"
+  },
   "watermark": {
     "measure_path": "/",
     "low_below_gib": 9.5,
