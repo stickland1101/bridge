@@ -29,6 +29,10 @@ import (
 )
 
 func cmdDB(args []string) {
+	if len(args) > 0 && isCheckSubcommand(args[0]) {
+		cmdDBCheck(args[0], args[1:])
+		return
+	}
 	fs := flag.NewFlagSet("db", flag.ExitOnError)
 	dbPath := fs.String("db", bridgedb.DefaultPath(), "统一 DB 文件")
 	socket := fs.String("socket", os.Getenv(stateowner.SocketEnv), "serve: 专用 Unix socket（父目录须为同 UID 私有目录）")
@@ -247,6 +251,23 @@ deploy-canary-record   [-socket PATH] [-db PATH] -file PATH [-json]
                        经 state-owner socket（未配置时 fslock 直接写）记录部署 canary：四项判定/回滚/告警
 deploy-canary-list     [-socket PATH] [-db PATH] [-limit N] [-json]
                        查询部署 canary 结果（默认最新 20，最多 200）
+check-ingest           [-db PATH] [-format auto|go-test-json|junit|unified] -file PATH
+                       [-repo X] [-head SHA] [-suite X] [-trigger lane|merge|deploy|nightly|weekly]
+                       [-lane ID] [-run-id ID] [-module X] [-source-ref X]
+                       [-started-at-ms N] [-duration-ms N] [-lock-timeout 10s] [-json]
+                       解析 Go test -json / JUnit XML / 统一 JSON 入 check_runs+check_cases；幂等，坏输入整体拒绝
+check-last             [-db PATH] -module X [-json]
+                       模块上次真测时间+结论（无行=NO DATA，绝不当作绿）
+check-reds             [-db PATH] -module X [-last N] [-json]
+                       最近 N 次 run 里红了几次
+check-deadman          [-db PATH] [-now-ms N] [-json]
+                       dead-man 超期清单（无行=never_seen 超期；有超期 rc=1）
+check-expected-set     [-db PATH] -name X -every 24h [-grace 1h] [-enabled=true|false] [-last-run RUN] [-json]
+check-expected-list    [-db PATH] [-json]
+check-flaky            [-db PATH] [-limit N] [-json]
+                       同 repo/head/suite 结论不一 = flaky 候选视图
+check-stats            [-db PATH] [-json]
+                       check 账本计数（runs/cases/expected/conclusions）
 
 默认 DB: `+bridgedb.DefaultPath()+`
 phase 1 默认全部关闭：组件只在 BRIDGE_DB_ENABLE/BRIDGE_DB_DUAL_WRITE/BRIDGE_DB

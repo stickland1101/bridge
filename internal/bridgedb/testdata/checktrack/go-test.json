@@ -1,0 +1,11 @@
+{"Time":"2026-12-21T10:00:00.100Z","Action":"start","Package":"github.com/stickland1101/bridge/internal/demo"}
+{"Time":"2026-12-21T10:00:00.110Z","Action":"run","Package":"github.com/stickland1101/bridge/internal/demo","Test":"TestPass"}
+{"Time":"2026-12-21T10:00:00.120Z","Action":"output","Package":"github.com/stickland1101/bridge/internal/demo","Test":"TestPass","Output":"=== RUN   TestPass\n"}
+{"Time":"2026-12-21T10:00:00.130Z","Action":"pass","Package":"github.com/stickland1101/bridge/internal/demo","Test":"TestPass","Elapsed":0.01}
+{"Time":"2026-12-21T10:00:00.140Z","Action":"run","Package":"github.com/stickland1101/bridge/internal/demo","Test":"TestFail"}
+{"Time":"2026-12-21T10:00:00.150Z","Action":"output","Package":"github.com/stickland1101/bridge/internal/demo","Test":"TestFail","Output":"=== RUN   TestFail\n"}
+{"Time":"2026-12-21T10:00:00.160Z","Action":"output","Package":"github.com/stickland1101/bridge/internal/demo","Test":"TestFail","Output":"    demo_test.go:42: boom: got 3 want 4\n"}
+{"Time":"2026-12-21T10:00:00.170Z","Action":"fail","Package":"github.com/stickland1101/bridge/internal/demo","Test":"TestFail","Elapsed":0.02}
+{"Time":"2026-12-21T10:00:00.180Z","Action":"run","Package":"github.com/stickland1101/bridge/internal/demo","Test":"TestSkip"}
+{"Time":"2026-12-21T10:00:00.190Z","Action":"skip","Package":"github.com/stickland1101/bridge/internal/demo","Test":"TestSkip","Elapsed":0}
+{"Time":"2026-12-21T10:00:00.200Z","Action":"fail","Package":"github.com/stickland1101/bridge/internal/demo","Elapsed":0.03}

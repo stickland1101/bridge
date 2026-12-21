@@ -21,8 +21,8 @@ func TestSchemaV13FreshAndV12Upgrade(t *testing.T) {
 	if laneEventsSchemaVersion != 13 {
 		t.Fatalf("laneEventsSchemaVersion=%d want 13 (next free after beta v12)", laneEventsSchemaVersion)
 	}
-	if CurrentSchemaVersion != 13 {
-		t.Fatalf("CurrentSchemaVersion=%d want 13", CurrentSchemaVersion)
+	if CurrentSchemaVersion < 13 {
+		t.Fatalf("CurrentSchemaVersion=%d want >=13", CurrentSchemaVersion)
 	}
 	seen := map[int]bool{}
 	for _, m := range migrations {
@@ -32,18 +32,18 @@ func TestSchemaV13FreshAndV12Upgrade(t *testing.T) {
 		seen[m.Version] = true
 	}
 
-	// Fresh DB: all migrations apply, ending exactly at v13.
+	// Fresh DB: all migrations apply, ending at the current version (v13+).
 	freshPath := filepath.Join(t.TempDir(), "fresh.db")
 	fresh, err := Open(ctx, Options{Path: freshPath, NoRegister: true})
 	if err != nil {
 		t.Fatalf("open fresh: %v", err)
 	}
 	freshHealth := fresh.Health(ctx)
-	if freshHealth.Status != "ok" || freshHealth.SchemaVersion != 13 || freshHealth.BinarySchemaVersion != 13 {
+	if freshHealth.Status != "ok" || freshHealth.SchemaVersion != CurrentSchemaVersion || freshHealth.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("fresh health=%+v", freshHealth)
 	}
 	var maxVersion, applied int
-	if err := fresh.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&maxVersion); err != nil || maxVersion != 13 {
+	if err := fresh.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&maxVersion); err != nil || maxVersion != CurrentSchemaVersion {
 		t.Fatalf("fresh max version=%d err=%v", maxVersion, err)
 	}
 	if err := fresh.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != len(migrations) {
@@ -96,10 +96,10 @@ func TestSchemaV13FreshAndV12Upgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v12 -> v13 open: %v", err)
 	}
-	if h := up.Health(ctx); h.Status != "ok" || h.SchemaVersion != 13 || h.BinarySchemaVersion != 13 {
+	if h := up.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("upgraded health=%+v", h)
 	}
-	if err := up.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 13 {
+	if err := up.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != CurrentSchemaVersion {
 		t.Fatalf("upgraded max version=%d err=%v", version, err)
 	}
 	var name, checksum string
@@ -119,14 +119,14 @@ func TestSchemaV13FreshAndV12Upgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reopening an already-v13 DB must be idempotent: no checksum drift, no
+	// Reopening an already-current DB must be idempotent: no checksum drift, no
 	// duplicate migration rows.
 	again, err := Open(ctx, Options{Path: v12Path, NoRegister: true})
 	if err != nil {
 		t.Fatalf("v13 reopen: %v", err)
 	}
 	defer again.Close()
-	if h := again.Health(ctx); h.Status != "ok" || h.SchemaVersion != 13 {
+	if h := again.Health(ctx); h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("reopened health=%+v", h)
 	}
 	if err := again.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != len(migrations) {
@@ -159,7 +159,7 @@ func TestSchemaV13NewerSchemaDegradesReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.db.Exec(`INSERT INTO schema_migrations(version,name,checksum,applied_at,applied_by)
-		VALUES(14,'future_schema','deadbeef',1,'test')`); err != nil {
+		VALUES(15,'future_schema','deadbeef',1,'test')`); err != nil {
 		t.Fatal(err)
 	}
 	_ = st.Close()
@@ -170,7 +170,7 @@ func TestSchemaV13NewerSchemaDegradesReadOnly(t *testing.T) {
 	}
 	defer ro.Close()
 	h := ro.Health(ctx)
-	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != 14 || h.BinarySchemaVersion != 13 {
+	if h.Status != "degraded" || h.DegradedReason != "schema_newer" || h.SchemaVersion != 15 || h.BinarySchemaVersion != CurrentSchemaVersion {
 		t.Fatalf("future health=%+v", h)
 	}
 	if _, err := ro.RecordSupplyWatermark(ctx, SupplyWatermarkInput{

@@ -879,6 +879,12 @@ const supplyWatermarkSchemaVersion = 9
 // free version instead of colliding with either.
 const laneEventsSchemaVersion = 13
 
+// checkTrackingSchemaVersion adds the check-run ledger (runs/cases) and the
+// dead-man expectations table. It takes the next free number after beta's v13
+// lane_events. In-flight schema reworks may also claim v14; the version number
+// (not the table names) is the merge-order conflict point.
+const checkTrackingSchemaVersion = 14
+
 // executorHeartbeatSchemaVersion adds the executor heartbeat state table.
 // Renumbered from V9 to V11 during the merge-fi batch: V9 is the supply
 // watermark ledger and V10 is scheduler phase-0 telemetry.
@@ -1131,6 +1137,73 @@ CREATE INDEX IF NOT EXISTS idx_lane_events_created ON lane_events(created_at);
 CREATE INDEX IF NOT EXISTS idx_lane_events_kind ON lane_events(kind, created_at);
 `
 
+// schemaV14 is the check-result ledger. check_runs is one row per ingested
+// check invocation, check_cases keeps per-attempt rows (a retried test is a new
+// attempt, never an overwrite), and expected_runs is the dead-man registry
+// (last_run_id/last_seen_at_ms are advanced only by real runs; a missing row is
+// overdue, never green). Failure text is never stored: only a sha256
+// fingerprint plus a pointer to the original transcript.
+const schemaV14 = `
+CREATE TABLE IF NOT EXISTS check_runs (
+	run_id TEXT PRIMARY KEY,
+	started_at_ms INTEGER NOT NULL CHECK (started_at_ms > 0),
+	finished_at_ms INTEGER NOT NULL CHECK (finished_at_ms >= started_at_ms),
+	repo TEXT NOT NULL,
+	head_sha TEXT NOT NULL,
+	suite TEXT NOT NULL,
+	trigger_source TEXT NOT NULL CHECK (trigger_source IN ('lane','merge','deploy','nightly','weekly')),
+	lane_id TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+	conclusion TEXT NOT NULL CHECK (conclusion IN ('PASS','FAIL','UNKNOWN')),
+	input_format TEXT NOT NULL DEFAULT '',
+	source_ref TEXT NOT NULL DEFAULT '',
+	ingested_at_ms INTEGER NOT NULL CHECK (ingested_at_ms > 0),
+	CHECK (length(run_id) BETWEEN 1 AND 200),
+	CHECK (length(repo) BETWEEN 1 AND 200),
+	CHECK (length(head_sha) BETWEEN 1 AND 200),
+	CHECK (length(suite) BETWEEN 1 AND 200),
+	CHECK (length(lane_id) <= 200),
+	CHECK (length(input_format) <= 64),
+	CHECK (length(source_ref) <= 1024)
+);
+CREATE INDEX IF NOT EXISTS idx_check_runs_started ON check_runs(started_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_check_runs_repo_head ON check_runs(repo, head_sha, started_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_check_runs_suite ON check_runs(suite, started_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS check_cases (
+	case_id INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id TEXT NOT NULL REFERENCES check_runs(run_id) ON DELETE CASCADE,
+	case_name TEXT NOT NULL,
+	module TEXT NOT NULL DEFAULT '',
+	attempt INTEGER NOT NULL CHECK (attempt >= 1),
+	conclusion TEXT NOT NULL CHECK (conclusion IN ('PASS','FAIL','UNKNOWN','SKIP')),
+	duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+	failure_fingerprint TEXT NOT NULL DEFAULT '',
+	source_ref TEXT NOT NULL DEFAULT '',
+	UNIQUE(run_id, module, case_name, attempt),
+	CHECK (length(case_name) BETWEEN 1 AND 512),
+	CHECK (length(module) <= 512),
+	CHECK (failure_fingerprint = '' OR length(failure_fingerprint) = 64),
+	CHECK (length(source_ref) <= 1024)
+);
+CREATE INDEX IF NOT EXISTS idx_check_cases_module ON check_cases(module, run_id);
+CREATE INDEX IF NOT EXISTS idx_check_cases_run ON check_cases(run_id);
+CREATE INDEX IF NOT EXISTS idx_check_cases_fingerprint ON check_cases(failure_fingerprint) WHERE failure_fingerprint != '';
+
+CREATE TABLE IF NOT EXISTS expected_runs (
+	name TEXT PRIMARY KEY,
+	expected_interval_ms INTEGER NOT NULL CHECK (expected_interval_ms > 0),
+	grace_ms INTEGER NOT NULL DEFAULT 0 CHECK (grace_ms >= 0),
+	last_run_id TEXT NOT NULL DEFAULT '',
+	last_seen_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_seen_at_ms >= 0),
+	enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+	updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms > 0),
+	CHECK (length(name) BETWEEN 1 AND 200),
+	CHECK (length(last_run_id) <= 200)
+);
+CREATE INDEX IF NOT EXISTS idx_expected_runs_seen ON expected_runs(enabled, last_seen_at_ms);
+`
+
 var migrations = []migration{
 	{Version: 1, Name: "initial_unified_schema", SQL: schemaV1},
 	{Version: 2, Name: "cross_executor_mailbox_v1", SQL: schemaV2},
@@ -1145,6 +1218,7 @@ var migrations = []migration{
 	{Version: executorHeartbeatSchemaVersion, Name: "executor_heartbeat_state", SQL: schemaV11},
 	{Version: dynconcSchemaVersion, Name: "dynconc_shadow_controller", SQL: schemaDynconc},
 	{Version: laneEventsSchemaVersion, Name: "lane_events", SQL: schemaV13},
+	{Version: checkTrackingSchemaVersion, Name: "check_tracking", SQL: schemaV14},
 }
 
 const schemaMigrationsSQL = `

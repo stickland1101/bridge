@@ -1,0 +1,17 @@
+{
+  "run": {
+    "id": "concurrent-a",
+    "repo": "bridge",
+    "head": "concurrenthead",
+    "suite": "concurrent-suite",
+    "trigger": "lane",
+    "lane_id": "lane-checkdb-1325",
+    "started_at_ms": 1700000400000,
+    "duration_ms": 40,
+    "source_ref": "fixture:concurrent-a"
+  },
+  "cases": [
+    {"name": "TestA", "module": "internal/concurrent", "attempt": 1, "conclusion": "PASS", "duration_ms": 20}
+  ],
+  "conclusion": "PASS"
+}

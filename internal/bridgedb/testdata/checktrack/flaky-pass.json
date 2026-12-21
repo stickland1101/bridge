@@ -1,0 +1,16 @@
+{
+  "run": {
+    "id": "flaky-pass-1",
+    "repo": "bridge",
+    "head": "flakyhead",
+    "suite": "flaky-suite",
+    "trigger": "merge",
+    "started_at_ms": 1700000200000,
+    "duration_ms": 20,
+    "source_ref": "fixture:flaky-pass"
+  },
+  "cases": [
+    {"name": "TestSometimes", "module": "internal/flaky", "attempt": 1, "conclusion": "PASS", "duration_ms": 10}
+  ],
+  "conclusion": "PASS"
+}

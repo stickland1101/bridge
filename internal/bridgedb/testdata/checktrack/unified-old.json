@@ -1,0 +1,18 @@
+{
+  "run": {
+    "id": "unified-nightly-old-1",
+    "repo": "bridge",
+    "head": "deadbeefcafe",
+    "suite": "nightly-x",
+    "trigger": "nightly",
+    "started_at_ms": 1700000000000,
+    "duration_ms": 2500,
+    "source_ref": "fixture:unified-old"
+  },
+  "cases": [
+    {"name": "TestNightlyA", "module": "internal/nightly", "attempt": 1, "conclusion": "PASS", "duration_ms": 10},
+    {"name": "TestNightlyB", "module": "internal/nightly", "attempt": 1, "conclusion": "UNKNOWN", "duration_ms": 0},
+    {"name": "TestNightlyC", "module": "internal/nightly", "attempt": 2, "conclusion": "FAIL", "duration_ms": 5, "failure": "assert 3 == 4 at nightly_test.py:9"}
+  ],
+  "conclusion": "FAIL"
+}

@@ -91,6 +91,10 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
+		`DROP TABLE check_cases`,
+		`DROP TABLE expected_runs`,
+		`DROP TABLE check_runs`,
+		`DELETE FROM schema_migrations WHERE version=14`,
 		`DROP TABLE lane_events`,
 		`DELETE FROM schema_migrations WHERE version=13`,
 		`DROP TABLE dynconc_metrics`,
