@@ -237,7 +237,9 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
             self.assertIn("deploy/disk-retention-cron/install.sh --enable", text)
         self.assertIn("deploy/disk-retention-cron/install.sh --check", compose)
         for target in ("test-disk-retention-cron", "disk-retention-cron-install",
-                       "disk-retention-cron-check"):
+                       "disk-retention-cron-check",
+                       "disk-retention-systemd-install",
+                       "disk-retention-systemd-check"):
             self.assertIn(f"{target}:", makefile)
         # The owner path (systemd units) and the shadow registration must be
         # wired by the same installer / registry, not left as loose files.

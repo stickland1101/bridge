@@ -17,6 +17,8 @@ retention 平行的实现，而是把仓内已验证的归档、备份、水位�
 | session-backups | `max_count=6`、`max_age_hours=24`、`max_total_bytes=1GiB`、`migration_gate=SETTLED-SESSIONS-MIGRATED` | 保留最新 N 份与 `latest`；迁移门缺失/空/符号链接时 fail-closed 不删 |
 | session-git | `keep_per_session=8`、`settled_after_hours=24`、`latest_max_age_hours=72`、`integration_refs` 含 origin/main、origin/beta 等 | 仅当快照已结算、工作树干净、仓库/head 存在且分支可验证已合入 integration ref 或已推到远端时才可回收；任一不确定项保留 |
 | 安全轨 | 默认 dry-run；`escape_env=BRIDGE_DISK_RETENTION_DISABLED`；`max_reclaim_bytes_per_round=2GiB`；flock 锁 | 逃生开关命中时输出 `event=escape` + `summary.escape=on/halted=true`，零写入；锁被占输出 `summary.skipped=lock-held` 并零写入返回 0 |
+| 水位告警 | `alerts.enabled=true`、`tiers=[critical]`、`cooldown_seconds=3600`、`lane_inbox_root=~/.local/state/bridge/lane-inbox`、`lane_id=disk-watermark-alerts` | 复用 `deploy/disk-watermark-governor.py:write_lane_alert` 的 v1 lane-inbox 格式（不写第二套）；critical 时写 `kind=blocked`、`marker=DISK-WATERMARK-CRITICAL-ALERT`、`source=disk-retention` 事件，冷却期内不重复写；写失败只在 summary 记 `alert_error`，不影响保留动作 |
+| apply 门 | `apply_gate.enabled=true`、`ack=keeper-reviewed-dryrun`、`ack_env=BRIDGE_DISK_RETENTION_APPLY_ACK` | `--apply` 必须同时给 `--apply-ack keeper-reviewed-dryrun` 或该 env；缺失/不匹配时 `event=apply_gate state=blocked`、summary `mode=dry-run/apply_gate=blocked/reclaimed_bytes=0`、rc=2，且在创建锁之前返回，保证零写入 |
 | 保护名单 | `protection.codeg_data_paths`（`~/.local/.codeg`、`~/.codeg`、`~/.config/codeg`、`~/.local/state/codeg`）+ `protection.rollback_images`（线上 + 最新 2 回滚，由 `deploy/image-retention.py` 负责） | 任何命中的候选强制转 `skip`（`protected-path:*`）并计入 `limit_hits.protected_paths`；回滚镜像语义不在本工具内重写 |
 | 旧镜像 | 仅点名，不在本工具范围 | 由既有 `deploy/image-retention.py` 负责，本路不改其逻辑 |
 
@@ -62,7 +64,7 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
 # 仅临时树真实执行一轮（生产必须 keeper 先审 dry-run 再启用）
 python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention-policy.json \
   --index /tmp/tree/archive-index.jsonl --lock /tmp/tree/lock --state /tmp/tree/state.json \
-  --disk-free-gib 8.0 --apply
+  --disk-free-gib 8.0 --apply --apply-ack keeper-reviewed-dryrun
 ```
 
 输出为 stdout JSON lines：
@@ -84,6 +86,10 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
   - `threshold_hits`：水位 low/critical 是否命中与当前 tier；
   - `limit_hits`：`round_cap`、`protected_paths` 与 `total` 触限计数；
   - `protection`：codeg 数据保护路径、回滚镜像保留策略与来源。
+  - `apply_gate`：`not-requested`/`passed`/`blocked`（含 `apply_gate_reason`）与确认来源；
+  - 告警：`alert_triggered`、`alert_written`、`alert_skipped`（`cooldown`/`disabled`/
+    `above-alert-threshold`/`lane-inbox-failed`）、`alert_marker`、`alert_lane_id`、
+    `alert_path` 或 `alert_error`。
 - 逃生：`event=escape` + summary `halted=true`；锁冲突：`event=lock state=held` +
   summary `skipped=lock-held`；缺配置：`event=config_missing` + 空结果 summary 且不崩溃。
 
@@ -102,9 +108,13 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
   `--apply` 行注释保留）。两者二选一，不要同时安装。
 - 安装器/部署接线：`deploy/disk-retention-cron/install.sh` 幂等管理单目标
   `/etc/cron.d/bridge-disk-retention`（`--enable` / `--dry-run` / `--status` / `--check` /
-  `--disable` / `--uninstall`，`--cron-file` 可测临时目标）。`--check` 要求受管文件与仓库
-  源逐字节一致、活跃行不含 `--apply`，并在临时缺失根上用 `--disk-free-bytes 0` 实跑一轮
-  dry-run smoke 校验 `mode=dry-run/tier=critical/rc=0` 及 metadata 字段。
+  `--disable` / `--uninstall`，`--cron-file` 可测临时目标）。同一安装器加
+  `--systemd-dir DIR` 时改为管理 owner 单元 `bridge-disk-retention.service` +
+  `.timer`（同样的 enable/check/status/disable 语义，原子覆盖、零重复）。
+  `--check` 要求受管文件与仓库源逐字节一致、活跃行/ExecStart 不含 `--apply`，并在临时
+  缺失根上用 `--disk-free-bytes 0` 实跑一轮 dry-run smoke 校验
+  `mode=dry-run/tier=critical/rc=0`、metadata 字段，以及水位告警确实写成
+  `alert_triggered=true/alert_written=true`（告警写隔离的临时 lane-inbox，不碰生产）。
   `deploy/docker/run-control-compose.sh` 与 `deploy/docker/run-control-docker.sh` 均调用
   `install.sh --enable`；compose 自检再跑 `--check`（失败告警不阻断；不删除任何文件）。
   collect-dash cron 同理已由 `deploy/collect-dash-cron/install.sh` 与两个部署脚本固化，
@@ -126,8 +136,10 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
 3. **安装新接线（dry-run）**：systemd 安装上述 service+timer（`daemon-reload && enable --now
    bridge-disk-retention.timer`）或安装 cron 文件；手动跑一轮确认输出 JSON lines，检查
    `summary.tier`、候选/跳过原因与 `reclaimed_bytes`（此时树零变更）。
-4. **首次生产启用（由主会话/keeper 执行）**：先审核 dry-run 清单；确认后在 systemd drop-in
-   或 cron 中仅对一条调度启用 `--apply`（另一条保持未启用，确认不会双跑）；观察首轮
+4. **首次生产启用（由主会话/keeper 执行）**：先审核 dry-run 清单与 critical 告警事件；
+   确认后在 systemd drop-in 或 cron 中仅对一条调度启用
+   `--apply --apply-ack keeper-reviewed-dryrun`（或设
+   `BRIDGE_DISK_RETENTION_APPLY_ACK`；另一条保持未启用，确认不会双跑）；观察首轮
    `summary.reclaimed_bytes` / `actions` 与日志无 `apply-failed`；再跑一轮验证接近幂等
    （无新候选时 `reclaimed_bytes=0`）。
 5. **回滚**：设置 `BRIDGE_DISK_RETENTION_DISABLED=1` 或撤掉 `--apply` 即全停（`escape=on`、
@@ -173,11 +185,18 @@ keeper 在 `hcss-ecs-47d5` 控制面执行，生产启用前必须以现场 dry-
   不崩溃、过期归档删除需索引+解压校验；并新增超水位 dry-run 清单 rc=0 且零删除（含水位
   来源、保留量来源、水位命中/触限计数、codeg 数据/回滚镜像保护名单）、disk-full（注入
   free=0）、缺失目录（missing_roots=4/errors=0）、round-cap 触限计数、受保护 codeg 路径
-  强制 skip 的夹具。
+  强制 skip 的夹具；另有水位告警首次落盘、冷却期不重复、normal 不告警且告警不改树，
+  以及缺 apply 确认时 rc=2 零写入的夹具。
+- `make test-disk-retention-wiring`（或 `python3 deploy/test_disk_retention_wiring.py`）：
+  从 `bridge-disk-retention.service` 的 `ExecStart` 与 cron 活跃行取出真实入口，断言两者
+  指向同一工具且均无 `--apply`，然后在隔离 HOME/state 下分别真正执行一轮：rc=0、
+  `mode=dry-run`、`tier=critical`、`reclaimed_bytes=0`、告警事件恰好 1 个。
 - `make test-disk-retention-cron`（或 `python3 deploy/test_disk_retention_cron_install.py`）：
   校验 cron 源仅 1 条 dry-run 调度行、`--enable` 幂等/原子覆盖陈旧或 `--apply` 行、
-  `--dry-run` 零写入、`--check` 校验源一致+dry-run smoke、`--disable/--uninstall` 只删受管
-  目标、部署脚本与 Makefile 接线。
+  `--dry-run` 零写入、`--check` 校验源一致+dry-run smoke（含告警落盘）、
+  `--disable/--uninstall` 只删受管目标、部署脚本与 Makefile 接线；并覆盖
+  `--systemd-dir` 的零写入预览、双次幂等安装、drift/`--apply` 拒绝、status/disable，
+  以及 lifecycle registry 的 shadow 登记。
 - 关联 PASS_TO_PASS 回归：`make test-session-backups-retention`、
   `make test-session-archive-retention`、`make test-disk-watermark-governor`、
   `make test-transcript-retention`、`make test-disk-memory-governance`、

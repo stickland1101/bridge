@@ -99,11 +99,22 @@ test-disk-retention:
 test-disk-retention-cron:
 	python3 deploy/test_disk_retention_cron_install.py
 
+# 冷启接线：从 systemd/cron 定义取出真实入口并各跑一轮（隔离状态，dry-run）。
+test-disk-retention-wiring:
+	python3 deploy/test_disk_retention_wiring.py
+
 disk-retention-cron-install:
 	bash deploy/disk-retention-cron/install.sh --enable
 
 disk-retention-cron-check:
 	bash deploy/disk-retention-cron/install.sh --check
+
+# systemd owner path（user unit；与 cron 二选一，不要双跑）。
+disk-retention-systemd-install:
+	bash deploy/disk-retention-cron/install.sh --enable --systemd-dir "$${HOME}/.config/systemd/user"
+
+disk-retention-systemd-check:
+	bash deploy/disk-retention-cron/install.sh --check --systemd-dir "$${HOME}/.config/systemd/user"
 
 # 镜像保留：线上+2 回滚/旧镜像候选/未知组跳过/假清单 dry-run/假 docker apply。
 test-image-retention:
