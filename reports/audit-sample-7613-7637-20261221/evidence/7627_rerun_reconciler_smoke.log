@@ -1,0 +1,19 @@
+fixture_work=/work/audit-sample-7613-7637T1552/cache/tmp/reconciler-owner-coldstart.XD8BLG
+db_before=ABSENT
+entrypoint_default_resident_pid=82661
+resident_alive_after_tick=YES
+healthcheck_rc=0
+entrypoint_terminated_rc=0
+reconciler-owner: starting mode=shadow db=/work/audit-sample-7613-7637T1552/cache/tmp/reconciler-owner-coldstart.XD8BLG/state/bridge.db interval=60s
+reconciler-owner shadow tick: db=/work/audit-sample-7613-7637T1552/cache/tmp/reconciler-owner-coldstart.XD8BLG/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797869419610-51d194ed9b7d desired=9 clamped=9 errors=0 mode=shadow
+count lanes=1
+count lane_events=1
+count dynconc_ticks=1
+count dynconc_state=1
+count dynconc_metrics=4
+row lanes=('lane-coldstart-smoke-20261221', 'dispatching', 'external')
+row lane_events=('lane-coldstart-smoke-20261221', 'reconcile', 'reconciler-owner', 'unknown: no decisive evidence')
+row dynconc_ticks=('dyn-1797869419610-51d194ed9b7d', 'shadow', 9, 9)
+row dynconc_state(id,target,breaker_level)=(1, 9, 9)
+rows dynconc_metrics=[('control', 1, 'proc'), ('demand', 1, 'ledger'), ('inflight', 1, 'lanes'), ('supply', 0, 'unknown')]
+RECONCILER_SMOKE_RC=0

@@ -1,0 +1,50 @@
+== Gate0 / pins 2026-12-21T16:15:41Z ==
+hostname=446d0ea5206f
+df:
+overlay         108G  4.8G  103G   5% /
+bridge_git=true
+bridge_origin=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+insteadOf:
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+== bridge ls-remote ==
+7bb058bfc0cedad05926c56ad8201cd08d8541c3	refs/heads/beta
+13044f62aa966030edc13aeb518aa3449344dcf7	refs/heads/fix/audit-sample-7603-7618-20261221
+7b9fc63f0b37653543edecfeed5198e9b79dade7	refs/heads/fix/audit-sample-7613-7637-20261221
+a03f6ba2a8a2f44e9edb2f95652a27ceca755e85	refs/heads/fix/pool-collapse-colabh-20261221
+6e16c990f561f366b89eff60513c6ed94fa47a55	refs/heads/main
+BRIDGE_LSREMOTE_RC=0
+== cross-repo ls-remote 403 boundary ==
+-- colab-lab --
+rc=128
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/colab-lab.git/': The requested URL returned error: 403
+-- newapi --
+rc=128
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 403
+-- okx --
+rc=128
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/okx.git/': The requested URL returned error: 403
+-- one-agent --
+rc=128
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/one-agent.git/': The requested URL returned error: 403
+== cross-repo local object availability ==
+/work/newapi 21e18baa11d1e37aef769b9b132d2da2868503d8 => fatal: git cat-file: could not get object info
+ rc=128
+/work/newapi 3b22479736562565235d7b3bf411d0829d19fedc => fatal: git cat-file: could not get object info
+ rc=128
+/work/colab-lab f113a73fb19724f220e15481cc0b4558617a429e => fatal: git cat-file: could not get object info
+ rc=128
+/work/one-agent d54c601021c4e32f29069aabdf477bb95cd54bea => fatal: git cat-file: could not get object info
+ rc=128
+/work/one-agent 28c3353 => fatal: Not a valid object name 28c3353
+ rc=128
+/work/okx 907696d4be6c8aecb716105a49d31931a3c73e4f => fatal: git cat-file: could not get object info
+ rc=128
+/work/okx 96e46733642b80f5adc7f7a72995dfe280d675c0 => fatal: git cat-file: could not get object info
+ rc=128
+/work/okx 034a0184fd4f2dcf81252230ea693854e35545d7 => fatal: git cat-file: could not get object info
+ rc=128
+/work/okx e933904200016da53d0cb9448ee9c5bafbaf2dde => fatal: git cat-file: could not get object info
+ rc=128

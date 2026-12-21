@@ -1,0 +1,25 @@
+== go build ./... ==
+go: downloading github.com/a2aproject/a2a-go/v2 v2.9.0
+go: downloading google.golang.org/grpc v1.83.2
+go: downloading github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+go: downloading gopkg.in/yaml.v3 v3.0.1
+go: downloading modernc.org/sqlite v1.64.0
+go: downloading golang.org/x/sys v0.49.0
+go: downloading golang.org/x/net v0.60.0
+go: downloading github.com/google/uuid v1.6.0
+go: downloading google.golang.org/protobuf v1.36.11
+go: downloading google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa
+go: downloading golang.org/x/mod v0.42.0
+go: downloading google.golang.org/genproto/googleapis/api v0.0.0-20260526163538-3dc84a4a5aaa
+go: downloading golang.org/x/sync v0.24.0
+go: downloading golang.org/x/text v0.42.0
+go: downloading modernc.org/libc v1.80.1
+go: downloading github.com/dustin/go-humanize v1.1.0
+go: downloading modernc.org/mathutil v1.7.1
+go: downloading modernc.org/memory v1.12.1
+go: downloading github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
+BUILD_RC=0
+== go vet ./... ==
+VET_RC=0
+== scripts/merge-gate.sh -C /work/audit-sample-7613-7637T1552/wt-beta ==
+[merge-gate 2026-12-21T16:07:35Z] tree=/work/audit-sample-7613-7637T1552/wt-beta gocache=/work/audit-sample-7613-7637T1552/cache/go-build gotmpdir=/work/audit-sample-7613-7637T1552/cache/tmp gomodcache=/work/audit-sample-7613-7637T1552/cache/mod timeout=30m

@@ -1,0 +1,12 @@
+[merge-gate 2026-12-21T16:08:42Z] tree=/work/audit-sample-7613-7637T1552/wt-beta gocache=/work/audit-sample-7613-7637T1552/cache/go-build gotmpdir=/work/audit-sample-7613-7637T1552/cache/tmp gomodcache=/work/audit-sample-7613-7637T1552/cache/mod timeout=30m
+MERGE_GATE_TREE=/work/audit-sample-7613-7637T1552/wt-beta
+MERGE_GATE_BUILD_RC=0
+MERGE_GATE_BUILD_CLASS=PASS
+MERGE_GATE_VET_RC=0
+MERGE_GATE_VET_CLASS=PASS
+MERGE_GATE_RED_PACKETS:
+(none)
+--- go build ./... rc=0 class=PASS lines=0 (tail 40) ---
+--- go vet ./... rc=0 class=PASS lines=0 (tail 40) ---
+MERGE_GATE=PASS
+GATE_RC=0

@@ -1,0 +1,67 @@
+== 7627 target: fix/audit-sample-7603-7618-20261221 @ 13044f6 ==
+target_head=13044f62aa966030edc13aeb518aa3449344dcf7
+baseline_53f7c50=53f7c50853d79db53b334b8c034315c16dfea26e
+current_main=6e16c990f561f366b89eff60513c6ed94fa47a55
+current_beta=7bb058bfc0cedad05926c56ad8201cd08d8541c3
+head!=baseline: [13044f62aa966030edc13aeb518aa3449344dcf7 != 53f7c50853d79db53b334b8c034315c16dfea26e]
+head!=current_main: [13044f62aa966030edc13aeb518aa3449344dcf7 != 6e16c990f561f366b89eff60513c6ed94fa47a55]
+-- rev-list 53f7c50...13044f6 (left baseline, right target) --
+0	4
+rc=0
+-- rev-list 6e16c99...13044f6 --
+7	4
+rc=0
+-- ancestor target->main --
+rc=1
+-- ancestor target->beta --
+rc=1
+-- commits --
+13044f62aa966030edc13aeb518aa3449344dcf7 2026-12-21T15:23:19+00:00 AUDIT-SAMPLE-7603-7618-DONE: independent sample audit report, PLAN and evidence
+bc6d0b2c0dada145227f1de22877baae2fb253ab 2026-12-21T15:15:01+00:00 WIP(audit-sample-7603-7618): rerun 7618 fail-first/expect-pass acceptance raw rc evidence
+298d40e40df5980641932068afaf4b2b5f4ec67b 2026-12-21T15:05:46+00:00 WIP(audit-sample-7603-7618): live refs, markers, cross-repo 403 recheck evidence
+6c5b83d859e43f548430d4e16a9cb56213bde403 2026-12-21T14:37:28+00:00 WIP(audit-sample-7603-7618-20261221): Gate0 and checkpoint
+-- diff name-status 53f7c50..13044f6 --
+A	evidence/7603_report_observed.md
+A	evidence/7610_crossrepo_recheck.log
+A	evidence/7610_report_observed.md
+A	evidence/7618_acceptance_expectpass.log
+A	evidence/7618_acceptance_failfirst.log
+A	evidence/7618_report_observed.md
+A	evidence/7618_wrapper.done
+A	evidence/commit_times_and_unique.log
+A	evidence/extra_structural.log
+A	evidence/run_7603_gate.sh
+A	evidence/structural_checks.log
+A	reports/audit-sample-7603-7618-20261221.md
+A	reports/audit-sample-7603-7618-20261221/PLAN.md
+A	reports/audit-sample-7603-7618-20261221/evidence/7603_gate.log
+A	reports/audit-sample-7603-7618-20261221/evidence/7603_gate_wrapper.done
+A	reports/audit-sample-7603-7618-20261221/evidence/7603_gate_wrapper.log
+A	reports/audit-sample-7603-7618-20261221/evidence/7603_reconciler_smoke.log
+A	reports/audit-sample-7603-7618-20261221/evidence/7603_report_observed.md
+A	reports/audit-sample-7603-7618-20261221/evidence/7610_crossrepo_recheck.log
+A	reports/audit-sample-7603-7618-20261221/evidence/7610_report_observed.md
+A	reports/audit-sample-7603-7618-20261221/evidence/7618_acceptance_expectpass.log
+A	reports/audit-sample-7603-7618-20261221/evidence/7618_acceptance_failfirst.log
+A	reports/audit-sample-7603-7618-20261221/evidence/7618_report_observed.md
+A	reports/audit-sample-7603-7618-20261221/evidence/7618_wrapper.done
+A	reports/audit-sample-7603-7618-20261221/evidence/7618_wrapper.log
+A	reports/audit-sample-7603-7618-20261221/evidence/commit_times_and_unique.log
+A	reports/audit-sample-7603-7618-20261221/evidence/extra_structural.log
+A	reports/audit-sample-7603-7618-20261221/evidence/structural_checks.log
+-- report lines / marker count --
+231
+3
+-- section headings --
+8:## 0. Gate0 正面核落点（最终 lease）
+23:## 1. 远端 pin / 头与独有提交自核
+55:## 2. 逐路判定与核验详情
+87:## 3. 真跑原文 rc 摘要（完整日志见 evidence/）
+167:## 4. 发车清单与 UNKNOWN 逐项核
+184:## 5. 新问题节（本次审计新发现/复现登记）
+194:## 6. 全流程节（触碰资源 / 缺失兜底 / 欠账入 PLAN）
+225:## 7. 最终自核
+-- PLAN present --
+reports/audit-sample-7603-7618-20261221/PLAN.md
+-- evidence file count --
+15

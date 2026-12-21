@@ -1,0 +1,22 @@
+BAD  [F2P-1] TestAcceptanceLegacyBudgetDoesNotCollapseSuspendCap -> fail (期望 pass)
+--- FAIL: TestAcceptanceLegacyBudgetDoesNotCollapseSuspendCap (0.00s)
+    zz_poolh_acceptance_test.go:36: suspendCap=10m0s collapsed to attempt budget total=10m0s; want default 2h0m0s suspend window (legacy BUDGET must not silently disable suspend)
+FAIL
+FAIL	github.com/stickland1101/bridge/cmd/acp-remote	0.032s
+FAIL
+BAD  [F2P-2] TestAcceptanceFreshIdleLeaseNotStarvedByStableBusyPreference -> fail (期望 pass)
+--- FAIL: TestAcceptanceFreshIdleLeaseNotStarvedByStableBusyPreference (0.00s)
+    zz_poolh_acceptance_test.go:45: fresh idle colab5 (free=10) score 7.2727 <= older busy colab-h (free=9) score 9.8795; stability/busy bonus starves fresh lease and collapses the pool onto colab-h
+FAIL
+FAIL	github.com/stickland1101/bridge/internal/sched	0.028s
+FAIL
+BAD  [F2P-3] TestAcceptanceSequentialChooseCollapsesOntoColabH -> fail (期望 pass)
+--- FAIL: TestAcceptanceSequentialChooseCollapsesOntoColabH (0.19s)
+    zz_poolh_acceptance_test.go:97: sequential Choose with released inflight collapsed onto "colab-h" twice (picks=[colab-h colab-h]); fresh idle colab5 never selected
+FAIL
+FAIL	github.com/stickland1101/bridge/internal/preflight	0.256s
+FAIL
+OK   [PROBE-1] TestAcceptanceKaggleTakeoverWhenColabSaturated -> pass (期望 pass)
+OK   [PROBE-2] TestAcceptanceSharedPortHidesFreshLeaseFromPool -> pass (期望 pass)
+acceptance: 有测试与期望不符（mode=expect-pass）
+EXPECTPASS_RC=1
