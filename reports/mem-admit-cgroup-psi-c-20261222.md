@@ -65,7 +65,7 @@
   白名单环境键以 `env` query 传给执行端（值不进日志）。
 - `internal/server/session.go`：`sessionEnvFromQuery` 白名单校验：仅 cfg.EnvPassthrough、
   `BRIDGE_*`（不含 SECRET/TOKEN/PASSWORD/CREDENTIAL/_KEY）与 NODE_OPTIONS/
-  UV_THREADPOOL_SIZE/LANG/LC_ALL/TZ；llo 合并进 `startSession` extraEnv，会话专属 TMPDIR
+  UV_THREADPOOL_SIZE/LANG/LC_ALL/TZ；均合并进 `startSession` extraEnv，会话专属 TMPDIR
   优先；通过 `serveResumable`/`serveLegacy` 传递，兼容旧客户端。
 - `cmd/bridge/shim.go`：`nestedSessionEnv()` 读取 `BRIDGE_ENV_PASSTHROUGH` + 默认运行键
   （跳过密钥类键），经 env-aware session 方法发送；复用既有 `remoteEnvArgvWithEnv`/`-env-passthrough`。
@@ -87,3 +87,5 @@
 - 欠账进 PLAN：Windows 仅交叉编译未真跑；PSI 仍仅观测非硬门；健康/冷却仍按 backend 名；
   waiting_token 豁免当前按 ticket ID 精确匹配连接 id（若后续 trace 与 codeg thread id 不同需映射表）；
   嵌套 env query 走 URL（长值受代理 URL 长度限制，后续可改 Hello 字段）。
+
+MEM-ADMIT-CGROUP-PSI-C-DONE
