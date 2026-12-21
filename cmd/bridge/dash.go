@@ -146,7 +146,7 @@ func cmdDash(args []string) {
 	if cfgPath == "" {
 		cfgPath = defaultConfigPath()
 	}
-	rt := mustRouter(cfgPath)
+	rt, _ := loadRouterForView(cfgPath)
 	localProbe := sysprobe.New()
 
 	// 管理员/审计：账号文件不存在时自动回退到 -auth/-auth-file 单账号（admin），现有部署零改动。

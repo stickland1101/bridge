@@ -210,11 +210,23 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	// 0 字节/纯空白配置是明确的空态（没有后端），不是 JSON 语法错误：
+	// 冷启动时文件先被 touch 出来、内容稍后才写是常见顺序。
+	if strings.TrimSpace(string(raw)) == "" {
+		normalizeConfig(&cfg, path)
+		return cfg, nil
+	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return cfg, err
 	}
 	normalizeConfig(&cfg, path)
 	return cfg, nil
+}
+
+// New 从已解析的配置构造 Router（补齐缺省值），供空态/内存配置入口复用。
+func New(cfg Config) *Router {
+	normalizeConfig(&cfg, "")
+	return &Router{cfg: cfg, cache: map[string]cached{}, debounce: map[string]*healthState{}}
 }
 
 // Load 从文件加载配置；支持 token_env 间接引用，避免密钥落盘。
@@ -223,7 +235,7 @@ func Load(path string) (*Router, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Router{cfg: cfg, cache: map[string]cached{}, debounce: map[string]*healthState{}}, nil
+	return New(cfg), nil
 }
 
 // normalizeConfig 填入缺省值并解析 token 来源，Load/LoadConfig 共用。

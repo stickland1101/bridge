@@ -715,3 +715,32 @@ func TestPreflightFallbackMessage(t *testing.T) {
 		t.Fatalf("preflight 应打印回退提示:\n%s", errOut)
 	}
 }
+
+// 只读视图入口：缺 backends.json 是明确空态（与 status 一致），不是致命错误。
+func TestLoadRouterForViewMissingConfigDegrades(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-backends.json")
+	var rt *router.Router
+	out := captureStdout(t, func() { rt, _ = loadRouterForView(missing) })
+	if rt == nil || len(rt.Config().Backends) != 0 {
+		t.Fatalf("missing config 应返回空 Router，得到 %+v", rt)
+	}
+	if !strings.Contains(out, "no backend config found") || !strings.Contains(out, missing) {
+		t.Fatalf("missing config 应说明查找路径:\\n%s", out)
+	}
+}
+
+// 0 字节配置：加载成功但明确说没有后端，不能静默。
+func TestLoadRouterForViewZeroByteConfig(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "backends.json")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var rt *router.Router
+	out := captureStdout(t, func() { rt, _ = loadRouterForView(p) })
+	if rt == nil || len(rt.Config().Backends) != 0 {
+		t.Fatalf("0 字节配置应返回空 Router，得到 %+v", rt)
+	}
+	if !strings.Contains(out, "no backends configured") {
+		t.Fatalf("0 字节配置应显式说明空态:\\n%s", out)
+	}
+}
