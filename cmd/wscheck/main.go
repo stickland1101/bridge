@@ -12,6 +12,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) < 4 {
+		fmt.Fprintln(os.Stderr, "用法: wscheck <url> <token> <cwd>")
+		os.Exit(2)
+	}
 	url := os.Args[1]
 	token := os.Args[2]
 	cwd := os.Args[3]

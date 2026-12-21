@@ -159,12 +159,15 @@ func TestMainUnreachableRelay(t *testing.T) {
 }
 
 func TestMainMissingArgs(t *testing.T) {
-	// main() 直接取 os.Args[1]：无参数时 panic（exit code 2）。
+	// 无参数时给出用法并 exit 2，绝不 panic。
 	out, code := runChild(t, "MISSING_ARGS")
 	if code != 2 {
-		t.Fatalf("exit code = %d, want 2 (panic); output:\n%s", code, out)
+		t.Fatalf("exit code = %d, want 2; output:\n%s", code, out)
 	}
-	if !strings.Contains(out, "index out of range") {
-		t.Fatalf("output missing panic text:\n%s", out)
+	if !strings.Contains(out, "用法: wscheck") {
+		t.Fatalf("output missing usage text:\n%s", out)
+	}
+	if strings.Contains(out, "panic") || strings.Contains(out, "index out of range") {
+		t.Fatalf("missing args must not panic:\n%s", out)
 	}
 }

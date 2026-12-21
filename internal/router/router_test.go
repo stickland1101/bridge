@@ -513,3 +513,23 @@ func TestCandidatesSkipUnknownCgroupOnlyByHost(t *testing.T) {
 		t.Fatalf("宿主内存充足时应可接，got=%v", got)
 	}
 }
+
+// 0 字节/纯空白 backends.json 是冷启动的明确空态，不能报 JSON EOF。
+func TestLoadConfigEmptyFileIsEmptyState(t *testing.T) {
+	for _, raw := range []string{"", " \n\t\r\n"} {
+		p := filepath.Join(t.TempDir(), "backends.json")
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(p)
+		if err != nil {
+			t.Fatalf("LoadConfig(%q) err = %v, want empty state", raw, err)
+		}
+		if len(cfg.Backends) != 0 {
+			t.Fatalf("LoadConfig(%q) backends = %+v, want none", raw, cfg.Backends)
+		}
+		if cfg.HealthTTLS != 30 {
+			t.Fatalf("LoadConfig(%q) 应补齐缺省值 HealthTTLS=30，得到 %d", raw, cfg.HealthTTLS)
+		}
+	}
+}

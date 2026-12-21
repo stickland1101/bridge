@@ -71,7 +71,7 @@ func remoteBackends(rt *router.Router, only string) []client.Backend {
 
 // cmdSessionPS 打印每个执行端上的会话表。全部后端都查询成功返回 true。
 func cmdSessionPS(cfgPath, only string) bool {
-	rt := mustRouter(cfgPath)
+	rt, _ := loadRouterForView(cfgPath)
 	backends := remoteBackends(rt, only)
 	if len(backends) == 0 {
 		fmt.Fprintln(os.Stderr, "无远端执行端（no-executor，未分流）；会话均在本地运行。")
@@ -163,7 +163,7 @@ func clipCmd(s string, n int) string {
 
 // cmdSessionKill 按 id 或唯一前缀销毁一条会话。
 func cmdSessionKill(cfgPath, only, want string) error {
-	rt := mustRouter(cfgPath)
+	rt, _ := loadRouterForView(cfgPath)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -213,7 +213,7 @@ func cmdSessionKill(cfgPath, only, want string) error {
 }
 
 func cmdSessionHealth(cfgPath, sub string) {
-	rt := mustRouter(cfgPath)
+	rt, _ := loadRouterForView(cfgPath)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
