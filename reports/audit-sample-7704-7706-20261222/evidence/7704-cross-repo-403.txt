@@ -1,0 +1,19 @@
+7704 okx-validate-co audit checks (raw)
+2026-12-21T19:30:19Z
+$ git -C /work/okx rev-parse --short HEAD
+8a00167
+$ git -C /work/okx branch -a
+* main
+  remotes/origin/HEAD -> origin/main
+  remotes/origin/main
+$ git -C /work/okx cat-file -e bd53665^{commit}
+fatal: Not a valid object name bd53665^{commit}
+rc=128
+$ timeout 30 git -C /work/okx ls-remote --heads origin
+
+stdout_bytes=0
+stderr:
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/okx.git/': The requested URL returned error: 403
+rc=128
+$ git -C /work/okx rev-parse --is-shallow-repository
+true

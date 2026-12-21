@@ -1,0 +1,24 @@
+7695 precursor-b / pipeline-precursor-audit-b checks (raw)
+2026-12-21T19:31:58Z
+$ git ls-remote origin refs/heads/fix/pipeline-precursor-audit-b-20261222
+
+stdout_bytes=0
+stderr:
+rc=0
+$ git ls-remote origin | grep -Ei "precursor|pipeline-precursor"
+b55f923b03b5086b6d432e8a4684ec685d491ca8	refs/heads/fix/pipeline-precursor-c-20261222
+grep_rc=0
+$ git branch -a | grep -i precursor
+grep_rc=1
+$ git cat-file -e refs/heads/fix/pipeline-precursor-audit-b-20261222^{commit}
+fatal: Not a valid object name refs/heads/fix/pipeline-precursor-audit-b-20261222^{commit}
+rc=128
+--- control-plane lane-inbox/fix-pipeline-precursor-audit-b-20261222 listing (via MCP workspace) ---
+.lock 0 bytes
+.rate.json 29 bytes
+1-start-20261221T190126Z.json 497 bytes
+NO milestone/done/blocked files
+--- 1-start content ---
+{"branch": "", "commit": "", "external_id": "fix-pipeline-precursor-audit-b-20261222", "host": "hcss-ecs-47d5", "kind": "start", "lane_id": "fix-pipeline-precursor-audit-b-20261222", "marker": "", "seq": 1, "summary": "Read-only precursor audit lane; migration recovery observed (current host 2b169011ec74); rebuilding isolated clone, report+PLAN+acceptance draft, push checkpoint.", "summary_truncated": false, "trace": "", "ts": "2026-12-21T19:01:26Z", "ts_compact": "20261221T190126Z", "v": 1}
+Note: unrelated branch fix/pipeline-precursor-c-20261222 exists at b55f923b; target b branch is absent.
+No remote branch, no pushed head/report/diff, no completion inbox event -> silent-length route D.

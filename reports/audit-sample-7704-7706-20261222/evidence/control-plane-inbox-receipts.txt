@@ -1,0 +1,17 @@
+Control-plane lane-inbox receipts read via MCP workspace (read-only, no credential values)
+Path root: /home/collin/.local/state/bridge/lane-inbox
+
+[7704] /home/collin/.local/state/bridge/lane-inbox/okx-validate-co-20261222
+files:
+  1-milestone-20261221T190930Z.json (644 bytes)
+  2-done-20261221T191049Z.json (709 bytes)
+done event:
+{"branch": "fix/okx-validate-co-20261222", "commit": "bd53665aaa65676cb7f09b231245bf75c4449691", "external_id": "okx-validate-co-20261222", "host": "hcss-ecs-47d5", "kind": "done", "lane_id": "okx-validate-co-20261222", "marker": "OKX-VALIDATE-CO-DONE", "seq": 2, "summary": "OKX-VALIDATE-CO-DONE: 10/10 cards online on Zeal (BINANCE:BTCUSDT 4h proxy), 20/20 slots valid, all C, B+ 0, no exception. Smoke py_compile/list/verify(10/10)/pytest 37 passed/summary rc=0 + real browser runs. CKPT-OKX-VALIDATE-CO.md; debts in TODO.md. Only this branch pushed; no crawl/main merge, no deploy.", "summary_truncated": false, "trace": "0a7dbdb6", "ts": "2026-12-21T19:10:49Z", "ts_compact": "20261221T191049Z", "v": 1}
+
+[7706] /home/collin/.local/state/bridge/lane-inbox/audit-sample-7701-7703-20261222
+files:
+  1-start-20261221T185527Z.json (566 bytes)
+  2-milestone-20261221T190938Z.json (826 bytes)
+  3-done-20261221T191054Z.json (1165 bytes)
+done event:
+{"branch": "fix/audit-sample-7701-7703-20261222", "commit": "ca205f9e818bee677bfb92171d1b2e692687200f", "external_id": "audit-sample-7701-7703-20261222", "host": "hcss-ecs-47d5", "kind": "done", "lane_id": "audit-sample-7701-7703-20261222", "marker": "AUDIT-SAMPLE-7701-7703-DONE", "seq": 3, "summary": "Independent audit complete. Verdicts: 7701 PASS (beta 9ac21124 verified; report branch 5 unique; all reruns green; debts registered), 7702 PASS (8562fc3c 2 unique; real cold-start/restart/race/laneq/pytest/go tests green; debts registered), 7698 UNKNOWN (403), 7703 UNKNOWN (403); false-DONE none. Report+evidence+PLAN pushed to audit branch only at ca205f9e (baseline 22504a0d; self-check ls-remote head matches, head!=baseline, unique over main=2). NEW ISSUES: broker HTTP 400 on empty git receive-pack probe (http.postBuffer workaround); 7701 report-branch WIP history churn (net tree clean pure report); beta advanced 9ac21124->176a35c2 during audit via 7702 merge (9ac ancestor). No beta/main push, no deploy, no credentials leaked.", "summary_truncated": false, "trace": "a14dda34", "ts": "2026-12-21T19:10:54Z", "ts_compact": "20261221T191054Z", "v": 1}

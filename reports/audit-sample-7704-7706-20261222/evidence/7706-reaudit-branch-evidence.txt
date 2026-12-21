@@ -1,0 +1,88 @@
+7706 audit-sample-7701-7703 re-audit verification (raw)
+2026-12-21T19:31:39Z
+$ git ls-remote origin refs/heads/fix/audit-sample-7701-7703-20261222
+ca205f9e818bee677bfb92171d1b2e692687200f	refs/heads/fix/audit-sample-7701-7703-20261222
+$ git log --oneline main..ca205f9e818bee677bfb92171d1b2e692687200f
+ca205f9e audit(sample-7701-7703): final report and debts
+22504a0d checkpoint(audit-sample-7701-7703): gate0 and scope
+$ git rev-list --count main..ca205f9e818bee677bfb92171d1b2e692687200f
+2
+$ git rev-list --count 22504a0d..ca205f9e818bee677bfb92171d1b2e692687200f
+1
+$ git diff --stat main ca205f9e818bee677bfb92171d1b2e692687200f
+ reports/audit-sample-7701-7703-20261222/PLAN.md    |  46 ++++++
+ reports/audit-sample-7701-7703-20261222/REPORT.md  | 156 +++++++++++++++++++++
+ .../evidence/7701-build.log                        |   0
+ .../evidence/7701-credtest.log                     |  16 +++
+ .../evidence/7701-unittest.log                     |  24 ++++
+ .../evidence/7701-vet.log                          |   0
+ .../evidence/7702-coldstart.log                    |  22 +++
+ .../evidence/7702-gotest.log                       |   4 +
+ .../evidence/7702-laneq.log                        |  40 ++++++
+ .../evidence/7702-pytest.log                       |   2 +
+ .../evidence/7702-race.log                         |  31 ++++
+ .../evidence/branch-verification.txt               |  19 +++
+ .../evidence/cross-repo-403.txt                    |  28 ++++
+ .../evidence/gate0.txt                             |  19 +++
+ .../evidence/rerun-summary.txt                     |  32 +++++
+ .../evidence/systemd-wiring.txt                    |  33 +++++
+ 16 files changed, 472 insertions(+)
+$ git grep -n AUDIT-SAMPLE-7701-7703-DONE ca205f9e -- reports/audit-sample-7701-7703-20261222
+ca205f9e:reports/audit-sample-7701-7703-20261222/PLAN.md:4:- Marker: `AUDIT-SAMPLE-7701-7703-DONE`
+ca205f9e:reports/audit-sample-7701-7703-20261222/PLAN.md:46:- `lane_notify` lane_id `audit-sample-7701-7703-20261222`, kind `done`, branch `fix/audit-sample-7701-7703-20261222`, marker `AUDIT-SAMPLE-7701-7703-DONE`.
+ca205f9e:reports/audit-sample-7701-7703-20261222/REPORT.md:4:- Marker: `AUDIT-SAMPLE-7701-7703-DONE`
+ca205f9e:reports/audit-sample-7701-7703-20261222/REPORT.md:156:AUDIT-SAMPLE-7701-7703-DONE
+$ git show ca205f9e:reports/audit-sample-7701-7703-20261222/REPORT.md | grep -E "^\| \*\*|Verdict|False DONE|New-issue" | head -20
+## 1. Verdict summary
+| Route | Target | Verdict | Basis |
+| **7701** merge batch0 | beta `9ac21124`; report branch `c1abaee1` (5 unique over `47def9e9`) | **PASS** | 7688+7693 merged into beta; tree builds/vets; credbroker 7/7 + deploy_agent 19/19 + spec check + CLI deploy smoke all green. Report-branch WIP churn and deploy debts recorded below. |
+| **7702** queue-bindings realrows | `8562fc3c` (2 unique over main `2fc3e39c`) | **PASS** | Real-binary cold-start fixture produces real `lane_queue`/`lane_bindings` rows; restart idempotent; race/entrypoint/laneq/deploy smokes and pytest/go tests all green. |
+| **7698** colab-lab colab-merge-thin3b | beta `d6f88f8` | **UNKNOWN** | Broker 403 on `ls-remote`; local repo lacks `d6f88f8`; cannot verify head/unique/report/diff/smoke. `UNKNOWN` is never `PASS`. |
+| **7703** newapi newapi-upstream-gap | `c5c4073` | **UNKNOWN** | Broker 403 on `ls-remote`; local repo lacks `c5c4073`; cannot verify head/unique/report/diff/smoke. `UNKNOWN` is never `PASS`. |
+- **False DONE check:** none found. Both DONE-marked lanes disclose their major caveats/debts in their reports (7701: systemd unit missing, `PIPELINE_ENABLED` prod unverified, Docker shimmed; 7702: no deploy/prod canary, `legacy_mirror`/fallback lease/`laneq` compatibility debts).
+- False DONE assessment: **PASS with registered debts**, not D. No undeclared gap found in the merged beta content.
+- False DONE assessment: **PASS with registered debts**, not D.
+## 7. New-issue section
+--- evidence file bytes at ca205f9e ---
+     0 reports/audit-sample-7701-7703-20261222/evidence/7701-build.log
+   831 reports/audit-sample-7701-7703-20261222/evidence/7701-credtest.log
+  2948 reports/audit-sample-7701-7703-20261222/evidence/7701-unittest.log
+     0 reports/audit-sample-7701-7703-20261222/evidence/7701-vet.log
+  1395 reports/audit-sample-7701-7703-20261222/evidence/7702-coldstart.log
+   253 reports/audit-sample-7701-7703-20261222/evidence/7702-gotest.log
+  2555 reports/audit-sample-7701-7703-20261222/evidence/7702-laneq.log
+   113 reports/audit-sample-7701-7703-20261222/evidence/7702-pytest.log
+  1562 reports/audit-sample-7701-7703-20261222/evidence/7702-race.log
+  1167 reports/audit-sample-7701-7703-20261222/evidence/branch-verification.txt
+   955 reports/audit-sample-7701-7703-20261222/evidence/cross-repo-403.txt
+   859 reports/audit-sample-7701-7703-20261222/evidence/gate0.txt
+  2962 reports/audit-sample-7701-7703-20261222/evidence/rerun-summary.txt
+  1764 reports/audit-sample-7701-7703-20261222/evidence/systemd-wiring.txt
+--- 7701 report branch verification ---
+$ git ls-remote origin refs/heads/fix/merge-pipeline-batch0-20261222
+c1abaee10a38da9ba8dd9b586e7ac2b419876bbd	refs/heads/fix/merge-pipeline-batch0-20261222
+$ git rev-list --count 47def9e9..c1abaee1
+5
+$ git diff --stat 47def9e9 c1abaee1
+ reports/merge-pipeline-batch0-20261222.md | 111 ++++++++++++++++++++++++++++++
+ 1 file changed, 111 insertions(+)
+$ git grep -n MERGE-PIPELINE-BATCH0-DONE c1abaee1 -- reports/merge-pipeline-batch0-20261222.md
+c1abaee1:reports/merge-pipeline-batch0-20261222.md:8:- Marker: `MERGE-PIPELINE-BATCH0-DONE`
+c1abaee1:reports/merge-pipeline-batch0-20261222.md:111:MERGE-PIPELINE-BATCH0-DONE
+--- current remote refs / ancestry ---
+176a35c2306f5471f85a649a5bd854db14a2e241	refs/heads/beta
+2fc3e39c8fd111998f2e4d8f648d9d6ce2f83f21	refs/heads/main
+$ git merge-base --is-ancestor 9ac21124 176a35c2
+rc=0
+$ git merge-base --is-ancestor 8562fc3c 176a35c2
+rc=0
+$ git diff --stat 47def9e9 9ac21124
+ deploy/deploy_agent.py                            | 2395 +++++++++++++++++++++
+ deploy/docker/containers.spec.json                | 1045 +++++++++
+ deploy/generate_container_spec.py                 |  168 ++
+ deploy/test_deploy_agent.py                       |  943 ++++++++
+ internal/credbroker/delete_merged.go              |  630 ++++++
+ internal/credbroker/delete_merged_test.go         |  337 +++
+ internal/credbroker/server.go                     |   13 +-
+ reports/pipeline-batch0-delete-merged-20261222.md |  183 ++
+ 8 files changed, 5713 insertions(+), 1 deletion(-)
