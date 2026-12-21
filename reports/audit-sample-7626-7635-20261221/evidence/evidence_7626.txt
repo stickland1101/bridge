@@ -1,0 +1,18 @@
+== bridge heads count ==
+190
+== grep scope/env/7626/audit-scope in bridge heads ==
+3a79ee61ed3c51d0e12b0d4e29dc8a5896dc92ac	refs/heads/fix/backtest-env-separation-v2-20261216
+62741b82f92935a9afaafd4b8341015fc2008cdf	refs/heads/fix/backtest-env-separation-v3-20261216
+7429fd45d7f41884bc82a3ca1f129284ac294ed1	refs/heads/fix/dash-envelope-missing-pool-20261218
+aaa79b7976191bf6c419fbbe14488cbf6d1f1373	refs/heads/fix/dash-provider-envelope-pool-20261218
+58bfdbfb6c5738a6762640677684a61f92bdc0ac	refs/heads/fix/laneq-dispatch-sink-20261219
+== grep scope-env/7626 in other repo heads ==
+/tmp/lane-audit7626-7635/heads-colab-lab.txt:23f988f754439e70972e6dc838be39b7f71bdf6b	refs/heads/fix/colab-audit-scope2-20261221
+== marker search remote branch refs (bridge) ==
+ls_remote_rc=0
+== local session store search ==
+/tmp/.pi/agent/sessions/2026-12-21T15-07-14-301Z_01a29924-79fa-770e-88ea-aa76ce23b15a.jsonl
+/tmp/.pi/agent/sessions/2026-12-21T15-23-01-958Z_01a29932-efc0-75df-9313-54b30d201872.jsonl
+rg_rc=0
+== 9.86MB transcript candidates on executor ==
+find_rc=0

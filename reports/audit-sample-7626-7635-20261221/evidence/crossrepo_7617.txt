@@ -1,0 +1,29 @@
+== 7617 colab branch ==
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/colab-lab.git/': The requested URL returned error: 403
+procenv_rc=128
+9af86124c9705bd07076aa38851394d3dedfccd3	refs/heads/main
+repofile_rc=0
+== unique vs colab main ==
+0	1
+== merge-base ==
+9af86124c9705bd07076aa38851394d3dedfccd3
+== diffstat ==
+ 3 files changed, 577 insertions(+)
+== names ==
+A	reports/colab-audit-scope2-20261221.md
+A	tests/smoke_colab_audit_scope2_20261221.py
+A	tests/test_colab_audit_scope2_20261221.py
+== marker ==
+refs/remotes/origin/scope2:reports/colab-audit-scope2-20261221.md:3:- Marker：`COLAB-AUDIT-SCOPE2-DONE`
+== sections ==
+10:## 0. Gate0（全部通过）
+31:## 1. 发现 A：capability scope 与“他仓 ls-remote 403”定性
+142:## 2. 发现 B：7496 replenish 部署前置核验
+189:## dry-run missing sources -> UNKNOWN ... RC=3 EXPECT=3
+190:## live short-window real files -> PASS ... RC=0 EXPECT=0
+191:## replay 30min all >=4 -> PASS ... RC=0 EXPECT=0
+192:## replay latest relay=3 -> FAIL ... RC=1 EXPECT=1
+193:## replay latest unknown -> UNKNOWN ... RC=3 EXPECT=3
+225:## 3. 新发现（new findings）
+231:## 4. 全流程节（触及资源 / 缺失处理 / 债务入 PLAN）
+255:## 5. 未部署/凭据声明

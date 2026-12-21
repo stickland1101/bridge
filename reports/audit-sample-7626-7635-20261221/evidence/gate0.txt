@@ -1,0 +1,36 @@
+== date ==
+Mon Dec 21 15:32:29 UTC 2026
+== hostname ==
+909b03a16153
+== work ==
+work_exists=yes
+== bridge git repo ==
+true
+6e16c990f561f366b89eff60513c6ed94fa47a55
+== origin ==
+https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+== insteadOf ==
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+== df ==
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  3.4G  105G   4% /
+overlay         108G  3.4G  105G   4% /
+== capability env names (values redacted) ==
+BRIDGE_CRED_EXPIRES
+BRIDGE_CRED_ID
+BRIDGE_CRED_LANE
+BRIDGE_CRED_LEASE
+BRIDGE_CRED_MAX_EXPIRES
+BRIDGE_CRED_TOKEN
+BRIDGE_CRED_URL
+BRIDGE_TASK_ID
+BRIDGE_TRACE_ID
+== per-repo env files (names only) ==
+/tmp/.colab-lab/cred-broker/lane-colab-lab.env
+/tmp/.colab-lab/cred-broker/lane-newapi.env
+/tmp/.colab-lab/cred-broker/lane-okx.env
+/tmp/.colab-lab/cred-broker/lane-one-agent.env
+/tmp/.colab-lab/cred-broker/lane.env

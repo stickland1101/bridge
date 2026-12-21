@@ -1,0 +1,23 @@
+== refs 7635 ==
+4865b98141004de0a31db65a9562762ca37d987b	refs/heads/fix/audit-sample-7624-20261221
+ls_remote_rc=0
+== unique vs main ==
+0	3
+== ancestor main ==
+rc=1
+== ancestor beta ==
+rc=1
+== marker ==
+refs/remotes/origin/audit7624:reports/audit-sample-7624-20261221.md:4:Marker: `AUDIT-SAMPLE-7624-DONE`
+refs/remotes/origin/audit7624:reports/audit-sample-7624-20261221.md:153:AUDIT-SAMPLE-7624-DONE
+== sections ==
+12:## Gate0（正面核对）
+26:## 机器门（头独有 marker）
+37:## 逐项结论
+56:## 冒烟/门禁复跑（模块 + 确切命令 + 原文 rc）
+75:## 新问题
+92:## 全流程节（资源 / 缺失处理 / 欠账入 PLAN）
+139:## 自核（推支后实测）
+151:## Marker
+== diffstat ==
+ 9 files changed, 470 insertions(+)
