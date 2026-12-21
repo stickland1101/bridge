@@ -1,0 +1,11 @@
+SELFCHECK_UTC=2026-12-21T17:08:40Z
+$ git ls-remote origin refs/heads/fix/audit-sample-7639-7657b-20261222
+4897f54b4c607be2d76e60c82bbf488850b953d2	refs/heads/fix/audit-sample-7639-7657b-20261222
+remote_head=4897f54b4c607be2d76e60c82bbf488850b953d2
+baseline=6e16c990f561f366b89eff60513c6ed94fa47a55
+rev-list --left-right --count baseline...origin/branch=fatal: ambiguous argument '6e16c990f561f366b89eff60513c6ed94fa47a55...origin/fix/audit-sample-7639-7657b-20261222': unknown revision or path not in the working tree.
+Use '--' to separate paths from revisions, like this:
+'git <command> [<revision>...] -- [<file>...]'
+head_ne_baseline=yes
+marker_in_head=3
+marker_tail=AUDIT-SAMPLE-7639-7657B-DONE
