@@ -910,6 +910,16 @@ type TurnRetrier struct {
 	// emitDownstream 由 TurnRetryWriter 在构造时注册：定时器放行时把扣住的
 	// 响应直接写到下游（writer 的输出端），避免等下一帧才放行。
 	emitDownstream func([]byte)
+
+	// 7414 心跳工具状态：当前未闭合工具、开始时刻、waiting_token、数据面进展。
+	// 状态在 ACP 行观察器内维护，心跳协程只做短锁快照，不阻塞。
+	curToolID     string
+	curToolTitle  string
+	curToolStart  time.Time
+	waitingToken  string
+	lastServerAt  time.Time
+	lastProgress  time.Time
+	lastHeartbeat time.Time
 }
 
 // settleTimer 是宽限层单一定时器的句柄（*time.Timer 与测试 fake timer 共同满足）。
@@ -1226,6 +1236,164 @@ func (t *TurnRetrier) detectProviderFatalLocked(raw []byte, text string) []byte 
 	return out
 }
 
+// observeToolStateLocked 从 ACP 行流维护当前工具状态（与 dispatch.InspectTranscript
+// / lanelledger 的工具语义一致）：tool_call 打开，tool_call_update 终态 /
+// tool_result / turn_end / 新 prompt 关闭。即使 TurnRetrier 关闭也执行，
+// 这样心跳里的当前工具不依赖重试配置。调用方持有 t.mu。
+func (t *TurnRetrier) observeToolStateLocked(line []byte) {
+	now := time.Now()
+	if t.nowFn != nil {
+		now = t.nowFn()
+	}
+	txt := string(line)
+	if strings.Contains(txt, "session/update") || strings.Contains(txt, "agent_message_chunk") {
+		t.lastServerAt = now
+		t.lastProgress = now
+	}
+	if tok := extractWaitingToken(line); tok != "" {
+		t.waitingToken = tok
+	}
+	if req, ok := parseClientRequest(line); ok && req.method == "session/prompt" {
+		t.clearToolLocked()
+		return
+	}
+	if strings.Contains(txt, "tool_result") || strings.Contains(txt, "turn_end") ||
+		strings.Contains(txt, `"stopReason"`) {
+		t.clearToolLocked()
+		return
+	}
+	var msg struct {
+		Method string `json:"method"`
+		Params struct {
+			SessionID string `json:"sessionId"`
+			Update    struct {
+				SessionUpdate string `json:"sessionUpdate"`
+				ToolCallID    string `json:"toolCallId"`
+				Title         string `json:"title"`
+				ToolName      string `json:"toolName"`
+				Status        string `json:"status"`
+			} `json:"update"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(line, &msg) != nil || msg.Method != "session/update" {
+		return
+	}
+	if t.sessionID == "" && msg.Params.SessionID != "" {
+		t.sessionID = msg.Params.SessionID
+	}
+	u := msg.Params.Update
+	title := u.Title
+	if title == "" {
+		title = u.ToolName
+	}
+	switch u.SessionUpdate {
+	case "tool_call":
+		id := u.ToolCallID
+		if id == "" {
+			id = title
+		}
+		if t.curToolID == "" || t.curToolID != id {
+			t.curToolID = id
+			t.curToolTitle = title
+			t.curToolStart = now
+		} else if title != "" {
+			t.curToolTitle = title
+		}
+		if t.curToolTitle == "" {
+			t.curToolTitle = "tool"
+		}
+	case "tool_call_update":
+		if u.ToolCallID != "" && t.curToolID != "" && u.ToolCallID != t.curToolID {
+			return
+		}
+		if t.curToolTitle == "" && title != "" {
+			t.curToolTitle = title
+		}
+		switch strings.ToLower(u.Status) {
+		case "completed", "failed", "cancelled", "canceled", "error":
+			t.clearToolLocked()
+		}
+	}
+}
+
+func (t *TurnRetrier) clearToolLocked() {
+	t.curToolID, t.curToolTitle, t.curToolStart = "", "", time.Time{}
+	// waiting_token 只属于当前工具/等待；工具闭合或新 turn 时清掉。
+	t.waitingToken = ""
+}
+
+// extractWaitingToken 在 ACP 行里递归查找 waiting_token / waitingToken（深度<=5）。
+func extractWaitingToken(line []byte) string {
+	var v any
+	if json.Unmarshal(line, &v) != nil {
+		return ""
+	}
+	return findWaitingToken(v, 0)
+}
+
+func findWaitingToken(v any, depth int) string {
+	if depth > 5 {
+		return ""
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for _, k := range []string{"waiting_token", "waitingToken"} {
+			if raw, ok := x[k]; ok {
+				if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+			}
+		}
+		for _, raw := range x {
+			if s := findWaitingToken(raw, depth+1); s != "" {
+				return s
+			}
+		}
+	case []any:
+		for _, raw := range x {
+			if s := findWaitingToken(raw, depth+1); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// HeartbeatFields 返回当前工具状态快照（供 7414 心跳帧填充）。
+// 只做短锁拷贝，满足心跳协程“立即返回”约束。
+func (t *TurnRetrier) HeartbeatFields() (tool, toolCallID string, elapsedMS int64, waiting string, progress bool) {
+	if t == nil {
+		return "", "", 0, "", false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	if t.nowFn != nil {
+		now = t.nowFn()
+	}
+	tool, toolCallID, waiting = t.curToolTitle, t.curToolID, t.waitingToken
+	if !t.curToolStart.IsZero() && now.After(t.curToolStart) {
+		elapsedMS = now.Sub(t.curToolStart).Milliseconds()
+	}
+	since := t.lastHeartbeat
+	if since.IsZero() {
+		since = now.Add(-30 * time.Second)
+	}
+	progress = !t.lastProgress.IsZero() && !t.lastProgress.Before(since)
+	t.lastHeartbeat = now
+	return
+}
+
+// SessionID 返回当前 ACP 会话 ID（断流显式失败回包定位 sid 用）。
+func (t *TurnRetrier) SessionID() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sessionID
+}
+
 // observeTurnStateLocked 按行累计 L4 判定需要的 turn 状态：供应商瞬断
 // 证据、是否出现过 tool_call、是否出现过实质 agent 文本。
 // 证据从整个 ACP 行流取（agent 文本、适配器状态提示、response 的
@@ -1234,6 +1402,7 @@ func (t *TurnRetrier) detectProviderFatalLocked(raw []byte, text string) []byte 
 // L4 判定不会触发（与 TestTurnRetrierToolOutput504NotRetried 一致）。
 // 调用方持有 t.mu。
 func (t *TurnRetrier) observeTurnStateLocked(line []byte) {
+	t.observeToolStateLocked(line)
 	if bytes.Contains(line, []byte(`"usage_update"`)) {
 		var msg struct {
 			Method string `json:"method"`
@@ -1298,10 +1467,11 @@ func (t *TurnRetrier) ObserveClientLine(line []byte) []byte {
 			switch req.method {
 			case "session/prompt":
 				t.promptID = req.id
-				// 新的 turn：清掉上一 turn 的显形状态（扩容 B）。
+				// 新的 turn：清掉上一 turn 的显形状态（扩容 B）及工具状态。
 				t.providerFatal = ""
 				t.fatalNoticeSent = false
 				t.silentLengthStreak = 0
+				t.clearToolLocked()
 				if req.sessionID != "" {
 					t.sessionID = req.sessionID
 				}
@@ -1346,6 +1516,7 @@ func (t *TurnRetrier) ObserveClientLine(line []byte) []byte {
 		}
 		t.errText.Reset()
 		t.resetTurnStateLocked()
+		t.clearToolLocked()
 		t.attempts = 0
 		t.silentLengthStreak = 0
 		t.retryCause = ""
@@ -1407,6 +1578,9 @@ func (t *TurnRetrier) ObserveServerLine(line []byte) (out []byte) {
 		if surfaced := t.surfaceProviderFatalDisabled(line); surfaced != nil {
 			return surfaced
 		}
+		t.mu.Lock()
+		t.observeToolStateLocked(line)
+		t.mu.Unlock()
 		return t.observeResumeResponse(line)
 	}
 	// settle 宽限层：先收走已到期（定时器已放行暂存 / 本帧到达时刚到期）

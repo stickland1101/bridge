@@ -2041,7 +2041,8 @@ func (r *acpRunner) runMigratedSession(ctx context.Context, c *client.Client, ar
 		StartRetryAttempts:   atoiOrTolerant(envOr("BRIDGE_START_RETRY_ATTEMPTS", "10"), 10),
 		PingEvery:            25 * time.Second,
 		// 迁移后的新连接继续按心跳节拍续期新租约的能力。
-		OnHeartbeat: r.onCredHeartbeat,
+		OnHeartbeat:    r.onCredHeartbeat,
+		HeartbeatState: r.heartbeatState,
 		Takeover: func(tio sessionclient.TakeoverIO) error {
 			t0 := time.Now()
 			err := r.runTakeover(tio, in.initLine, in.mcpServers, in.sid, backend, loadBudget, proof)

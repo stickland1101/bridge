@@ -61,6 +61,22 @@ type Event struct {
 	// Trace 是控制面生成的一次调用短 id；用于把 shim 日志、执行端日志与
 	// 面板上的失败事件对上。旧版本没有该字段，读取方应容忍缺失。
 	Trace string `json:"trace,omitempty"`
+	// 7414 心跳工具状态扩展（仅 HEARTBEAT 事件填充；旧读取方忽略未知字段）。
+	CurrentTool   string `json:"current_tool,omitempty"`
+	ToolCallID    string `json:"tool_call_id,omitempty"`
+	ToolElapsedMS int64  `json:"tool_elapsed_ms,omitempty"`
+	WaitingToken  string `json:"waiting_token,omitempty"`
+	Progress      bool   `json:"progress,omitempty"`
+	TSMS          int64  `json:"ts_ms,omitempty"`
+}
+
+// HeartbeatState 是 runner 每次心跳携带的当前工具状态。
+type HeartbeatState struct {
+	ToolCallID    string
+	CurrentTool   string
+	ToolElapsedMS int64
+	WaitingToken  string
+	Progress      bool
 }
 
 // Writer 追加写事件到 JSONL 文件。
@@ -134,6 +150,7 @@ func (w *Writer) Emit(kind, backend, reason string, code int, fail bool) {
 	w.mu.RUnlock()
 	e := Event{
 		TS:      now / 1e9,
+		TSMS:    now / 1e6,
 		ID:      w.id,
 		Kind:    kind,
 		Backend: backend,
@@ -144,6 +161,26 @@ func (w *Writer) Emit(kind, backend, reason string, code int, fail bool) {
 		MS:      (now - w.start) / 1e6,
 		SID:     sid,
 		Trace:   trace,
+	}
+	w.write(e)
+}
+
+// EmitHeartbeat 写一条带工具状态的应用层心跳事件。
+func (w *Writer) EmitHeartbeat(backend, reason string, st HeartbeatState) {
+	if w == nil || w.path == "" {
+		return
+	}
+	now := time.Now().UnixNano()
+	w.mu.RLock()
+	cwd, sid, trace := w.cwd, w.sid, w.trace
+	w.mu.RUnlock()
+	e := Event{
+		TS: now / 1e9, TSMS: now / 1e6, ID: w.id, Kind: KindHeartbeat,
+		Backend: backend, Cwd: cwd, Reason: reason,
+		MS: (now - w.start) / 1e6, SID: sid, Trace: trace,
+		CurrentTool: st.CurrentTool, ToolCallID: st.ToolCallID,
+		ToolElapsedMS: st.ToolElapsedMS, WaitingToken: st.WaitingToken,
+		Progress: st.Progress,
 	}
 	w.write(e)
 }
@@ -352,6 +389,13 @@ type Session struct {
 	Fail       bool    `json:"fail"`
 	Reason     string  `json:"reason"`
 	Events     []Event `json:"events"`
+
+	// 最近一次心跳携带的工具状态（7414 扩展）。
+	CurrentTool   string `json:"current_tool,omitempty"`
+	ToolCallID    string `json:"tool_call_id,omitempty"`
+	ToolElapsedMS int64  `json:"tool_elapsed_ms,omitempty"`
+	WaitingToken  string `json:"waiting_token,omitempty"`
+	HeartbeatAt   int64  `json:"heartbeat_at,omitempty"` // unix ms
 }
 
 // StaleAfter：没有 END 的会话，最近活动早于这个时长才去核实 shim 是否还活着。
@@ -407,7 +451,17 @@ func BuildSessionsAt(events []Event, now time.Time, alive func(id string) (bool,
 				s.State = "running"
 			}
 		case KindHeartbeat:
-			// 心跳本身不改变状态，只刷新 LastActive（上面已做）。
+			// 心跳本身不改变状态，只刷新 LastActive（上面已做）；同时快照
+			// 最近一次工具状态，供看门狗/面板读取。
+			s.CurrentTool = e.CurrentTool
+			s.ToolCallID = e.ToolCallID
+			s.ToolElapsedMS = e.ToolElapsedMS
+			s.WaitingToken = e.WaitingToken
+			if e.TSMS > 0 {
+				s.HeartbeatAt = e.TSMS
+			} else if e.TS > 0 {
+				s.HeartbeatAt = e.TS * 1000
+			}
 		case KindPlace:
 			// 放置决策本身不改变运行结果；原因写进 Reason 便于排障。
 			if e.Reason != "" {

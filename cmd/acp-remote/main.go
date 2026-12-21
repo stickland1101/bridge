@@ -1365,6 +1365,17 @@ func (r *acpRunner) maybeWriteReceipt() {
 // 结束原因是 resume_expired / transport_abnormal_close / 1006 预算耗尽。
 // 未 accepted 时不记（not accepted 可安全重发，不是 unknown）。
 // detail 为 transcript 尾部未闭合 turn 的 tool_call 清单。
+func (r *acpRunner) heartbeatState() proto.Heartbeat {
+	if r == nil || r.turnRetry == nil {
+		return proto.Heartbeat{}
+	}
+	tool, id, elapsed, waiting, progress := r.turnRetry.HeartbeatFields()
+	return proto.Heartbeat{
+		ToolCallID: id, CurrentTool: tool, ToolElapsedMS: elapsed,
+		WaitingToken: waiting, Progress: progress,
+	}
+}
+
 func (r *acpRunner) maybeWriteUnknown(res sessionclient.Result) {
 	r.dispatchMu.Lock()
 	dispID, extID := r.dispatchID, r.dispatchExternalID
@@ -1375,9 +1386,27 @@ func (r *acpRunner) maybeWriteUnknown(res sessionclient.Result) {
 		return
 	}
 	items := []string(nil)
+	openTools := []dispatch.OpenTool(nil)
 	if tx := findTranscript(extID); tx != "" {
 		if info, err := dispatch.InspectTranscript(tx); err == nil {
 			items = info.UnclosedToolCalls
+			openTools = info.OpenTools
+		}
+	}
+	// STREAM-DROP 关联：未闭合工具不能永不回包——在原始 stdout 路径补显式
+	// failure update（status=failed，文案注明 UNKNOWN），尽力而为。
+	if len(openTools) > 0 && r.rawOutWriter != nil {
+		sid := extID
+		if r.turnRetry != nil {
+			if v := r.turnRetry.SessionID(); v != "" {
+				sid = v
+			}
+		}
+		frames := dispatch.ToolFailureUpdateLines(sid, res.Reason, openTools)
+		if _, err := r.rawOutWriter.Write(frames); err != nil {
+			r.logf("DISPATCH-TOOL-FAIL-RETURN-ERR dispatch=%s err=%v", dispID, err)
+		} else {
+			r.logf("DISPATCH-TOOL-FAIL-RETURN dispatch=%s items=%d reason=%s", dispID, len(openTools), res.Reason)
 		}
 	}
 	_, _ = dispatch.AppendEvent(dispatch.DefaultLedgerPath(), dispatch.Event{
@@ -4639,7 +4668,8 @@ func (r *acpRunner) runSession(ctx context.Context, c *client.Client, argv []str
 		StartRetryAttempts: atoiOrTolerant(envOr("BRIDGE_START_RETRY_ATTEMPTS", "10"), 10),
 		PingEvery:          25 * time.Second,
 		// 凭据滑动续期与心跳同节拍（默认关闭时 credRenew 为 nil，tick 无操作）。
-		OnHeartbeat: r.onCredHeartbeat,
+		OnHeartbeat:    r.onCredHeartbeat,
+		HeartbeatState: r.heartbeatState,
 	})
 	close(stopSample)
 	if res.ErrorCode != "stdin_offset_gap" {

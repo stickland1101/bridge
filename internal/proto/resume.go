@@ -63,6 +63,13 @@ type Welcome struct {
 type Heartbeat struct {
 	TS  int64 `json:"ts"`            // 发送方 UnixNano
 	RTT int64 `json:"rtt,omitempty"` // 回包方测得的往返时延（纳秒）
+	// 7414 帧扩展（全部 omitempty，旧端忽略未知字段即可）：
+	// 当前未闭合工具 + 已跑时长 + waiting_token + 数据面进展。
+	ToolCallID    string `json:"tool_call_id,omitempty"`
+	CurrentTool   string `json:"current_tool,omitempty"`
+	ToolElapsedMS int64  `json:"tool_elapsed_ms,omitempty"`
+	WaitingToken  string `json:"waiting_token,omitempty"`
+	Progress      bool   `json:"progress,omitempty"`
 }
 
 // Snapshot 是全量状态兜底帧，用于 last_seen 不在 replay 窗口内时重建。

@@ -50,6 +50,13 @@ func ReceiptIDFor(executionRef string, turn int) string {
 }
 
 // TranscriptInfo 是 transcript 的一次只读检查结果。
+// OpenTool is one unclosed tool call in the last (open) turn.
+type OpenTool struct {
+	ID     string `json:"id"`
+	Title  string `json:"title,omitempty"`
+	Opened int64  `json:"opened,omitempty"`
+}
+
 type TranscriptInfo struct {
 	Path       string
 	Exists     bool
@@ -61,6 +68,10 @@ type TranscriptInfo struct {
 	// UnclosedToolCalls 是最后一条 turn_end 之后未闭合 turn 里的 tool_call
 	// 清单（每条 "tool_call <id> (<title>)"，最多 20 条）：unknown 通知用。
 	UnclosedToolCalls []string
+	// OpenTools / WaitingTokens 是同一扫描的结构化结果（看门狗与断流显式
+	// 失败回包复用，不新增第二套解析器）。
+	OpenTools     []OpenTool
+	WaitingTokens []string
 	// Compressed 为 true 表示本次经 `<path>.jsonl.gz` 透明读取
 	// （转录保留治理 deploy/transcript-retention.py 压缩后）：
 	// Lines/Turns/TailSHA256 与未压缩时逐字节一致，收据校验不受影响。
@@ -179,8 +190,27 @@ func InspectTranscript(path string) (TranscriptInfo, error) {
 			}
 		}
 	}
-	// 未闭合 turn 的 tool_call：最后一条 turn_end 之后的所有 tool_call。
-	for i := lastTurnEndIdx + 1; i < len(lines) && len(info.UnclosedToolCalls) < maxUnknownItems; i++ {
+	// 未闭合 turn 的 tool_call：最后一条 turn_end 之后按 open/close 配对。
+	// open: tool_call；close: tool_call_update 的 completed/failed/cancelled/
+	// canceled/error、tool_result、turn_end。waiting_token 一并抽取（去重）。
+	type openRec struct {
+		OpenTool
+		ord int
+	}
+	open := map[string]*openRec{}
+	var order []string
+	waitSeen := map[string]bool{}
+	addWaiting := func(line string) {
+		tok := extractTokenFromRaw(line)
+		if tok == "" || waitSeen[tok] {
+			return
+		}
+		waitSeen[tok] = true
+		if len(info.WaitingTokens) < maxUnknownItems {
+			info.WaitingTokens = append(info.WaitingTokens, tok)
+		}
+	}
+	for i := lastTurnEndIdx + 1; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
 		if line == "" {
 			continue
@@ -188,35 +218,107 @@ func InspectTranscript(path string) (TranscriptInfo, error) {
 		var rec struct {
 			K    string `json:"k"`
 			Kind string `json:"kind"`
+			TS   int64  `json:"ts"`
 			P    *struct {
 				SessionUpdate string `json:"sessionUpdate"`
 				ToolCallID    string `json:"toolCallId"`
 				ToolCallID2   string `json:"tool_call_id"`
 				Title         string `json:"title"`
+				Status        string `json:"status"`
 			} `json:"p"`
 		}
-		if err := json.Unmarshal([]byte(line), &rec); err != nil || rec.P == nil {
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			continue
 		}
+		addWaiting(line)
 		kind := rec.Kind
 		if kind == "" {
 			kind = rec.K
 		}
-		if kind != "update" || rec.P.SessionUpdate != "tool_call" {
+		su := ""
+		if rec.P != nil {
+			su = rec.P.SessionUpdate
+		}
+		closeID := func() {
+			if rec.P == nil {
+				return
+			}
+			id := rec.P.ToolCallID
+			if id == "" {
+				id = rec.P.ToolCallID2
+			}
+			if id == "" && len(order) > 0 {
+				id = order[len(order)-1]
+			}
+			delete(open, id)
+		}
+		switch {
+		case kind == "turn_end":
+			open = map[string]*openRec{}
+			order = nil
+		case su == "tool_result" || kind == "tool_result":
+			closeID()
+		case kind == "tool_call" || su == "tool_call":
+			if rec.P == nil {
+				continue
+			}
+			id := rec.P.ToolCallID
+			if id == "" {
+				id = rec.P.ToolCallID2
+			}
+			if id == "" {
+				id = "?"
+			}
+			if _, exists := open[id]; !exists {
+				open[id] = &openRec{OpenTool: OpenTool{ID: id, Title: rec.P.Title, Opened: rec.TS}, ord: len(order)}
+				order = append(order, id)
+			} else if rec.P.Title != "" {
+				open[id].Title = rec.P.Title
+			}
+		case su == "tool_call_update":
+			if rec.P == nil {
+				continue
+			}
+			id := rec.P.ToolCallID
+			if id == "" {
+				id = rec.P.ToolCallID2
+			}
+			or, ok := open[id]
+			if !ok && id == "" && len(order) > 0 {
+				or, ok = open[order[len(order)-1]]
+			}
+			if !ok {
+				continue
+			}
+			if or.Title == "" && rec.P.Title != "" {
+				or.Title = rec.P.Title
+			}
+			switch strings.ToLower(strings.TrimSpace(rec.P.Status)) {
+			case "completed", "failed", "cancelled", "canceled", "error":
+				delete(open, or.ID)
+			}
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := open[order[i]], open[order[j]]
+		if a == nil || b == nil {
+			return a != nil
+		}
+		return a.ord < b.ord
+	})
+	for _, id := range order {
+		or := open[id]
+		if or == nil {
 			continue
 		}
-		id := rec.P.ToolCallID
-		if id == "" {
-			id = rec.P.ToolCallID2
+		info.OpenTools = append(info.OpenTools, or.OpenTool)
+		if len(info.UnclosedToolCalls) < maxUnknownItems {
+			item := "tool_call " + or.ID
+			if or.Title != "" {
+				item += " (" + or.Title + ")"
+			}
+			info.UnclosedToolCalls = append(info.UnclosedToolCalls, item)
 		}
-		if id == "" {
-			id = "?"
-		}
-		item := "tool_call " + id
-		if rec.P.Title != "" {
-			item += " (" + rec.P.Title + ")"
-		}
-		info.UnclosedToolCalls = append(info.UnclosedToolCalls, item)
 	}
 	return info, nil
 }
@@ -516,6 +618,87 @@ func ParseUnknownDetail(detail string) []string {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}
+	}
+	return out
+}
+
+// extractTokenFromRaw 从一条 transcript JSON 行里递归查找 waiting_token /
+// waitingToken（深度 <=5）。找不到或行不是 JSON 返回空。
+func extractTokenFromRaw(line string) string {
+	var v any
+	if json.Unmarshal([]byte(line), &v) != nil {
+		return ""
+	}
+	return findToken(v, 0)
+}
+
+func findToken(v any, depth int) string {
+	if depth > 5 {
+		return ""
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for _, k := range []string{"waiting_token", "waitingToken"} {
+			if raw, ok := x[k]; ok {
+				if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+			}
+		}
+		for _, raw := range x {
+			if s := findToken(raw, depth+1); s != "" {
+				return s
+			}
+		}
+	case []any:
+		for _, raw := range x {
+			if s := findToken(raw, depth+1); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// ToolFailureUpdateLines 为 STREAM-DROP 生成显式失败回包：每个未闭合工具
+// 一条 session/update(tool_call_update, status=failed)，文案明确 UNKNOWN，
+// 并带 _meta.bridgeUnknown/bridgeReason；不伪造成功结果。
+func ToolFailureUpdateLines(sessionID, reason string, tools []OpenTool) []byte {
+	if reason == "" {
+		reason = "stream_drop"
+	}
+	var out []byte
+	for _, t := range tools {
+		id := t.ID
+		if id == "" {
+			id = "?"
+		}
+		text := fmt.Sprintf("bridge: stream dropped before tool completed (%s); result UNKNOWN, not completed", reason)
+		msg := map[string]any{
+			"jsonrpc": "2.0", "method": "session/update",
+			"params": map[string]any{
+				"sessionId": sessionID,
+				"update": map[string]any{
+					"sessionUpdate": "tool_call_update",
+					"toolCallId":    id,
+					"status":        "failed",
+					"_meta":         map[string]any{"bridgeUnknown": true, "bridgeReason": reason},
+				},
+				"content": map[string]any{
+					"type": "content",
+					"content": map[string]any{
+						"type": "text",
+						"text": text,
+					},
+				},
+			},
+		}
+		b, err := json.Marshal(msg)
+		if err != nil {
+			continue
+		}
+		out = append(out, b...)
+		out = append(out, '\n')
 	}
 	return out
 }

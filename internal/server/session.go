@@ -114,6 +114,13 @@ type session struct {
 	attaches   int // 累计接入次数
 	detachedAt time.Time
 	endReason  string
+
+	// 最近一次应用层心跳携带的工具状态（7414 帧扩展）：只存副本供 /v1/sessions。
+	hbTool      string
+	hbToolID    string
+	hbElapsedMS int64
+	hbWaiting   string
+	hbAt        int64
 }
 
 // illegalTransitions 统计违反状态机的转换。正常永远是 0；测试结束时会断言这一点。
@@ -167,6 +174,8 @@ func (s *session) info() proto.SessionInfo {
 		CreatedAt: s.created.Unix(), AgeS: int64(now.Sub(s.created).Seconds()),
 		Attached: s.att != nil, Attaches: s.attaches,
 		OutSeq: s.head, OutAcked: s.acked, OutBytes: s.bytes, StdinOff: s.stdinOff,
+		CurrentTool: s.hbTool, ToolCallID: s.hbToolID, ToolElapsedMS: s.hbElapsedMS,
+		WaitingToken: s.hbWaiting, HeartbeatAt: s.hbAt,
 	}
 	if s.att == nil && !s.detachedAt.IsZero() && !s.destroyed {
 		d := now.Sub(s.detachedAt)
@@ -1286,6 +1295,13 @@ func (s *Server) serve(sess *session, a *attachment, idle, pingEvery time.Durati
 			}
 		case proto.TypeHeartbeat:
 			if hb, err := proto.ParseHeartbeat(f.Data); err == nil {
+				if hb.ToolCallID != "" || hb.CurrentTool != "" || hb.ToolElapsedMS != 0 || hb.WaitingToken != "" {
+					sess.mu.Lock()
+					sess.hbTool, sess.hbToolID = hb.CurrentTool, hb.ToolCallID
+					sess.hbElapsedMS, sess.hbWaiting = hb.ToolElapsedMS, hb.WaitingToken
+					sess.hbAt = time.Now().UnixMilli()
+					sess.mu.Unlock()
+				}
 				_ = a.write(proto.HeartbeatFrame(proto.Heartbeat{TS: hb.TS, RTT: time.Now().UnixNano() - hb.TS}))
 			}
 		}

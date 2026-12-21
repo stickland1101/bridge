@@ -142,6 +142,9 @@ type Config struct {
 	// 节拍，且由调用方保证单飞与失败退避（不另起 watcher）。回调在保活
 	// 协程里同步执行，实现必须立即返回，不能阻塞心跳。
 	OnHeartbeat func()
+	// HeartbeatState 在每次应用层心跳发送前同步调用，返回工具/进展扩展字段
+	//（7414 帧）。可为 nil；同样必须立即返回，不能阻塞心跳。
+	HeartbeatState func() proto.Heartbeat
 	// Retain limits sent stdin history for peers without live stdin ACKs.
 	// With ACKs, Input's capacity bounds upstream reads and the ACK sets its base.
 	Retain int
@@ -1056,7 +1059,15 @@ func (p *pump) startKeepalive(bg *sync.WaitGroup, done chan struct{}, ctx contex
 					return
 				}
 				if appHeartbeat {
-					if err := c.write(proto.HeartbeatFrame(proto.Heartbeat{TS: time.Now().UnixNano()})); err != nil {
+					hb := proto.Heartbeat{TS: time.Now().UnixNano()}
+					if cfg.HeartbeatState != nil {
+						if ext := cfg.HeartbeatState(); ext.ToolCallID != "" || ext.CurrentTool != "" ||
+							ext.ToolElapsedMS != 0 || ext.WaitingToken != "" || ext.Progress {
+							hb.ToolCallID, hb.CurrentTool = ext.ToolCallID, ext.CurrentTool
+							hb.ToolElapsedMS, hb.WaitingToken, hb.Progress = ext.ToolElapsedMS, ext.WaitingToken, ext.Progress
+						}
+					}
+					if err := c.write(proto.HeartbeatFrame(hb)); err != nil {
 						p.noteWriteErr(err)
 						ws.Close()
 						return

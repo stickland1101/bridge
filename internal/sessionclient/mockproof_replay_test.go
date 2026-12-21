@@ -87,7 +87,9 @@ func TestMockProofReplay(t *testing.T) {
 				Code int `json:"code"`
 			} `json:"error"`
 		}
-		if json.Unmarshal([]byte(l), &o) != nil { continue }
+		if json.Unmarshal([]byte(l), &o) != nil {
+			continue
+		}
 		if o.Result != nil || (o.Error != nil && o.Error.Code != 0) {
 			settlements = append(settlements, fmt.Sprintf("id=%v stop=%v code=%v", o.ID, o.Result, o.Error))
 		}

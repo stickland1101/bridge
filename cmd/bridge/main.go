@@ -72,6 +72,8 @@ func main() {
 		cmdLaneq(os.Args[2:])
 	case "lane-ledger", "lanelledger", "ledger":
 		cmdLaneLedger(os.Args[2:])
+	case "tool-watchdog", "toolwatch":
+		cmdToolWatchdog(os.Args[2:])
 	case "db":
 		cmdDB(os.Args[2:])
 	case "backtest":

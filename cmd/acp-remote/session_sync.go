@@ -585,7 +585,23 @@ func (r *acpRunner) sessionEvent(kind, detail string, fail bool) {
 	if kind == "" {
 		kind = sessionlog.KindHeartbeat
 	}
+	if kind == sessionlog.KindHeartbeat {
+		r.sesslog.EmitHeartbeat(r.currentBackend(nil, -1), detail, r.heartbeatLogState())
+		return
+	}
 	r.sesslog.Emit(kind, r.currentBackend(nil, -1), detail, 0, fail)
+}
+
+// heartbeatLogState 把 runner 当前的未闭合工具状态带进 sessionlog 心跳。
+func (r *acpRunner) heartbeatLogState() sessionlog.HeartbeatState {
+	if r == nil || r.turnRetry == nil {
+		return sessionlog.HeartbeatState{}
+	}
+	tool, id, elapsed, waiting, progress := r.turnRetry.HeartbeatFields()
+	return sessionlog.HeartbeatState{
+		ToolCallID: id, CurrentTool: tool, ToolElapsedMS: elapsed,
+		WaitingToken: waiting, Progress: progress,
+	}
 }
 
 // emitEndOnce 写 KindEnd 恰好一次（同一 acp-remote 调用内）。dash 会话

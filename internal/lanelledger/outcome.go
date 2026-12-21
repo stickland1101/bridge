@@ -302,9 +302,24 @@ func ancestorOf(ctx context.Context, lane Lane, old, new string, timeout time.Du
 // mutates the lane or queue. Remote proof is cached by branch+checked_at for
 // CacheTTL (default 10m) so a repeated pass does not repeat ls-remote.
 func (l *Ledger) RecordOutcome(ctx context.Context, laneID string, opts OutcomeOptions) (Outcome, error) {
+	return l.recordOutcome(ctx, laneID, "", opts)
+}
+
+// RecordOutcomeWithState is RecordOutcome with an in-memory state override
+// for classification only. It never mutates the lanes or lane_queue tables;
+// watchdog dead-reclaim uses it to classify a connection-dead lane as zombie
+// while preserving 7512's single outcome taxonomy and cache behavior.
+func (l *Ledger) RecordOutcomeWithState(ctx context.Context, laneID, stateOverride string, opts OutcomeOptions) (Outcome, error) {
+	return l.recordOutcome(ctx, laneID, stateOverride, opts)
+}
+
+func (l *Ledger) recordOutcome(ctx context.Context, laneID, stateOverride string, opts OutcomeOptions) (Outcome, error) {
 	lane, err := l.Get(ctx, laneID)
 	if err != nil {
 		return Outcome{}, err
+	}
+	if canonical := CanonicalState(stateOverride); canonical != "" {
+		lane.State = canonical
 	}
 	now := opts.Now
 	if now.IsZero() {

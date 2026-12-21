@@ -26,6 +26,13 @@ type SessionInfo struct {
 
 	ExitCode *int `json:"exit_code,omitempty"` // EXITED 时给出
 	QueuePos int  `json:"queue_pos,omitempty"` // QUEUED 时的排队位置
+
+	// 最近一次应用层心跳携带的工具状态（7414 帧扩展）。旧客户端不发时为空。
+	CurrentTool   string `json:"current_tool,omitempty"`
+	ToolCallID    string `json:"tool_call_id,omitempty"`
+	ToolElapsedMS int64  `json:"tool_elapsed_ms,omitempty"`
+	WaitingToken  string `json:"waiting_token,omitempty"`
+	HeartbeatAt   int64  `json:"heartbeat_at,omitempty"` // unix ms
 }
 
 // Sessions 是 GET /v1/sessions 的响应。
