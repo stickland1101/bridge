@@ -3,7 +3,7 @@
 - Lane: `fix/resource-profiles-record4-20261221`
 - Marker: `RESOURCE-PROFILES-RECORD4-DONE`
 - Baseline: `53f7c50853d79db53b334b8c034315c16dfea26e` (`main` before this lane)
-- Branch head (this delivery): `da807bb` (pushed to origin; further commits may advance the head)
+- Branch commits: `298aa35`（checkpoint）→ `da807bb`（实现）→ `e89409f`（报告证据）→ 本证据补录提交（最终头以结算 `ls-remote` 为准）
 - Status: 实现完成，**零行为变化**（仅新增观察表/新包/新 CLI，不接准入、调度、派发、dash 消费）
 - 隔离工作区：`/tmp/lane-profiles4-1933/bridge`（经 broker URL 隔离 clone，避免共享 `/work/bridge` 被其他 lane checkout 干扰）
 
@@ -58,6 +58,11 @@
 - OOM 删失专项：`go test ./internal/resprofile -run TestMaterializeSamplesRecomputableAndOOMPrecedence -count=1 -v` → `PASS`，`RC=0`
   （OOM 样本使 `censored=true`、`censor_reason` 含 `oom_kill_detected`、`accepted_n` 不计入该样本）。
 - `go vet ./internal/resprofile ./internal/bridgedb ./internal/procsample ./cmd/bridge` → 无输出，`RC=0`。
+- 整树门（隔离既有环境失败后）：`go test -skip "^TestEnvPairsForSessionTmpFallback$" ./...` → 全部包 `ok`/无测试文件，`RC=0`
+  （日志 `/tmp/lane-profiles4-1933/go-test-all.log`，`go-test-all.rc=0`）。
+- 既有环境失败原样复现（非本分支改动）：`go test ./cmd/acp-remote -run "^TestEnvPairsForSessionTmpFallback$" -count=1` → `RC=1`，
+  输出 `回退环境 = []string{"A=1", "TMPDIR=/tmp/.pi/agent/sessions/tmp", "BRIDGE_SESSION_TMP=/tmp/.pi/agent/sessions/tmp"}, want []string{"A=1", "TMPDIR=/tmp"}`；
+  `git diff --name-only 53f7c50..HEAD -- cmd/acp-remote` 为空（本分支未改该包）。
 
 ### 模块冒烟（真实启动/关键路径/真实接口调用，非纯报告）
 
@@ -109,6 +114,7 @@ go run ./cmd/bridge-schema replay --db /tmp/lane-profiles4-1933/smoke/replay.db 
 | OOM 删失 | PASS | `TestMaterializeSamplesRecomputableAndOOMPrecedence` + cgroup memory.events 解析 |
 | 查询 CLI | PASS | `query`/`samples` 真实调用 rc=0 |
 | 15 分钟 checkpoint | PASS | 11:46 推 `298aa35`；12:2x 推 `da807bb`（均在 30 分钟内） |
+| 整树门 | PASS（隔离既知环境失败） | `go test -skip "^TestEnvPairsForSessionTmpFallback$" ./...` rc=0；失败项在基线代码同样存在，未改 `cmd/acp-remote` |
 | 仅推本支，不合 beta/main，不部署 | PASS | 未操作 beta/main/发布 |
 
 ## 全流程节（资源/缺失处理/欠账）
