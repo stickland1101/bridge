@@ -147,6 +147,9 @@ func cmdLaneq(args []string) {
 	settleBlockedGrace := fs.Duration("settle-blocked-grace", envDuration("BRIDGE_LANE_SETTLE_BLOCKED_GRACE", lanequeue.DefaultSettleBlockedGrace), "serve: blocked inbox 宽限期，超期转 unknown")
 	settleTailBytes := fs.Int64("settle-tail-bytes", envInt64("BRIDGE_LANE_SETTLE_TAIL_BYTES", lanequeue.DefaultSettleTailBytes), "serve: 单次转录尾部读取上限")
 	settleMaxTickets := fs.Int("settle-max-tickets", int(envInt64("BRIDGE_LANE_SETTLE_MAX_TICKETS", int64(lanequeue.DefaultSettleMaxTickets))), "serve: 每 tick 最多结算多少 dispatched 票（0=不限）")
+	settleAutoContinue := fs.Bool("settle-auto-continue", envBool("BRIDGE_LANE_SETTLE_AUTO_CONTINUE", true), "serve: 空/短/重复 end_turn 主动续跑（带 checkpoint/未推提醒），有上限")
+	settleContinueLimit := fs.Int("settle-continue-limit", int(envInt64("BRIDGE_LANE_SETTLE_CONTINUE_LIMIT", int64(lanequeue.DefaultSettleContinueLimit))), "serve: 单票最多续跑次数（<=0 用默认值）")
+	settleContinueBackoff := fs.Duration("settle-continue-backoff", envDuration("BRIDGE_LANE_SETTLE_CONTINUE_BACKOFF", lanequeue.DefaultSettleContinueBackoff), "serve: 续跑重派退避")
 
 	flagArgs, rest := splitFlags(args, "json", "quiet", "once", "poll", "sink-paused")
 	fs.Parse(flagArgs)
@@ -192,14 +195,17 @@ func cmdLaneq(args []string) {
 			*retryBackoff, *maxBatch, *configPath, *jsonOut, *quiet,
 			*inboxRoot, *inboxWatermark, *inboxDebounce,
 			*settleEnabled, lanequeue.SettleConfig{
-				TranscriptsDir: *settleTranscripts,
-				InboxRoot:      *inboxRoot,
-				SettleAfter:    *settleAfter,
-				ZombieAfter:    *settleZombie,
-				SpawnAfter:     *settleSpawn,
-				BlockedGrace:   *settleBlockedGrace,
-				TailBytes:      *settleTailBytes,
-				MaxTickets:     *settleMaxTickets,
+				TranscriptsDir:  *settleTranscripts,
+				InboxRoot:       *inboxRoot,
+				SettleAfter:     *settleAfter,
+				ZombieAfter:     *settleZombie,
+				SpawnAfter:      *settleSpawn,
+				BlockedGrace:    *settleBlockedGrace,
+				TailBytes:       *settleTailBytes,
+				MaxTickets:      *settleMaxTickets,
+				AutoContinue:    *settleAutoContinue,
+				ContinueLimit:   *settleContinueLimit,
+				ContinueBackoff: *settleContinueBackoff,
 			})
 	case "inbox-wake":
 		laneqInboxWake(rest, *inboxRoot, *inboxWatermark, *inboxDebounce, *inboxPoll, *jsonOut)
@@ -246,6 +252,7 @@ serve    [-once] [-interval 3s] [-dispatch-url URL] [-dispatch-token-env ENV]
          [-settle-after 10m] [-settle-zombie-after 90m]
          [-settle-spawn-after 15m] [-settle-blocked-grace 60m]
          [-settle-tail-bytes 262144] [-settle-max-tickets 0]
+        [-settle-auto-continue=true] [-settle-continue-limit 2] [-settle-continue-backoff 30s]
 inbox-wake [-poll] [-json] [-inbox-root DIR] [-inbox-watermark FILE] [-inbox-debounce 60s]
          只读查看 lane inbox 唤醒状态（水位/最近事件/待唤醒）；-poll 执行一次轮询并落盘水位
 serve 的 -settle 在每次 tick 用 inbox+转录证据自动终结 dispatched 票据；pause 只停派发不停结算。
@@ -649,8 +656,8 @@ func laneqServe(dbPath, ledgerPath string, maxDepth, maxBacktestDepth, maxAttemp
 			fmt.Printf("tick: dispatched=%d requeued=%d failed=%d expired=%d reclaimed=%d recovered=%d free_slots=%d\n",
 				len(res.Dispatched), res.Requeued, res.Failed, res.Expired, res.Reclaimed, res.Recovered, res.FreeSlots)
 			if st := res.Settle; st != nil {
-				fmt.Printf("settle: scanned=%d completed=%d failed=%d unknown=%d baseline=%d live=%d annotated=%d\n",
-					st.Scanned, st.Completed, st.Failed, st.Unknown, st.Baseline, st.Live, st.Annotated)
+				fmt.Printf("settle: scanned=%d completed=%d failed=%d unknown=%d baseline=%d live=%d annotated=%d continued=%d shadowed=%d\n",
+					st.Scanned, st.Completed, st.Failed, st.Unknown, st.Baseline, st.Live, st.Annotated, st.Continued, st.Shadowed)
 				for _, d := range st.Details {
 					fmt.Printf("  settle: %s %s %s tail=%s bytes=%d %s\n",
 						d.TicketID, d.Outcome, d.Kind, dashOr(d.Tail), d.Bytes, d.Detail)

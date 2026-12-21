@@ -48,6 +48,18 @@ const (
 	// miss. A dispatch can create a new transcript right after the index was
 	// built; without a miss refresh it would stay invisible until the TTL.
 	settleTranscriptMissRefresh = 5 * time.Second
+	// DefaultSettleContinueLimit bounds how many times the settlement gate may
+	// re-dispatch a silent/empty end_turn before it becomes terminal. Two
+	// continues is enough to recover a washed stopReason without burning a
+	// lane indefinitely.
+	DefaultSettleContinueLimit = 2
+	// DefaultSettleContinueBackoff keeps a continue from hot-looping.
+	DefaultSettleContinueBackoff = 30 * time.Second
+	// settleShortTextThreshold is the "no substantive answer" bound: below
+	// 100 chars a turn is empty/short unless it carries an explicit marker.
+	// 100-500 is the observed normal short-settlement band and must never be
+	// auto-continued.
+	settleShortTextThreshold = 100
 )
 
 // SettleConfig controls the dispatched-ticket settlement detector. Zero
@@ -61,7 +73,14 @@ type SettleConfig struct {
 	BlockedGrace   time.Duration
 	TailBytes      int64
 	MaxTickets     int
-	Now            func() time.Time
+	// AutoContinue turns a silent/empty end_turn into another dispatch with a
+	// checkpoint/unpushed reminder instead of an immediate terminal. Off by
+	// default so unit fixtures keep the old terminal semantics; serve enables
+	// it explicitly.
+	AutoContinue    bool
+	ContinueLimit   int
+	ContinueBackoff time.Duration
+	Now             func() time.Time
 }
 
 // SettleDecision is one auditable settlement judgement (terminal or not).
@@ -86,6 +105,8 @@ type SettleResult struct {
 	Annotated int              `json:"annotated,omitempty"`
 	Baseline  int              `json:"baseline,omitempty"`
 	Live      int              `json:"live,omitempty"`
+	Continued int              `json:"continued,omitempty"`
+	Shadowed  int              `json:"shadowed,omitempty"`
 	Details   []SettleDecision `json:"details,omitempty"`
 	Errors    []string         `json:"errors,omitempty"`
 }
@@ -188,12 +209,19 @@ func (st *Settler) Run(ctx context.Context) (SettleResult, error) {
 			res.Completed++
 		case "failed":
 			res.Failed++
+			if dec.Kind == "silent_continue_exhausted" {
+				res.Shadowed++
+			}
 		case "unknown":
 			res.Unknown++
 		case "baseline":
 			res.Baseline++
 		case "live":
 			res.Live++
+		case "continue":
+			res.Continued++
+		case "shadow":
+			res.Shadowed++
 		}
 		if strings.HasPrefix(dec.Kind, "binding_") {
 			res.Annotated++
@@ -299,6 +327,11 @@ func (st *Settler) settleTicket(ctx context.Context, tk Ticket) (*SettleDecision
 	inboxDone := inb.Found && inb.Kind == "done"
 	inboxBlocked := inb.Found && inb.Kind == "blocked"
 
+	if hasTranscript && tail.HasTurnEnd && !tail.TurnStale && st.cfg.AutoContinue {
+		if dec, err := st.continueSilent(ctx, tk, inb, tail, size, stopped, inboxDone); dec != nil || err != nil {
+			return dec, err
+		}
+	}
 	if hasTranscript && tail.HasTurnEnd && tail.Turn.Silent {
 		if inboxDone || stopped >= st.settleAfter() {
 			source := "transcript"
@@ -452,6 +485,8 @@ type inboxEvidence struct {
 	Seq        int
 	MTime      time.Time
 	ExternalID string
+	Branch     string
+	Marker     string
 	Path       string
 }
 
@@ -487,18 +522,22 @@ func (st *Settler) readInbox(laneID string) inboxEvidence {
 			continue
 		}
 		path := filepath.Join(dir, ent.Name())
-		external := ""
+		external, branch, marker := "", "", ""
 		if payload, rerr := os.ReadFile(path); rerr == nil {
 			var ev struct {
 				ExternalID string `json:"external_id"`
+				Branch     string `json:"branch"`
+				Marker     string `json:"marker"`
 			}
 			if json.Unmarshal(payload, &ev) == nil {
 				external = strings.TrimSpace(ev.ExternalID)
+				branch = strings.TrimSpace(ev.Branch)
+				marker = strings.TrimSpace(ev.Marker)
 			}
 		}
 		best = inboxEvidence{
 			Found: true, Kind: m[2], Seq: seq, MTime: info.ModTime(),
-			ExternalID: external, Path: path,
+			ExternalID: external, Branch: branch, Marker: marker, Path: path,
 		}
 	}
 	return best
@@ -518,11 +557,16 @@ type transcriptRecord struct {
 	Params struct {
 		Update struct {
 			SessionUpdate string `json:"sessionUpdate"`
+			ToolName      string `json:"toolName"`
+			Content       struct {
+				Text string `json:"text"`
+			} `json:"content"`
 		} `json:"update"`
 	} `json:"params"`
 	P struct {
 		SessionUpdate string `json:"sessionUpdate"`
 		StopReason    string `json:"stopReason"`
+		ToolName      string `json:"toolName"`
 		Content       struct {
 			Text string `json:"text"`
 		} `json:"content"`
@@ -534,14 +578,27 @@ type turnEvidence struct {
 	HasTool       bool
 	TextAfterTool int
 	Text          int
+	HasMarker     bool
+	Repeated      bool
 	Silent        bool
 	Normal        bool
+
+	// private accumulation for marker/repetition detection (bounded).
+	seenText   string
+	lastChunk  string
+	sameChunks int
+	lastTool   string
+	sameTools  int
 }
 
 type transcriptTail struct {
 	Kind       string
 	HasTurnEnd bool
-	Turn       turnEvidence
+	// TurnStale is set when a new turn started after the last turn_end (agent
+	// text/tool activity). Trailing usage/metadata does not make it stale: the
+	// criterion is "last turn_end", not "turn_end is the last event".
+	TurnStale bool
+	Turn      turnEvidence
 }
 
 func (r transcriptRecord) normalizedKind() string {
@@ -578,6 +635,25 @@ func (r transcriptRecord) normalizedKind() string {
 	return k
 }
 
+func (r transcriptRecord) agentText() string {
+	if v := r.P.Content.Text; v != "" {
+		return v
+	}
+	return r.Params.Update.Content.Text
+}
+
+func (r transcriptRecord) toolName() string {
+	if v := strings.TrimSpace(r.P.ToolName); v != "" {
+		return v
+	}
+	return strings.TrimSpace(r.Params.Update.ToolName)
+}
+
+// settleMarkerRe matches the project's completion markers (e.g.
+// SILENT-AUTORETRY-REDACTION-DONE). A lowercase "done" is not a marker: the
+// gate stays conservative and may continue once more rather than close early.
+var settleMarkerRe = regexp.MustCompile(`(?i)\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,}-DONE\b`)
+
 func (r transcriptRecord) stopReason() string {
 	if v := strings.TrimSpace(r.P.StopReason); v != "" {
 		return v
@@ -611,6 +687,143 @@ func (t turnEvidence) silentLength() bool {
 func (t turnEvidence) normalEnd() bool {
 	sr := strings.ToLower(strings.TrimSpace(t.StopReason))
 	return sr == "end_turn" && !t.silentLength()
+}
+
+// emptyEndTurn is the 6015 gap: end_turn with no substantive answer (<100
+// chars) and no completion marker. stopReason=length is handled separately.
+func (t turnEvidence) emptyEndTurn() bool {
+	sr := strings.ToLower(strings.TrimSpace(t.StopReason))
+	return sr == "end_turn" && t.Text < settleShortTextThreshold && !t.HasMarker
+}
+
+func (t *turnEvidence) addText(s string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return
+	}
+	n := len(s)
+	t.Text += n
+	if len(t.seenText) < 4096 {
+		t.seenText += s
+		if len(t.seenText) > 4096 {
+			t.seenText = t.seenText[:4096]
+		}
+	}
+	if t.HasTool {
+		t.TextAfterTool += n
+	}
+	if s == t.lastChunk {
+		t.sameChunks++
+	} else {
+		t.lastChunk, t.sameChunks = s, 1
+	}
+	if t.sameChunks >= 3 {
+		t.Repeated = true
+	}
+}
+
+// continueLimit resolves the configured cap. A non-positive value keeps the
+// safe default instead of "unlimited": a silent lane must not spin forever.
+func (st *Settler) continueLimit() int {
+	if st.cfg.ContinueLimit > 0 {
+		return st.cfg.ContinueLimit
+	}
+	return DefaultSettleContinueLimit
+}
+
+func (st *Settler) continueBackoff() time.Duration {
+	if st.cfg.ContinueBackoff > 0 {
+		return st.cfg.ContinueBackoff
+	}
+	return DefaultSettleContinueBackoff
+}
+
+func (st *Settler) continueCount(ctx context.Context, ticketID string) int {
+	events, err := st.store.Events(ctx, ticketID)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range events {
+		if e.Kind == "settle_continue" {
+			n++
+		}
+	}
+	return n
+}
+
+func settleContinuePrompt(t turnEvidence) string {
+	if t.Repeated {
+		return "检测到重复循环：连续多轮输出了相同内容或反复调用同一个工具。\n" +
+			"请立即停止重复，换一种方法；不要重头再来。\n" +
+			"1. 先 checkpoint：git status 检查当前分支，已完成的改动先提交并 push（未推送的分支不要丢）；\n" +
+			"2. 用 rg 定位、只读小片段，禁止整文件读取；\n" +
+			"3. 把剩余工作拆成小块，每完成一块就 checkpoint 并说明下一步。"
+	}
+	return "上一个 turn 在没有完成标记的情况下提前 end_turn（实质文本 <100 字）。请继续，不要从头重做。\n" +
+		"1. 先 checkpoint：git status 检查当前分支，已完成的改动先提交并 push（未推送的分支不要丢）；\n" +
+		"2. 用 rg 定位、只读小片段，禁止整文件读取；\n" +
+		"3. 把剩余工作拆成小块，每完成一块就 checkpoint，并在最后给出明确的完成 marker。"
+}
+
+// continueSilent is the active-retry arm of the settlement gate. It only acts
+// when the last turn_end is empty/short (or a repeated loop) and the lane has
+// not reported a pushed branch. After the cap it records a shadow resplit
+// proposal and terminates as silent; it never re-dispatches a full-size ticket
+// again.
+func (st *Settler) continueSilent(ctx context.Context, tk Ticket, inb inboxEvidence, tail transcriptTail, size int64, stopped time.Duration, inboxDone bool) (*SettleDecision, error) {
+	turn := tail.Turn
+	if !turn.emptyEndTurn() && !turn.Repeated {
+		return nil, nil
+	}
+	if inboxDone && strings.TrimSpace(inb.Branch) != "" {
+		return st.terminate(ctx, tk,
+			"completed", "inbox+transcript",
+			fmt.Sprintf("source=inbox+transcript seq=%d branch=%s marker=%s silent_turn text=%d; pushed branch is stronger than the tail",
+				inb.Seq, inb.Branch, inb.Marker, turn.Text),
+			tail.Kind, size)
+	}
+	continues := st.continueCount(ctx, tk.TicketID)
+	limit := st.continueLimit()
+	if continues < limit {
+		reason := fmt.Sprintf("silent end_turn continue %d/%d text=%d marker=%t repeated=%t",
+			continues+1, limit, turn.Text, turn.HasMarker, turn.Repeated)
+		if _, err := st.store.RequeueContinueFenced(ctx, tk.TicketID, tk.Epoch, reason, settleContinuePrompt(turn), st.continueBackoff()); err != nil {
+			return nil, err
+		}
+		return &SettleDecision{
+			TicketID: tk.TicketID, DispatchID: tk.DispatchID, LaneID: tk.LaneID, ExternalID: tk.ExternalID,
+			Outcome: "continue", Kind: "silent_continue", Tail: tail.Kind, Bytes: size,
+			Detail: fmt.Sprintf("%s stopped=%s", reason, stopped.Round(time.Second)),
+		}, nil
+	}
+	shadow := fmt.Sprintf("shadow=true dispatched=false continues=%d limit=%d text=%d repeated=%t stop=%q",
+		continues, limit, turn.Text, turn.Repeated, strings.TrimSpace(turn.StopReason))
+	if _, err := st.store.noteSettlementEvent(ctx, tk, "settle_shadow_resplit", shadow); err != nil {
+		return nil, err
+	}
+	return st.terminate(ctx, tk,
+		"failed", "silent_continue_exhausted",
+		fmt.Sprintf("silent after %d continues (limit=%d) text=%d marker=%t repeated=%t; shadow resplit recorded, no automatic redispatch",
+			continues, limit, turn.Text, turn.HasMarker, turn.Repeated),
+		tail.Kind, size)
+}
+
+func (t *turnEvidence) addTool(name string) {
+	t.HasTool = true
+	t.TextAfterTool = 0
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "tool"
+	}
+	if name == t.lastTool {
+		t.sameTools++
+	} else {
+		t.lastTool, t.sameTools = name, 1
+	}
+	if t.sameTools >= 4 && t.Text == 0 {
+		t.Repeated = true
+	}
 }
 
 // readTranscriptTail reads at most max bytes from the end of path. The first
@@ -656,20 +869,26 @@ func readTranscriptTail(path string, max int64) (transcriptTail, error) {
 			// Usage does not start or end a turn; ignore for liveness.
 		case kind == "turn_end":
 			cur.StopReason = rec.stopReason()
+			cur.HasMarker = settleMarkerRe.MatchString(cur.seenText)
 			cur.Silent = cur.silentLength()
 			cur.Normal = cur.normalEnd()
 			out.HasTurnEnd = true
 			out.Turn = cur
+			out.TurnStale = false
 			cur = turnEvidence{}
 		case isToolCall(kind):
-			cur.HasTool = true
-			cur.TextAfterTool = 0
+			if out.HasTurnEnd {
+				out.TurnStale = true
+			}
+			cur.addTool(rec.toolName())
 		case isAgentText(kind):
-			n := len(strings.TrimSpace(rec.P.Content.Text))
-			if cur.HasTool {
-				cur.TextAfterTool += n
-			} else {
-				cur.Text += n
+			if out.HasTurnEnd {
+				out.TurnStale = true
+			}
+			cur.addText(rec.agentText())
+		case kind == "turn_start" || kind == "message_start":
+			if out.HasTurnEnd {
+				out.TurnStale = true
 			}
 		}
 		if kind != "" && !isUsageOnly(kind, rec) {

@@ -222,3 +222,54 @@ func TestTranscriptArchiveLimit(t *testing.T) {
 		t.Fatalf("status = %+v", st)
 	}
 }
+
+func TestTranscriptArchiveRedactsUserinfoAndCapability(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "acp-transcripts")
+	index := filepath.Join(dir, "index.jsonl")
+	status := filepath.Join(dir, "status.json")
+	old := time.Now().Add(-4 * 24 * time.Hour)
+	content := strings.Join([]string{
+		`{"k":"turn_start"}`,
+		`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"clone https://user:supersecret@code.stickland.top/v1/cred/v1/git/git/github/o/r.git"}}}`,
+		`{"k":"update","p":{"sessionUpdate":"tool_call","toolName":"bash","rawInput":{"command":"git push https://x-access-token:cbt_abcdefgh12345678@code.stickland.top/v1/git/o/r.git"}}}`,
+		`{"k":"turn_end","p":{"stopReason":"end_turn"}}`,
+	}, "\n") + "\n"
+	path := filepath.Join(root, "pi", "redact-me.jsonl")
+	writeArchiveFixture(t, path, content, old)
+
+	rc, out, errOut := runArchiveFixture(t, "-root", root, "-index", index, "-status", status, "-archive-after", "72h", "-settle", "0", "-apply")
+	if rc != 0 {
+		t.Fatalf("apply rc=%d stderr=%s out=%s", rc, errOut, out)
+	}
+	got := readGzipFixture(t, path+".gz")
+	for _, leak := range []string{"supersecret", "cbt_abcdefgh12345678", "/v1/git/o/r.git"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("archive leaked %q:\n%s", leak, got)
+		}
+	}
+	if !strings.Contains(got, "https://[redacted]@code.stickland.top/v1/cred/[redacted]") {
+		t.Fatalf("userinfo/capability path not redacted:\n%s", got)
+	}
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("line count = %d, want 4 (structure must be preserved)", len(lines))
+	}
+	for i, line := range lines {
+		var v map[string]any
+		if err := json.Unmarshal([]byte(line), &v); err != nil {
+			t.Fatalf("line %d is not JSON after redaction: %v\n%s", i, err, line)
+		}
+	}
+	rawStatus, err := os.ReadFile(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st transcriptArchiveStatus
+	if err := json.Unmarshal(rawStatus, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Redacted == 0 || st.Redactions["url-userinfo"] == 0 || st.Redactions["broker-capability-path"] == 0 {
+		t.Fatalf("status redaction accounting = %+v", st.Redactions)
+	}
+}

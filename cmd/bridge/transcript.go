@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/fsinfo"
+	"github.com/stickland1101/bridge/internal/transcriptredact"
 )
 
 // cmdTranscript 管理 ACP 转录归档。当前只有 archive 子命令：
@@ -73,23 +74,25 @@ type transcriptCandidate struct {
 }
 
 type transcriptArchiveIndexEntry struct {
-	V            int    `json:"v"`
-	Schema       string `json:"schema"`
-	TS           string `json:"ts"`
-	Day          string `json:"day"`
-	Action       string `json:"action"`
-	OriginalPath string `json:"original_path"`
-	ArchivePath  string `json:"archive_path"`
-	BytesIn      int64  `json:"bytes_in"`
-	BytesOut     int64  `json:"bytes_out"`
-	BytesSaved   int64  `json:"bytes_saved"`
-	SHA256       string `json:"sha256"`
-	ModTimeNS    int64  `json:"mtime_ns"`
-	AgeSeconds   int64  `json:"age_seconds"`
-	Agent        string `json:"agent,omitempty"`
-	ID           string `json:"id,omitempty"`
-	LastKind     string `json:"last_kind,omitempty"`
-	Codec        string `json:"codec"`
+	V            int            `json:"v"`
+	Schema       string         `json:"schema"`
+	TS           string         `json:"ts"`
+	Day          string         `json:"day"`
+	Action       string         `json:"action"`
+	OriginalPath string         `json:"original_path"`
+	ArchivePath  string         `json:"archive_path"`
+	BytesIn      int64          `json:"bytes_in"`
+	BytesOut     int64          `json:"bytes_out"`
+	BytesSaved   int64          `json:"bytes_saved"`
+	SHA256       string         `json:"sha256"`
+	ModTimeNS    int64          `json:"mtime_ns"`
+	AgeSeconds   int64          `json:"age_seconds"`
+	Agent        string         `json:"agent,omitempty"`
+	ID           string         `json:"id,omitempty"`
+	LastKind     string         `json:"last_kind,omitempty"`
+	Redacted     int            `json:"redacted,omitempty"`
+	Redactions   map[string]int `json:"redactions,omitempty"`
+	Codec        string         `json:"codec"`
 }
 
 type transcriptArchiveDay struct {
@@ -119,6 +122,8 @@ type transcriptArchiveStatus struct {
 	BytesOut      int64                           `json:"bytes_out"`
 	BytesSaved    int64                           `json:"bytes_saved"`
 	Ratio         float64                         `json:"ratio"`
+	Redacted      int                             `json:"redacted,omitempty"`
+	Redactions    map[string]int                  `json:"redactions,omitempty"`
 	Skipped       map[string]int                  `json:"skipped,omitempty"`
 	Errors        int                             `json:"errors"`
 	Days          map[string]transcriptArchiveDay `json:"days,omitempty"`
@@ -129,6 +134,8 @@ type transcriptArchiveResult struct {
 	BytesOut int64
 	SHA256   string
 	Skipped  string
+	Redacted int
+	Reasons  map[string]int
 }
 
 func runTranscriptArchive(args []string, stdout, stderr io.Writer) int {
@@ -143,6 +150,7 @@ func runTranscriptArchive(args []string, stdout, stderr io.Writer) int {
 	apply := fs.Bool("apply", false, "真正压缩；默认 dry-run")
 	dryRun := fs.Bool("dry-run", true, "显式 dry-run（默认；与 -apply 互斥）")
 	codec := fs.String("codec", "gzip", "压缩编码（当前支持 gzip）")
+	redact := fs.Bool("redact", true, "写入归档前抹掉 URL userinfo 与 broker capability 段（默认开启）")
 	jsonOut := fs.Bool("json", false, "stdout 输出状态 JSON")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -212,6 +220,7 @@ func runTranscriptArchive(args []string, stdout, stderr io.Writer) int {
 		ArchiveAfterS: int64(archiveAfter.Seconds()),
 		SettleMS:      settle.Milliseconds(),
 		Days:          map[string]transcriptArchiveDay{},
+		Redactions:    map[string]int{},
 		Skipped:       map[string]int{},
 	}
 	code := 0
@@ -285,7 +294,7 @@ func runTranscriptArchive(args []string, stdout, stderr io.Writer) int {
 			}
 			continue
 		}
-		res, err := archiveTranscriptFile(c, *codec, indexPath)
+		res, err := archiveTranscriptFile(c, *codec, indexPath, *redact)
 		if err != nil {
 			st.Errors++
 			if !*jsonOut {
@@ -301,6 +310,10 @@ func runTranscriptArchive(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		st.Archived++
+		st.Redacted += res.Redacted
+		for reason, n := range res.Reasons {
+			st.Redactions[reason] += n
+		}
 		st.BytesIn += res.BytesIn
 		st.BytesOut += res.BytesOut
 		d := st.Days[c.Day]
@@ -504,7 +517,13 @@ func transcriptTailKind(path string) (kind string, settled bool, err error) {
 	return "", false, nil
 }
 
-func archiveTranscriptFile(c transcriptCandidate, codec, indexPath string) (transcriptArchiveResult, error) {
+// writerFunc adapts a closure to io.Writer; used to count source bytes while
+// the redactor streams them into the gzip writer.
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func archiveTranscriptFile(c transcriptCandidate, codec, indexPath string, redact bool) (transcriptArchiveResult, error) {
 	var res transcriptArchiveResult
 	src := c.Path
 	archivePath := src + ".gz"
@@ -542,7 +561,24 @@ func archiveTranscriptFile(c transcriptCandidate, codec, indexPath string) (tran
 	}
 	h := sha256.New()
 	zw := gzip.NewWriter(tmp)
-	n, copyErr := io.Copy(io.MultiWriter(zw, h), in)
+	var (
+		n        int64
+		written  int64
+		copyErr  error
+		redStats transcriptredact.Stats
+	)
+	if redact {
+		var srcBytes int64
+		counter := writerFunc(func(p []byte) (int, error) { srcBytes += int64(len(p)); return len(p), nil })
+		redStats, copyErr = transcriptredact.RedactReader(io.TeeReader(in, counter), io.MultiWriter(zw, h))
+		n = srcBytes
+		written = redStats.BytesOut
+		res.Redacted = redStats.Redacted
+		res.Reasons = redStats.Reasons
+	} else {
+		n, copyErr = io.Copy(io.MultiWriter(zw, h), in)
+		written = n
+	}
 	in.Close()
 	closeErr := zw.Close()
 	syncErr := tmp.Sync()
@@ -591,8 +627,8 @@ func archiveTranscriptFile(c transcriptCandidate, codec, indexPath string) (tran
 		return res, verifyErr
 	}
 	sum2 := hex.EncodeToString(h2.Sum(nil))
-	if n2 != n || sum2 != sum {
-		return res, fmt.Errorf("解压校验失败: size %d/%d sha %s/%s", n2, n, sum2, sum)
+	if n2 != written || sum2 != sum {
+		return res, fmt.Errorf("解压校验失败: size %d/%d sha %s/%s", n2, written, sum2, sum)
 	}
 
 	// 用 link 落位，绝不覆盖已存在的 .gz（rename 在 Unix 会覆盖）。
@@ -635,6 +671,7 @@ func archiveTranscriptFile(c transcriptCandidate, codec, indexPath string) (tran
 		SHA256: sum, ModTimeNS: before.ModTime().UnixNano(),
 		AgeSeconds: int64(time.Since(before.ModTime()).Seconds()),
 		Agent:      c.Agent, ID: c.ID, LastKind: c.LastKind, Codec: codec,
+		Redacted: res.Redacted, Redactions: res.Reasons,
 	}
 	if err := appendTranscriptArchiveIndex(indexPath, entry); err != nil {
 		return res, err

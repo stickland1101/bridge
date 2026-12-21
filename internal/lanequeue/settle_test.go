@@ -608,3 +608,249 @@ func TestEngineSettlesWhilePaused(t *testing.T) {
 		t.Fatalf("paused engine dispatched %d times, want 1", disp.calls)
 	}
 }
+
+// --- active continue (silent end_turn) --------------------------------------
+
+func newSettleContinueFixture(t *testing.T, limit int) (*Store, *time.Time, *Settler, string, string) {
+	t.Helper()
+	s, now := testStore(t, 10)
+	inboxRoot := t.TempDir()
+	trRoot := t.TempDir()
+	st := NewSettler(s, SettleConfig{
+		TranscriptsDir: trRoot,
+		InboxRoot:      inboxRoot,
+		SettleAfter:    10 * time.Minute,
+		ZombieAfter:    90 * time.Minute,
+		SpawnAfter:     15 * time.Minute,
+		BlockedGrace:   60 * time.Minute,
+		AutoContinue:   true,
+		ContinueLimit:  limit,
+		Now:            func() time.Time { return *now },
+	})
+	return s, now, st, inboxRoot, trRoot
+}
+
+func redispatchSettleTicket(t *testing.T, s *Store, now *time.Time, ticketID, externalID string) Ticket {
+	t.Helper()
+	*now = now.Add(time.Minute)
+	ctx := context.Background()
+	claimed, err := s.ClaimTicket(ctx, ticketID)
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimTicket(%s) = %+v, %v", ticketID, claimed, err)
+	}
+	tk, err := s.MarkDispatched(ctx, claimed.TicketID, "colab", externalID, "continue dispatch")
+	if err != nil {
+		t.Fatalf("MarkDispatched(%s): %v", ticketID, err)
+	}
+	return tk
+}
+
+func writeSettleInboxWithBranch(t *testing.T, root, lane, kind string, seq int, mt time.Time, externalID, branch, marker string) {
+	t.Helper()
+	dir := filepath.Join(root, lane)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%d-%s-%s.json", seq, kind, mt.UTC().Format("20060102T150405Z")))
+	payload := map[string]any{
+		"v": 1, "lane_id": lane, "external_id": externalID, "seq": seq,
+		"kind": kind, "ts": mt.UTC().Format(time.RFC3339),
+		"summary": kind + " fixture", "branch": branch, "marker": marker,
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mt, mt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func continueEventCount(t *testing.T, s *Store, ticketID string) int {
+	t.Helper()
+	events, err := s.Events(context.Background(), ticketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range events {
+		if e.Kind == "settle_continue" {
+			n++
+		}
+	}
+	return n
+}
+
+// FAIL_TO_PASS: four silent shapes must be actively continued instead of
+// terminalized, including a turn_end that is not the last event.
+func TestSettleAutoContinuesSilentTurnShapes(t *testing.T) {
+	short := strings.Repeat("x", 40)
+	cases := []struct {
+		name  string
+		lines []string
+	}{
+		{"empty", []string{
+			`{"k":"update","p":{"sessionUpdate":"tool_call","toolName":"bash"}}`,
+			`{"k":"turn_end","p":{"stopReason":"end_turn"}}`,
+		}},
+		{"short", []string{
+			`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"` + short + `"}}}`,
+			`{"k":"turn_end","p":{"stopReason":"end_turn"}}`,
+		}},
+		{"repeated", []string{
+			`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"same chunk"}}}`,
+			`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"same chunk"}}}`,
+			`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"same chunk"}}}`,
+			`{"k":"turn_end","p":{"stopReason":"end_turn"}}`,
+		}},
+		{"turn-end-not-last", []string{
+			`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"` + short + `"}}}`,
+			`{"k":"turn_end","p":{"stopReason":"end_turn"}}`,
+			`{"k":"usage_update","p":{"inputTokens":10}}`,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, now, st, _, tr := newSettleContinueFixture(t, 2)
+			tk := dispatchSettleTicket(t, s, "d-cont-"+tc.name, "lane-cont-"+tc.name, "ext-cont-"+tc.name)
+			*now = now.Add(20 * time.Minute)
+			writeSettleTranscript(t, tr, "pi-remote", "ext-cont-"+tc.name, now.Add(-2*time.Minute), tc.lines...)
+
+			runSettle(t, st) // baseline
+			res := runSettle(t, st)
+			if res.Continued != 1 {
+				t.Fatalf("continued = %d, want 1 (%+v)", res.Continued, res)
+			}
+			got := settleTicket(t, s, tk.TicketID)
+			if got.State != StateQueued {
+				t.Fatalf("state = %s, want queued", got.State)
+			}
+			if !strings.Contains(got.Prompt, "checkpoint") || !strings.Contains(got.Prompt, "未推送") {
+				t.Fatalf("continue prompt missing checkpoint/unpushed reminder:\n%s", got.Prompt)
+			}
+			if n := continueEventCount(t, s, tk.TicketID); n != 1 {
+				t.Fatalf("settle_continue events = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// FAIL_TO_PASS: after the cap the gate records a shadow resplit proposal and
+// terminates silent; it must not keep re-dispatching.
+func TestSettleAutoContinueCapThenShadowSilent(t *testing.T) {
+	s, now, st, _, tr := newSettleContinueFixture(t, 1)
+	tk := dispatchSettleTicket(t, s, "d-cont-cap", "lane-cont-cap", "ext-cont-cap")
+	*now = now.Add(20 * time.Minute)
+	writeSettleTranscript(t, tr, "pi-remote", "ext-cont-cap", now.Add(-2*time.Minute),
+		`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"too short"}}}`,
+		`{"k":"turn_end","p":{"stopReason":"end_turn"}}`)
+
+	runSettle(t, st)
+	if res := runSettle(t, st); res.Continued != 1 {
+		t.Fatalf("first continue missing: %+v", res)
+	}
+	redispatchSettleTicket(t, s, now, tk.TicketID, "ext-cont-cap")
+	runSettle(t, st) // baseline for the new epoch
+	res := runSettle(t, st)
+	if res.Failed != 1 {
+		t.Fatalf("failed = %d, want 1 (%+v)", res.Failed, res)
+	}
+	got := settleTicket(t, s, tk.TicketID)
+	if got.State != StateFailed {
+		t.Fatalf("state = %s, want failed", got.State)
+	}
+	details := strings.Join(settleEventDetails(t, s, tk.TicketID), "\n")
+	if !strings.Contains(details, "settle_shadow_resplit") || !strings.Contains(details, "shadow=true dispatched=false") {
+		t.Fatalf("shadow resplit evidence missing:\n%s", details)
+	}
+	if n := continueEventCount(t, s, tk.TicketID); n != 1 {
+		t.Fatalf("settle_continue events = %d, want 1 (cap)", n)
+	}
+}
+
+// PASS_TO_PASS: the observed 100-500 normal short settlement band must not be
+// continued even when the branch was never pushed.
+func TestSettleNormalShortSettlementNotContinued(t *testing.T) {
+	s, now, st, inbox, tr := newSettleContinueFixture(t, 2)
+	tk := dispatchSettleTicket(t, s, "d-normal-short", "lane-normal-short", "ext-normal-short")
+	*now = now.Add(20 * time.Minute)
+	writeSettleTranscript(t, tr, "pi-remote", "ext-normal-short", now.Add(-2*time.Minute),
+		`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"`+strings.Repeat("y", 180)+`"}}}`,
+		`{"k":"turn_end","p":{"stopReason":"end_turn"}}`)
+	writeSettleInbox(t, inbox, "lane-normal-short", "done", 1, now.Add(-time.Minute), "ext-normal-short")
+
+	runSettle(t, st)
+	res := runSettle(t, st)
+	if res.Completed != 1 || res.Continued != 0 {
+		t.Fatalf("res = %+v, want completed=1 continued=0", res)
+	}
+	if got := settleTicket(t, s, tk.TicketID); got.State != StateCompleted {
+		t.Fatalf("state = %s, want completed", got.State)
+	}
+	if n := continueEventCount(t, s, tk.TicketID); n != 0 {
+		t.Fatalf("normal short settlement was continued %d times", n)
+	}
+}
+
+func TestSettleMarkerShortTurnCompletes(t *testing.T) {
+	s, now, st, inbox, tr := newSettleContinueFixture(t, 2)
+	tk := dispatchSettleTicket(t, s, "d-marker", "lane-marker", "ext-marker")
+	*now = now.Add(20 * time.Minute)
+	writeSettleTranscript(t, tr, "pi-remote", "ext-marker", now.Add(-2*time.Minute),
+		`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"ok SILENT-AUTORETRY-REDACTION-DONE"}}}`,
+		`{"k":"turn_end","p":{"stopReason":"end_turn"}}`)
+	writeSettleInbox(t, inbox, "lane-marker", "done", 1, now.Add(-time.Minute), "ext-marker")
+
+	runSettle(t, st)
+	res := runSettle(t, st)
+	if res.Completed != 1 || res.Continued != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+	if got := settleTicket(t, s, tk.TicketID); got.State != StateCompleted {
+		t.Fatalf("state = %s, want completed", got.State)
+	}
+}
+
+func TestSettlePushedBranchShortTurnCompletes(t *testing.T) {
+	s, now, st, inbox, tr := newSettleContinueFixture(t, 2)
+	tk := dispatchSettleTicket(t, s, "d-pushed", "lane-pushed", "ext-pushed")
+	*now = now.Add(20 * time.Minute)
+	writeSettleTranscript(t, tr, "pi-remote", "ext-pushed", now.Add(-2*time.Minute),
+		`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"short but pushed"}}}`,
+		`{"k":"turn_end","p":{"stopReason":"end_turn"}}`)
+	writeSettleInboxWithBranch(t, inbox, "lane-pushed", "done", 1, now.Add(-time.Minute), "ext-pushed", "fix/pushed", "PUSHED-DONE")
+
+	runSettle(t, st)
+	res := runSettle(t, st)
+	if res.Completed != 1 || res.Continued != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+	if got := settleTicket(t, s, tk.TicketID); got.State != StateCompleted {
+		t.Fatalf("state = %s, want completed", got.State)
+	}
+}
+
+// Low false positive: two identical chunks are not a loop.
+func TestSettleTwoIdenticalChunksNotRepeated(t *testing.T) {
+	s, now, st, inbox, tr := newSettleContinueFixture(t, 2)
+	tk := dispatchSettleTicket(t, s, "d-two", "lane-two", "ext-two")
+	*now = now.Add(20 * time.Minute)
+	chunk := strings.Repeat("z", 60)
+	writeSettleTranscript(t, tr, "pi-remote", "ext-two", now.Add(-2*time.Minute),
+		`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"`+chunk+`"}}}`,
+		`{"k":"update","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"`+chunk+`"}}}`,
+		`{"k":"turn_end","p":{"stopReason":"end_turn"}}`)
+	writeSettleInbox(t, inbox, "lane-two", "done", 1, now.Add(-time.Minute), "ext-two")
+
+	runSettle(t, st)
+	res := runSettle(t, st)
+	if res.Completed != 1 || res.Continued != 0 {
+		t.Fatalf("two identical chunks must not be a loop: %+v", res)
+	}
+	if got := settleTicket(t, s, tk.TicketID); got.State != StateCompleted {
+		t.Fatalf("state = %s, want completed", got.State)
+	}
+}

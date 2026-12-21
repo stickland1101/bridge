@@ -1709,6 +1709,20 @@ func (s *Store) Requeue(ctx context.Context, ticketID, reason string, backoff ti
 // RequeueFenced requeues or fails a ticket only when epoch matches the
 // current fencing epoch.
 func (s *Store) RequeueFenced(ctx context.Context, ticketID string, epoch int64, reason string, backoff time.Duration, permanent bool) (Ticket, error) {
+	return s.requeueFenced(ctx, ticketID, epoch, reason, backoff, permanent, "")
+}
+
+// RequeueContinueFenced requeues a ticket with an appended continue prompt.
+// It is the settlement gate's active-retry path: the original prompt is kept,
+// the reminder is appended, and a settle_continue event records the attempt.
+func (s *Store) RequeueContinueFenced(ctx context.Context, ticketID string, epoch int64, reason, continuePrompt string, backoff time.Duration) (Ticket, error) {
+	if strings.TrimSpace(continuePrompt) == "" {
+		return Ticket{}, fmt.Errorf("%w: empty continue prompt", ErrInvalid)
+	}
+	return s.requeueFenced(ctx, ticketID, epoch, reason, backoff, false, continuePrompt)
+}
+
+func (s *Store) requeueFenced(ctx context.Context, ticketID string, epoch int64, reason string, backoff time.Duration, permanent bool, continuePrompt string) (Ticket, error) {
 	now := s.opts.Now()
 	nowMS := now.UnixMilli()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1755,16 +1769,30 @@ func (s *Store) RequeueFenced(ctx context.Context, ticketID string, epoch int64,
 			backoff = 0
 		}
 		next := now.Add(backoff).UnixMilli()
-		res, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=0,
-			next_attempt_at_ms=?, updated_at_ms=MAX(updated_at_ms+1,?), last_error=? WHERE ticket_id=? AND epoch=?`,
-			StateQueued, next, nowMS, reason, ticketID, epoch)
+		var (
+			res sql.Result
+			err error
+		)
+		eventKind := "requeued"
+		if continuePrompt != "" {
+			eventKind = "settle_continue"
+			res, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=0,
+				next_attempt_at_ms=?, updated_at_ms=MAX(updated_at_ms+1,?), last_error=?,
+				prompt=CASE WHEN prompt='' THEN ? ELSE prompt || char(10) || char(10) || ? END
+				WHERE ticket_id=? AND epoch=?`,
+				StateQueued, next, nowMS, reason, continuePrompt, continuePrompt, ticketID, epoch)
+		} else {
+			res, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?, granted_at_ms=0,
+				next_attempt_at_ms=?, updated_at_ms=MAX(updated_at_ms+1,?), last_error=? WHERE ticket_id=? AND epoch=?`,
+				StateQueued, next, nowMS, reason, ticketID, epoch)
+		}
 		if err != nil {
 			return Ticket{}, fmt.Errorf("lanequeue: requeue: %w", err)
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return Ticket{}, fmt.Errorf("%w: ticket=%s epoch=%d", ErrStaleEpoch, ticketID, epoch)
 		}
-		if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, "requeued", nowMS,
+		if err := insertEventTx(ctx, tx, t.TicketID, t.DispatchID, eventKind, nowMS,
 			fmt.Sprintf("epoch=%d backoff_ms=%d %s", epoch, backoff.Milliseconds(), reason)); err != nil {
 			return Ticket{}, err
 		}
