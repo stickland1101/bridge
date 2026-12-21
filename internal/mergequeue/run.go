@@ -287,6 +287,9 @@ func Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 		switch {
 		case perr != nil:
 			br.State, br.Class, br.Reason = StateBlocked, ClassEnvironment, "precheck error: "+perr.Error()
+		case pc.Status == branchcleanup.StatusPrecheckError:
+			// An unreadable remote is not proof that the branch is absent.
+			br.State, br.Class, br.Reason = StateBlocked, ClassEnvironment, "precheck could not read "+opts.Remote
 		case head == "":
 			br.State, br.Class, br.Reason = StateBlocked, "source-missing", "branch not advertised by "+opts.Remote
 		case !strings.HasPrefix(head, strings.ToLower(e.HeadSHA)) && !strings.HasPrefix(strings.ToLower(e.HeadSHA), head):
