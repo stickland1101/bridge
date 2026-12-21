@@ -1,0 +1,47 @@
+== date ==
+2026-12-21T14:11:28Z
+== bridge ls-remote target refs ==
+7bb058bfc0cedad05926c56ad8201cd08d8541c3	refs/heads/beta
+60f5be5ab536ae8fab91d8ec751282579476152b	refs/heads/fix/audit-machine-gate2-20261221
+993ff885328c0e013ce62f413c58e3512cfab603	refs/heads/fix/audit-sample-7571-7574-20261221
+d806e50a62778e778dc8cc5f3f7a74419d5da802	refs/heads/fix/audit-sample-7578-7595-20261221
+637966a7f1b53e2c336db8e05bad9facccdf60b9	refs/heads/fix/audit-sample-7587-7592-20261221
+53f7c50853d79db53b334b8c034315c16dfea26e	refs/heads/main
+bridge_rc=0
+== newapi ls-remote ==
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 522
+newapi_rc=128
+== okx ls-remote ==
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/okx.git/': The requested URL returned error: 403
+okx_rc=128
+== one-agent ls-remote ==
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/one-agent.git/': The requested URL returned error: 403
+one-agent_rc=128
+== colab-lab ls-remote ==
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/colab-lab.git/': The requested URL returned error: 403
+colab-lab_rc=128
+== colab local objects/refs ==
+9af8612 Merge pull request #16 from stickland1101/beta
+9af8612 type: commit
+23f988f type: fatal: git cat-file: could not get object info
+1a6b887 type: fatal: git cat-file: could not get object info
+== env names lane bridge ==
+BRIDGE_CRED_EXPIRES=<redacted>
+BRIDGE_CRED_ID=<redacted>
+BRIDGE_CRED_LANE=<redacted>
+BRIDGE_CRED_LEASE=<redacted>
+BRIDGE_CRED_MAX_EXPIRES=<redacted>
+BRIDGE_CRED_TOKEN=<redacted>
+BRIDGE_CRED_URL=<redacted>
+BRIDGE_TASK_ID=<redacted>
+BRIDGE_TRACE_ID=<redacted>
+BRIDGE_CRED_LEASE_ENV_FILE set? no
+== /tmp/.acp-env listing ==
+total 28
+drwxr-xr-x 2 root root 4096 Dec 21 14:08 .
+drwxrwxrwt 1 root root 4096 Dec 21 14:10 ..
+-rw------- 1 root root  721 Dec 21 13:50 acp-19280f81.env
+-rw------- 1 root root  722 Dec 21 14:08 acp-19a01476.env
+-rw------- 1 root root  724 Dec 21 13:49 acp-5f386cec.env
+-rw------- 1 root root  722 Dec 21 14:07 acp-81d742df.env
+-rw------- 1 root root  721 Dec 21 13:48 acp-b3f145fe.env

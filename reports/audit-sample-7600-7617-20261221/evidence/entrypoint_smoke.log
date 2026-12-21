@@ -1,0 +1,37 @@
+== 7571 coldstart smoke ==
+fixture_work=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.2HOhBi
+db_before=ABSENT
+entrypoint_default_resident_pid=29454
+resident_alive_after_tick=YES
+healthcheck_rc=0
+entrypoint_terminated_rc=0
+reconciler-owner: starting mode=shadow db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.2HOhBi/state/bridge.db interval=60s
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.2HOhBi/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797862697670-8aa91bd67760 desired=9 clamped=9 errors=0 mode=shadow
+count lanes=1
+count lane_events=1
+count dynconc_ticks=1
+count dynconc_state=1
+count dynconc_metrics=4
+row lanes=('lane-coldstart-smoke-20261221', 'dispatching', 'external')
+row lane_events=('lane-coldstart-smoke-20261221', 'reconcile', 'reconciler-owner', 'unknown: no decisive evidence')
+row dynconc_ticks=('dyn-1797862697670-8aa91bd67760', 'shadow', 9, 9)
+row dynconc_state(id,target,breaker_level)=(1, 9, 9)
+rows dynconc_metrics=[('control', 1, 'proc'), ('demand', 1, 'ledger'), ('inflight', 1, 'lanes'), ('supply', 0, 'unknown')]
+COLDSTART_RC=0
+== 7573 manual entrypoint fixture against 7571 worktree ==
+fixture=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.BajvLA
+db_before=ABSENT
+resident_alive=YES
+healthcheck_rc=0
+count lanes=1
+count lane_events=1
+count dynconc_ticks=1
+count dynconc_state=1
+count dynconc_metrics=4
+row lanes= [('lane-manual-audit-2003', 'dispatching', 'external')]
+row lane_events= [('lane-manual-audit-2003', 'reconcile', 'reconciler-owner')]
+counts_rc=0
+entrypoint_terminated_rc=0
+reconciler-owner: starting mode=shadow db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.BajvLA/state/bridge.db interval=2s
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.BajvLA/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797862702674-cf1e6198279b desired=9 clamped=9 errors=0 mode=shadow
+MANUAL_RC=0

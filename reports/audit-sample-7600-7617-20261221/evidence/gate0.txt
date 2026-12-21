@@ -1,0 +1,30 @@
+== Gate0 hostname ==
+2324e7998be7
+== /work exists ==
+drwxr-xr-x 11 root root 4096 Dec 21 13:47 /work
+drwxr-xr-x 15 root root 4096 Dec 21 14:07 /work/bridge
+== bridge git repo ==
+true
+53f7c508
+== insteadOf ==
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+== origin ==
+https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+== df ==
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  3.6G  105G   4% /
+overlay         108G  3.6G  105G   4% /
+== credential env names ==
+BRIDGE_CRED_URL=<redacted>
+BRIDGE_CRED_ID=<redacted>
+BRIDGE_SESSION_TMP=<redacted>
+BRIDGE_CRED_EXPIRES=<redacted>
+BRIDGE_TRACE_ID=<redacted>
+BRIDGE_CRED_MAX_EXPIRES=<redacted>
+BRIDGE_CRED_LEASE=<redacted>
+BRIDGE_CRED_TOKEN=<redacted>
+BRIDGE_CRED_LANE=<redacted>
+BRIDGE_TASK_ID=<redacted>
