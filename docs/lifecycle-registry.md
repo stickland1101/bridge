@@ -37,6 +37,7 @@ cap value, or rewrites behaviour. The validation script is
 | execbeat-consumer-phase1-shadow | shadow | execbeat | phase 1: record only, no routing switch | 2026-12-21 | 2026-12-28 | switch routing read side or delete | internal/execbeat/consumer.go:3, cmd/bridge/db.go:64 | executor_heartbeat_state row count |
 | sched-costdispatch-provider-weight-shadow | shadow | sched | shadow-only since 2026-12-03 | 2026-12-03 | 2026-12-28 | enable the switch or delete providerWeightShadow | internal/sched/costdispatch.go:1, internal/sched/costdispatch.go:128-131, cmd/bridge/sched.go:445-451 | `sched why` prefix shadow/shadow-off |
 | laneq-shadow-evidence-runner | shadow | lanequeue | read-only evidence tooling | 2026-12-19 | 2026-12-28 | keep as acceptance tool or delete after cutover | internal/laneqshadow/runner.go:1, scripts/laneq-shadow-evidence-run.sh:13 | script rc and acceptance output |
+| acp-checkpoint-autopush-shadow | shadow | acp-remote | dirty 快照周期推 `wip/<lane>` checkpoint 分支；默认开启，可配置；尚未 canary/部署 | 2026-12-21 | 2026-12-28 | 7 天观察后：若远端 checkpoint ref 被迁移 SOP 采纳则收敛旧手工 `wip/<lane>` 约定并保留 kill switch `BRIDGE_CHECKPOINT_PUSH_INTERVAL=0`；否则删除自动推支改回手工 | cmd/acp-remote/session_checkpoint.go:229, cmd/acp-remote/session_checkpoint.go:424, cmd/acp-remote/session_sync.go:538, cmd/acp-remote/migrate.go:1285 | `SESSION-CHECKPOINT-PUSH/SKIP/ERR` 日志与远端 `refs/heads/wip/<lane>` |
 
 ## Temporary workarounds / bypasses (review 2026-12-28)
 

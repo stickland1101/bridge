@@ -75,6 +75,9 @@ type sessionSyncer struct {
 	// 远端隔离目录快照的节流状态（默认 90s，BRIDGE_SESSION_GIT_INTERVAL 可调）。
 	lastRemoteGitAt   time.Time
 	remoteGitInterval time.Duration
+	// 周期 checkpoint 自动推支节流（默认 10m，BRIDGE_CHECKPOINT_PUSH_INTERVAL 可调；0=关）。
+	lastCheckpointPushAt   time.Time
+	checkpointPushInterval time.Duration
 
 	// runMu 序列化一轮同步。syncOnce 有三个触发源（ticker、turn_end 行、
 	// 迁移后的立即同步），Puller 的增量偏移不是并发安全的：两条协程同时
@@ -437,6 +440,11 @@ type gitSnapshot struct {
 	UntrackedContents []snapshotFile    `json:"untracked_contents,omitempty"`
 	Skipped           []snapshotSkipped `json:"skipped,omitempty"`
 	Warnings          []string          `json:"warnings,omitempty"`
+	// 周期 checkpoint 自动推支（主仓库兼容字段；每仓库另见 Repos[].checkpoint_*）。
+	CheckpointRef         string `json:"checkpoint_ref,omitempty"`
+	CheckpointCommit      string `json:"checkpoint_commit,omitempty"`
+	CheckpointAt          int64  `json:"checkpoint_at,omitempty"`
+	CheckpointFingerprint string `json:"checkpoint_fingerprint,omitempty"`
 }
 
 const gitSnapshotMaxDiff = 256 << 10
@@ -526,6 +534,13 @@ func (s *sessionSyncer) gitSync(ctx context.Context, c *client.Client, reason st
 		case snap == nil:
 			s.r.logf("SESSION-GIT-REMOTE-EMPTY sid=%s reason=%s（尚未发现本会话隔离目录，下周期重试）", s.sid, reason)
 		default:
+			// dirty 快照先在周期内自动推 checkpoint 分支，再落控制面快照。
+			s.maybePushCheckpoint(c, snap, reason)
+			// 节流周期从整轮（含 checkpoint push）完成时起算，避免推送耗时
+			// 让紧接着的下一轮立刻又被判定到期。
+			s.mu.Lock()
+			s.lastRemoteGitAt = time.Now()
+			s.mu.Unlock()
 			s.recordGitSnapshot(snap, reason, "remote")
 			return
 		}
@@ -551,6 +566,7 @@ func (s *sessionSyncer) recordGitSnapshot(snap *gitSnapshot, reason, source stri
 	}
 	s.mu.Lock()
 	prev := s.lastGit
+	carryCheckpointMetadata(prev, snap)
 	if snapshotsEqual(prev, snap) {
 		s.mu.Unlock()
 		return

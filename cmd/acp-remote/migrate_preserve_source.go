@@ -71,7 +71,7 @@ const (
 // 快照（captureRemoteGitSnapshot）复用，保证两条路径发现规则完全一致。
 // 覆盖 /tmp/lane-*、/work/lane-*、/work/bridge-*、/work/*-*，并附加显式
 // BRIDGE_PRESERVE_DIRS；重复命中由 seen 去重。
-const isolationDiscoveryScript = `seen=":"; for d in /tmp/lane-* /work/lane-* /work/bridge-* /work/*-* /work/*; do
+const isolationDiscoveryScript = `seen=":"; for d in /tmp/lane-* /tmp/lane-*/work /work/lane-* /work/lane-*/work /work/bridge-* /work/*-* /work/*; do
   [ -d "$d" ] || continue
   case "$seen" in *":$d:"*) continue;; esac
   seen="$seen$d:"
@@ -237,6 +237,20 @@ func parseIsolationDiscovery(out string) []isoCandidate {
 	return res
 }
 
+// isolationPathHasTrace 按路径段判断 trace 命中：现网既有
+// /tmp/lane-<trace>/work 这类 trace 在父目录而非 basename 的隔离目录。
+func isolationPathHasTrace(p, trace string) bool {
+	if trace == "" {
+		return false
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(p, "\\", "/"), "/") {
+		if strings.Contains(seg, trace) {
+			return true
+		}
+	}
+	return false
+}
+
 // selectIsolationDirs 纯函数：从发现结果里选出属于本会话的隔离目录。
 // 入选条件（任一）：显式声明（BRIDGE_PRESERVE_DIRS）、名字含 trace、
 // mtime 落在会话开始（减宽限）之后。排序：显式 > trace 命中 > mtime 新。
@@ -258,7 +272,7 @@ func selectIsolationDirs(cands []isoCandidate, trace string, explicit []string, 
 		switch {
 		case exp[c.Path]:
 			score = 3
-		case trace != "" && strings.Contains(path.Base(c.Path), trace):
+		case trace != "" && isolationPathHasTrace(c.Path, trace):
 			score = 2
 		case sessionStart.IsZero() || c.MtimeUnix >= cutoff:
 			score = 1
