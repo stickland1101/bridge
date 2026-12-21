@@ -1,0 +1,21 @@
+# gap88 real wrangler HTTP smoke (audit port 18889, fresh D1 /tmp/lane-audit2118/d1-after)
+npm_ci:  added 37 packages in 6s npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts: npm warn install-scripts   esbuild@0.28.2 (postinstall: node install.js) npm warn install-scripts   workerd@1.20261113.1 (postinstall: node install.js) npm warn install-scripts npm warn
+schema:     }   } ] 
+seed:     }   } ] 
+readiness lines:
+[wrangler:info] Ready on http://127.0.0.1:18889
+[wrangler:info] GET /api/status 200 OK (3617ms)
+[wrangler:info] GET /api/status 200 OK (25ms)
+e2e log:
+  ok  - admin login issues a dashboard session
+  ok  - model admin API rejects an anonymous request
+  ok  - model create writes a row readable by id
+  ok  - model list and search find the new row
+  ok  - model update by collection PUT + body.id (legacy console)
+  ok  - model update by path PUT /api/models/:id (React edit form)
+  ok  - model status_only accepts the console disable value 2 and stores disabled
+  ok  - model full update accepts the console disable value 2
+  ok  - model status_only rejects an unknown status value
+  ok  - model delete removes the row
+
+== RESULT: 10 passed, 0 failed ==

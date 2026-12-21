@@ -1,0 +1,17 @@
+# GAP-005 · Cohere (type 34)
+  NOT OK - registered: type 34 → Cohere module adapter (chat, embeddings, rerank) :: only Cohere can serve rerank among the registered four
++ actual - expected
+
+  [
++   33,
+    34
+  ]
+
+  ok  - chat: /v2/chat, Bearer, top_p→p clamped, top_k→k, stop→stop_sequences
+  ok  - a pasted /v2 base_url is not duplicated
+  ok  - stream: Cohere SSE v2 events → OpenAI chat.completion.chunk SSE
+  ok  - embeddings and rerank (rerank is selected for type 34 only)
+  ok  - errors: 401 invalid token → authentication_error; missing key is a local fault
+  ok  - channel settings: unknown keys are tolerated, aliases canonicalise
+
+== RESULT: 6 passed, 1 failed ==

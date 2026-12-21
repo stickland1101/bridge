@@ -1,0 +1,19 @@
+ok   model: create/get/update/status_only + validation
+ok   model: name rules resolve, enrich derives channels/groups
+ok   model: delete with remove_from_channels strips exact names
+ok   vendor: CRUD, case-insensitive dup, version conflict
+ok   vendor operations: assign preview/apply/conflict, merge, delete
+ok   prefill: create/list(type)/update/delete + dup
+ok   sync: locale + fetch + preview + apply create/conflict/unchanged
+ok   route: auth + claims
+ok   route: models create/list/search/delete + root pricing
+ok   route: vendors + prefill + sync preview
+ok   deployments: option keys are configurable via the upstream option API
+ok   deployments: settings, enable gate, auth and connection test
+ok   deployments: list/search/detail, status counts and upstream errors
+ok   deployments: hardware, locations, replicas, pricing and name check
+ok   deployments: create/update/rename/extend/delete/containers/logs
+
+15 passed, 0 failed
+(node:15507) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)

@@ -1,0 +1,6 @@
+total=226 ok=221 fail=5 (gap88 package.json test:unit has 226 segments; 227th in shared list was gap87-only script not present in gap88)
+124	rc=1	node tests/test_channel_cohere.mjs
+126	rc=1	node tests/test_gap005_module_bedrock.mjs
+128	rc=1	node tests/test_gap005_registry.mjs
+130	rc=1	node --test tests/test_gap005_loader_hook.mjs
+131	rc=1	node tests/test_gap005_production_wiring.mjs

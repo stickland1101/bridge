@@ -1,0 +1,50 @@
+# channel: bedrock
+  ok  - signing timestamp formats
+  ok  - signing key derivation matches the AWS documentation vector
+  ok  - SigV4 matches the AWS documentation example (IAM ListUsers)
+  ok  - SigV4 matches the aws-sig-v4-test-suite get-vanilla vector
+  ok  - the path is signed double-encoded; the query is sorted and encoded
+  ok  - a session token is signed and sent; unsignedHeaders stay out of the signature
+  ok  - SigV4 refuses to sign without credentials
+  ok  - channel key: AK|SK|Region → SigV4, Key|Region → Bedrock API key
+  ok  - options override the region and add a session token
+  ok  - a malformed key is a local config fault that never echoes key material
+  ok  - model ids: known Claude names map, native ids and ARNs pass through
+  ok  - cross_region adds the geo prefix once
+  ok  - model family detection
+  ok  - endpoint: regional host, encoded model segment, stream action, base_url override
+  ok  - Claude body: Bedrock anthropic_version, no model / stream fields
+  ok  - Claude body: an Anthropic client passes through natively (cache_control survives)
+  ok  - Titan text: prompt rendering and generation config
+  ok  - Titan text refuses what it cannot express
+  ok  - Titan embeddings: one input per request, dimensions only on v2
+  ok  - prepareRequest signs a Claude invoke request (independent oracle)
+  ok  - a streaming request targets invoke-with-response-stream
+  ok  - a Bedrock API key is sent as a Bearer token, unsigned
+  ok  - kind / family / wire mismatches are local 400s
+  ok  - Claude reply → chat.completion (cache tokens folded into prompt_tokens)
+  ok  - Titan replies → chat.completion / embedding list
+  ok  - crc32 matches the standard check value
+  ok  - event stream messages round-trip, byte by byte
+  ok  - a corrupt frame is rejected
+  ok  - Claude event stream → OpenAI chunks (frames split every 7 bytes)
+  ok  - Claude tool_use and thinking blocks stream as tool_calls / reasoning deltas
+  ok  - an Anthropic client gets the Claude events back as Anthropic SSE
+  ok  - a stream exception becomes an error frame, and usage still settles once
+  ok  - a stream cut inside a frame is reported, not silently truncated
+  ok  - the splitter reports a corrupt frame once and then stays quiet
+  ok  - Titan text stream → OpenAI chunks
+  ok  - embedding models have no stream; meta is mandatory
+  ok  - AWS exceptions map to OpenAI error types; the status is kept
+  ok  - softError only fires for an Anthropic error object
+  NOT OK - adapter object implements the unified contract :: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'chat',
+    'embeddings',
++   'rerank'
+  ]
+
+
+== RESULT: 38 passed, 1 failed ==

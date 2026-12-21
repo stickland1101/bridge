@@ -1,0 +1,25 @@
+# GAP-005 · registry / selection / GAP-025 settings
+  ok  - REGISTRY = {3, 4, 33, 34} → the four native adapters; protocols agree
+  ok  - unregistered types keep the existing behaviour of channel_adapter.js
+  ok  - adapterForRelayEx: OpenAI wire is identity, other wires fail closed without a converter
+  ok  - openai plan: registered tier sits between native OpenAI-compatible and conversions
+  ok  - non-openai protocols are untouched (registered types stay incompatible)
+  NOT OK - kind-aware tier: embeddings excludes... nothing, rerank only Cohere, completions only Azure :: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   33,
+    34
+  ]
+
+  ok  - db.selectChannel honours the plan: explicit-model native channels win, catch-all does not
+  ok  - makeSelectAvailable walks native tiers before fallbacks (plan shape accepted)
+  ok  - installGap005 reports honestly: frozen namespace → installed:false, nothing patched
+  ok  - probe: per-channel health uses the prepared request (URL/headers as production)
+  ok  - columns: three TEXT columns + DDL + updatable names
+  ok  - parseChannelSettingColumn: JSON object, bare `other` string, garbage reported
+  ok  - channelOptions: precedence settings < setting < other-json, aliases canonicalised
+  ok  - validation: proxy / enum / region / api-version
+  ok  - serialise / normalise / view / patch
+
+== RESULT: 14 passed, 1 failed ==

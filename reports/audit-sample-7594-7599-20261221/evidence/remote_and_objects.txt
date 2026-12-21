@@ -1,0 +1,91 @@
+# audit sample 7594-7599 evidence capture 2026-12-21T14:05:25Z
+hostname=69d09d257a95
+date_utc=2026-12-21T14:05:25Z
+df_work_tmp:
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  4.2G  104G   4% /
+overlay         108G  4.2G  104G   4% /
+bridge_origin=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+
+## bridge ls-remote target audit branch
+c12acdd9fe73c7e63371ea6a80b14c984f91d389	refs/heads/fix/audit-sample-7594-7599-20261221
+rc=0
+
+## newapi ls-remote origin (broker)
+rc=128
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 403
+
+## okx ls-remote origin (broker)
+rc=128
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/okx.git/': The requested URL returned error: 403
+
+## newapi local refs/object counts (fallback evidence, not live ls-remote)
+-- origin/fix/newapi-gap87-20261221
+e58893a83f866cde04e53b41f9d2793672645fbe
+commit
+beta...ref left-right: 0	3
+main...ref left-right: 0	1179
+is_ancestor_of_beta_rc=1
+e58893a docs(gap87): settlement - G6 redemption CRUD e2e + whitespace name fix
+8f5401b fix(redemption): reject whitespace-only names + G6 admin CRUD e2e
+e089569 docs(gap87): checkpoint - gate0, beta head and gap85/86 dedup state
+-- origin/fix/newapi-gap88-20261221
+00f5e0847197e040a36eac978c1bf39a12283c9a
+commit
+beta...ref left-right: 0	2
+main...ref left-right: 0	1178
+is_ancestor_of_beta_rc=1
+00f5e08 fix(models): accept PUT /api/models/:id and console status 1/2; add G6 admin model CRUD e2e
+c24d7fc docs(gap88): checkpoint - gate0, dedup gap82-87, select admin model PUT by id
+
+## newapi report marker/path check
+-- origin/fix/newapi-gap87-20261221 files changed vs beta
+ package.json                                |   2 +-
+ reports/newapi-gap87-20261221.md            | 120 ++++++++++++
+ src/index.js                                |   6 +-
+ tests/test_g6_admin_redemption_crud_e2e.mjs | 272 ++++++++++++++++++++++++++++
+ 4 files changed, 397 insertions(+), 3 deletions(-)
+-- report candidate paths
+reports/iteration-012-036-model-admin.md
+reports/iteration-025-channel-model-fields.md
+reports/iteration-035-model-whitelist.md
+reports/newapi-gap87-20261221.md
+reports/newapi-model-square-v2-20261214.md
+-- origin/fix/newapi-gap88-20261221 files changed vs beta
+ package.json                           |   1 +
+ reports/newapi-gap88-20261221.md       | 177 +++++++++++++++++++++++++++++++++
+ src/model_admin_route.js               |  13 +++
+ src/model_meta.js                      |  24 ++++-
+ tests/test_g6_admin_model_crud_e2e.mjs | 160 +++++++++++++++++++++++++++++
+ 5 files changed, 371 insertions(+), 4 deletions(-)
+-- report candidate paths
+reports/iteration-012-036-model-admin.md
+reports/iteration-025-channel-model-fields.md
+reports/iteration-035-model-whitelist.md
+reports/newapi-gap88-20261221.md
+reports/newapi-model-square-v2-20261214.md
+
+## okx local object checks
+is_shallow=true
+8a001674b4ea83a467041ecf115772507ded1592
+fatal: git cat-file: could not get object info
+rc=128
+fatal: Not a valid object name 8ee053b
+rc=128
+fatal: Not a valid object name 5a2b803
+rc=128
+fatal: Not a valid object name b714ec7
+rc=128
+
+## newapi commit metadata
+e58893a83f866cde04e53b41f9d2793672645fbe 2026-12-21T13:06:30+00:00 docs(gap87): settlement - G6 redemption CRUD e2e + whitespace name fix
+00f5e0847197e040a36eac978c1bf39a12283c9a 2026-12-21T13:12:55+00:00 fix(models): accept PUT /api/models/:id and console status 1/2; add G6 admin model CRUD e2e
+1df61657466f9ffc40f4c0c767005a9aacba5b01 2026-12-21T07:40:35+00:00 merge: fix/newapi-gap007-wiring-20261221 into beta (merge batch 106)
+c0b357adda8d753c804e88b477c53ddf0a729356 2026-12-13T22:11:54+00:00 Merge branch 'fix/newapi-plugin-market-write-20261214' into beta
+
+## marker line checks (local objects)
+-- gap87
+3:- 标记：`NEWAPI-GAP87-DONE`
+120:NEWAPI-GAP87-DONE
+-- gap88
+3:- 标记：`NEWAPI-GAP88-DONE`

@@ -1,0 +1,7 @@
+# lane-inbox + session-git evidence summary (read via control-plane MCP; not visible from executor shell)
+lanes:
+- okx-validate-ch-20261221: .lock .rate.json 1-start-20261221T123558Z.json 2-milestone-20261221T124726Z.json 3-done-20261221T131501Z.json
+- lane-gap87-20261221: .lock .rate.json 1-done-20261221T130705Z.json (NO start/milestone)
+- newapi-gap88-2033: .lock .rate.json 1-start-20261221T125004Z.json 2-done-20261221T131359Z.json
+session-git: trace 19e1d67d.json -> /work/colab-lab main 9af86124 + /tmp/lane-gap89-2048 (not okx); okx report snapshot in session 01a298ae-1a28-75c6-bd0f-126dc00937e0 trace 17d98952, snapshot 01797858890646550652 head 39303cf3a8ce0f5602af8da3b9e20a16687282cb branch fix/okx-validate-ch-20261221 root /tmp/lane-validatech/repo.
+okx report snapshot marker: OKX-VALIDATE-CH-DONE; claimed head 39303cf3a8ce0f5602af8da3b9e20a16687282cb, base 8ee053b, unique 24, 10 cards/20 online Zeal records rc=0 kS3FZMb7, pytest 30 passed.

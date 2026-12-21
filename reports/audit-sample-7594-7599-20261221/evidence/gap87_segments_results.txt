@@ -1,0 +1,6 @@
+124	rc=1	node tests/test_channel_cohere.mjs
+126	rc=1	node tests/test_gap005_module_bedrock.mjs
+128	rc=1	node tests/test_gap005_registry.mjs
+130	rc=1	node --test tests/test_gap005_loader_hook.mjs
+131	rc=1	node tests/test_gap005_production_wiring.mjs
+170	rc=1	node tests/test_credential_scan_guard.mjs

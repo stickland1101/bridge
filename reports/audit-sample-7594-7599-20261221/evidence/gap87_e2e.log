@@ -1,0 +1,14 @@
+(node:15484) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+G6 · admin redemption CRUD e2e (worker.fetch + in-process D1)
+[ssrf] note: SSRF_DNS_POST_RESOLVE is inactive on this runtime (non-Workers default); deployed Workers keep post-resolve DNS validation on unless it is explicitly disabled.
+  PASS admin gate: anonymous 401, normal user 403, no rows written
+  PASS validation rejects bad names/count/quota/expiry before writing
+  PASS create → list → search → detail round-trips trimmed form values
+  PASS status-only flip preserves name/quota/expiry and rejects bad status
+  PASS full edit updates name/quota/expiry/status and audits the target id
+  PASS user redeem credits once, marks used, and rejects replay
+  PASS invalid purge removes used/disabled/expired but keeps live enabled
+  PASS batch and single delete remove rows and report missing ids
+
+8 passed, 0 failed

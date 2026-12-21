@@ -1,0 +1,19 @@
+# GAP-005 · production entry wiring
+  ok  - index.js imports and calls installGap005() once at module load
+  ok  - production resolvers delegate to the installed GAP-005 handle
+  ok  - the wrappers are the ones used by the relay / health paths
+  ok  - Worker entry loads with GAP-005 installed
+  ok  - production adapterForChannelType resolves 3/4/33/34, keeps base types
+  ok  - production adapterForRelay resolves registered types on the OpenAI wire only
+  NOT OK - production channelSelectPlan carries both registered tiers :: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   33,
+    34
+  ]
+
+  ok  - test:unit registers every GAP-005 suite
+  ok  - registered adapters are usable through the production facade
+
+== RESULT: 8 passed, 1 failed ==

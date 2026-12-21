@@ -1,0 +1,26 @@
+# gap87 real wrangler HTTP smoke (audit port 18890, fresh D1 /tmp/lane-audit2118/d1-87)
+npm_ci:  added 37 packages in 5s npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts: npm warn install-scripts   esbuild@0.28.2 (postinstall: node install.js) npm warn install-scripts   workerd@1.20261113.1 (postinstall: node install.js) npm warn install-scripts npm warn
+schema:     }   } ] 
+seed:     }   } ] 
+readiness lines:
+[wrangler:info] Ready on http://127.0.0.1:18890
+[wrangler:info] GET /api/status 200 OK (1984ms)
+login POST /api/user/login => {"success":true,"message":"登录成功","data":{"id":1,"username":"admin"}}
+create whitespace-only name => {"success":true,"message":"","data":["48706e704ad42b025f1e62eea3356ab6","014ce9e6ca61644a579cdc3d84f8e6a7"]}
+create normal name count=2 quota=500 => {"success":false,"message":"兑换码名称长度需为 1-20 个字符"}
+list /api/redemption/ => {"success":true,"message":"","data":{"page":1,"page_size":10,"total":4,"items":[{"id":4,"name":"smoke","key":"014ce9e6ca61644a579cdc3d84f8e6a7","quota":500,"status":1,"expired_time":0,"user_id":1,"used_user_id":0,"redeemed_time":0,"created_time":1797860996},{"id":3,"name":"smoke","key":"48706e704ad42b025f1e62eea3356ab6","quota":500,"status":1,"expired_time":0,"user_id":1,"used_user_id":0,"redeemed_time":0,"created_time":1797860996},{"id":2,"name":"alias-test","key":"ALIAS-2026","quota":100000,"status":1,"expired_time":0,"user_id":0,"used_user_id":0,"redeemed_time":0,"created_time":1797860988},{"id":1,"name":"welcome","key":"WELCOME-2026","quota":500000,"status":1,"expired_time":0,"user_id":0,"used_user_id":0,"redeemed_time":0,"created_time":1797860988}]}}
+e2e log:
+(node:15484) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+G6 · admin redemption CRUD e2e (worker.fetch + in-process D1)
+[ssrf] note: SSRF_DNS_POST_RESOLVE is inactive on this runtime (non-Workers default); deployed Workers keep post-resolve DNS validation on unless it is explicitly disabled.
+  PASS admin gate: anonymous 401, normal user 403, no rows written
+  PASS validation rejects bad names/count/quota/expiry before writing
+  PASS create → list → search → detail round-trips trimmed form values
+  PASS status-only flip preserves name/quota/expiry and rejects bad status
+  PASS full edit updates name/quota/expiry/status and audits the target id
+  PASS user redeem credits once, marks used, and rejects replay
+  PASS invalid purge removes used/disabled/expired but keeps live enabled
+  PASS batch and single delete remove rows and report missing ids
+
+8 passed, 0 failed

@@ -1,0 +1,12 @@
+  ok  - admin login issues a dashboard session
+  ok  - model admin API rejects an anonymous request
+  ok  - model create writes a row readable by id
+  ok  - model list and search find the new row
+  ok  - model update by collection PUT + body.id (legacy console)
+  ok  - model update by path PUT /api/models/:id (React edit form)
+  ok  - model status_only accepts the console disable value 2 and stores disabled
+  ok  - model full update accepts the console disable value 2
+  ok  - model status_only rejects an unknown status value
+  ok  - model delete removes the row
+
+== RESULT: 10 passed, 0 failed ==
