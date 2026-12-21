@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Bridge host deploy agent: declarative converge + layer-1 auto-rollback.
 
-Installed as a thin launcher in ~/.local/bin/bridge-deploy-agent (systemd user
-unit template in deploy/systemd/bridge-deploy-agent.service).  The agent is
-versioned independently from the control image and never self-updates.
+Installed as a thin launcher in ~/.local/bin/bridge-deploy-agent, or run
+directly via the systemd user unit deploy/systemd/bridge-deploy-agent.service.
+Production defaults automatic pipeline claim/deploy OFF (PIPELINE_ENABLED=0);
+manual trigger remains available.  The agent is versioned independently from
+the control image and never self-updates.
 
 Seven owner preconditions gate auto-deploy: single-writer lock, minimum agent
 version, ROLLED_BACK SHA bar, disk free, available memory, credential window,
 and drain flag.  Post-switch layer-1 FAIL (canary hard failure) triggers
 exactly one automatic rollback; UNKNOWN holds and never rolls back.
 ``PIPELINE_ENABLED=0`` is the emergency escape hatch that disables automatic
-claim/deploy (manual trigger remains available), and
+claim/deploy (manual trigger remains available) and is the default in production
+unit/env wiring; ``BRIDGE_DEPLOY_AGENT_AUTO_CLAIM=0`` also defaults off.
 ``--escape-hatch`` / ``BRIDGE_DEPLOY_AGENT_ESCAPE_HATCH`` bypasses pre-deploy
 gates with an audited reason.
 

@@ -27,6 +27,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	test-disk-memory-audit \
 	test-relay-streamdrop-backtest test-wip-checkpoint test-live-shape-gate \
 	test-collect-cron collect-cron-install collect-cron-check collect-cron-verify \
+	test-deploy-agent test-deploy-agent-wiring docker-smoke-deploy-agent \
 	windows-dist
 
 all: build
@@ -102,6 +103,13 @@ test-disk-retention-cron:
 # 冷启接线：从 systemd/cron 定义取出真实入口并各跑一轮（隔离状态，dry-run）。
 test-disk-retention-wiring:
 	python3 deploy/test_disk_retention_wiring.py
+
+# deploy agent：单测 + 冷启接线验收（真 ExecStart/Environment 消费者加载；无 docker 租约时冒烟如实 UNKNOWN）。
+test-deploy-agent:
+	python3 deploy/test_deploy_agent.py
+
+test-deploy-agent-wiring:
+	python3 deploy/test_deploy_agent_wiring.py
 
 disk-retention-cron-install:
 	bash deploy/disk-retention-cron/install.sh --enable
@@ -257,6 +265,10 @@ docker-control:
 docker-smoke-control-cred:
 	CONTROL_IMAGE=bridge-control:$(DOCKER_VERSION) \
 	bash deploy/docker/smoke-test-control-cred.sh
+
+# deploy agent 真 Docker 冒烟（真实 docker + 真实 CLI；无 docker 时如实 UNKNOWN rc=2）。
+docker-smoke-deploy-agent:
+	bash deploy/docker/smoke-test-deploy-agent.sh
 
 clean:
 	rm -f $(BIN)

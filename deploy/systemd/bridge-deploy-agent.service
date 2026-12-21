@@ -1,0 +1,28 @@
+[Unit]
+Description=bridge deploy agent (declarative converge + layer-1 auto-rollback)
+Documentation=https://github.com/stickland1101/bridge
+After=network-online.target
+
+[Service]
+Type=simple
+# 现网部署形态：host 侧常驻 agent，由 systemd 直接以仓库内脚本启动。
+# 自动 claim/deploy 默认关闭（PIPELINE_ENABLED=0 为逃生开关，manual trigger 仍可用）；
+# keeper 评审后可在 deploy-agent.env 中显式打开，不要直接改本 unit 单真相源。
+ExecStart=/usr/bin/python3 %h/bridge/deploy/deploy_agent.py serve
+Environment=PIPELINE_ENABLED=0
+Environment=BRIDGE_DEPLOY_AGENT_AUTO_CLAIM=0
+Environment=BRIDGE_DB=%h/.local/share/bridge/bridge.db
+Environment=BRIDGE_STATE_DIR=%h/.local/state/bridge/deploy-agent
+Environment=BRIDGE_CONTROL_ENV_FILE=%h/bridge/deploy/docker/control.env
+Environment=BRIDGE_DOCKER=docker
+Environment=PYTHONUNBUFFERED=1
+# 本地覆盖文件：0600，示例见 deploy/systemd/deploy-agent.env.example。
+EnvironmentFile=-%h/.config/bridge/deploy-agent.env
+Restart=always
+RestartSec=5
+MemoryAccounting=yes
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
