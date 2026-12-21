@@ -60,20 +60,20 @@ type Snapshot struct {
 // View is a read-only dash/placement projection with staleness derived at the
 // requested clock. It is informational only and never feeds scheduling.
 type View struct {
-	Backend        string   `json:"backend,omitempty"`
-	CapturedAtMS   *int64   `json:"captured_at_ms"`
-	AgeS           *int64   `json:"age_s,omitempty"`
-	Stale          bool     `json:"stale"`
-	StaleReason    string   `json:"stale_reason,omitempty"`
-	Source         string   `json:"source"`
-	Synthetic      bool     `json:"synthetic,omitempty"`
-	Complete       bool     `json:"complete"`
-	MemTotalMB     *int64   `json:"mem_total_mb"`
-	MemAvailMB     *int64   `json:"mem_avail_mb"`
-	Load1          *float64 `json:"load1"`
-	ACPSessions    *int64   `json:"acp_sessions"`
-	EstimatedMemMB *int64   `json:"estimated_mem_mb,omitempty"`
-	MemPct         *float64 `json:"mem_pct,omitempty"`
+	Backend           string   `json:"backend,omitempty"`
+	CapturedAtMS      *int64   `json:"captured_at_ms"`
+	AgeS              *int64   `json:"age_s,omitempty"`
+	Stale             bool     `json:"stale"`
+	StaleReason       string   `json:"stale_reason,omitempty"`
+	Source            string   `json:"source"`
+	Synthetic         bool     `json:"synthetic,omitempty"`
+	Complete          bool     `json:"complete"`
+	MemTotalMB        *int64   `json:"mem_total_mb"`
+	MemAvailMB        *int64   `json:"mem_avail_mb"`
+	Load1             *float64 `json:"load1"`
+	ACPSessions       *int64   `json:"acp_sessions"`
+	EstimatedMemMB    *int64   `json:"estimated_mem_mb,omitempty"`
+	MemPct            *float64 `json:"mem_pct,omitempty"`
 	MemSource         string   `json:"mem_source,omitempty"`
 	PressureSome10    *float64 `json:"pressure_some10,omitempty"`
 	PressureFull10    *float64 `json:"pressure_full10,omitempty"`
@@ -251,18 +251,18 @@ type healthWire struct {
 }
 
 type snapshotWire struct {
-	Backend        string   `json:"backend"`
-	CapturedAtMS   *int64   `json:"captured_at_ms"`
-	TelemetryTS    *int64   `json:"telemetry_ts"`
-	Source         string   `json:"source"`
-	Synthetic      bool     `json:"synthetic"`
-	MemTotalMB     *int64   `json:"mem_total_mb"`
-	MemAvailMB     *int64   `json:"mem_avail_mb"`
-	Load1          *float64 `json:"load1"`
-	ACPSessions    *int64   `json:"acp_sessions"`
-	Sessions       *int64   `json:"sessions"`
-	EstimatedMemMB *int64   `json:"estimated_mem_mb"`
-	EstMB          *int64   `json:"est_mb"`
+	Backend           string   `json:"backend"`
+	CapturedAtMS      *int64   `json:"captured_at_ms"`
+	TelemetryTS       *int64   `json:"telemetry_ts"`
+	Source            string   `json:"source"`
+	Synthetic         bool     `json:"synthetic"`
+	MemTotalMB        *int64   `json:"mem_total_mb"`
+	MemAvailMB        *int64   `json:"mem_avail_mb"`
+	Load1             *float64 `json:"load1"`
+	ACPSessions       *int64   `json:"acp_sessions"`
+	Sessions          *int64   `json:"sessions"`
+	EstimatedMemMB    *int64   `json:"estimated_mem_mb"`
+	EstMB             *int64   `json:"est_mb"`
 	MemSource         string   `json:"mem_source"`
 	PressureSome10    *float64 `json:"pressure_some10"`
 	PressureFull10    *float64 `json:"pressure_full10"`

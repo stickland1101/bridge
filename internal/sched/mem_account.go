@@ -124,3 +124,28 @@ func CgroupTrusted(readable *bool, workingMB, highMB, maxMB int64) bool {
 	}
 	return workingMB > 0 || highMB > 0 || maxMB > 0
 }
+
+// inflightForAliases 把同一台机器所有 backend 别名的在途会话数合计：
+// 去重后只保留一个名字，但别名名下真实派发的会话不能丢。
+func inflightForAliases(m map[string]int, c Candidate) int {
+	if m == nil {
+		return 0
+	}
+	n := m[c.Name]
+	for _, a := range c.Aliases {
+		n += m[a]
+	}
+	return n
+}
+
+// reservedForAliases 同上，合计在途 MB 预留。
+func reservedForAliases(m map[string]int64, c Candidate) int64 {
+	if m == nil {
+		return 0
+	}
+	n := m[c.Name]
+	for _, a := range c.Aliases {
+		n += m[a]
+	}
+	return n
+}

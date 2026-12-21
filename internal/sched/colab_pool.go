@@ -877,18 +877,12 @@ func (m *Manager) poolDecidePinMem(cands []Candidate, inflight map[string]int, r
 		}
 	}
 	for _, c := range cands {
-		n := 0
-		if inflight != nil {
-			n = inflight[c.Name]
-		}
+		n := inflightForAliases(inflight, c)
 		// 在途数折进 Sessions：槽位门限（colabAdmission 内）与打分都按
 		// “已用 + 在途”算，burst 里后到的派发自动避开刚被占的租约。
 		adj := c
 		adj.Sessions = c.Sessions + int64(n)
-		var rmb int64
-		if reservedMB != nil {
-			rmb = reservedMB[c.Name]
-		}
+		rmb := reservedForAliases(reservedMB, c)
 		adm := m.colabAdmissionMem(adj, now, sessionSlots, estMB, rmb)
 		if adm.OverflowState != "" && adm.OverflowState != OverflowStateNone {
 			if out.overflowState == "" || OverflowStateRank(adm.OverflowState) > OverflowStateRank(out.overflowState) ||
