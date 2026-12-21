@@ -1,0 +1,99 @@
+== 7605 head ==
+d806e50a62778e778dc8cc5f3f7a74419d5da802
+== commits vs main 53f7c50 ==
+d806e50a docs: finalize independent audit sample 7578/7593/7595 [AUDIT-SAMPLE-7578-7595-DONE]
+70d8914b docs: independent audit sample 7578/7593/7595 checkpoint [AUDIT-SAMPLE-7578-7595]
+unique_main=2
+unique_beta_now=2
+ancestor_beta_rc=1
+== diffstat ==
+ 1 file changed, 236 insertions(+)
+== marker/sections ==
+marker_count=2
+12:## Gate0（正面核对）
+28:## 目标映射与远端头核对（ls-remote）
+60:## 7578 — `newapi-baseline-red2` @ `ddc5b11` — 退回（UNKNOWN，不洗白）
+81:## 7593 — `okx-crawl32` @ `27e22db2` — 退回（UNKNOWN，不洗白）
+105:## 7595 — `oa-beta-verify46` @ `c75eeeb` — B-（部分独立核对；完整复跑 UNKNOWN）
+136:## 新问题节
+157:## 退回点名修复
+166:## 全流程节（资源 / 缺失处理 / 欠账入 PLAN）
+204:## 验证/冒烟声明（本审计支）
+215:## 自核（推支后实测）
+234:## Marker
+== self-check section ==
+## 自核（推支后实测）
+
+- 推送范围：仅 `fix/audit-sample-7578-7595-20261221`。
+- 未合 beta、未合 main、未部署；只推审计分支。
+- `git push -u origin fix/audit-sample-7578-7595-20261221` -> `PUSH_RC=0`，
+  checkpoint commit `70d8914bc48d07a2d916b82badab956f6df0e3a3`。
+- 首次 `ls-remote` 遇 HTTP 522，重试成功，原始输出：
+
+```text
+402346e627d1f36a06bb71e3b1a52b61c66a3d58	refs/heads/beta
+70d8914bc48d07a2d916b82badab956f6df0e3a3	refs/heads/fix/audit-sample-7578-7595-20261221
+53f7c50853d79db53b334b8c034315c16dfea26e	refs/heads/main
+```
+
+- 远端自核：头 `70d8914` ≠ 基线 main `53f7c50`、≠ beta `402346e`；
+  `git rev-list --left-right --count origin/main...HEAD` = `0 1`（unique vs main=1）；
+  `origin/beta...HEAD` = `1 2`（unique vs beta=2）。头 ≠ 基线且独有 >0，满足规则。
+- 后续仅追加本自核/收尾文档提交，仍只在本审计支；最终头以 `git ls-remote` 复验为准。
+
+## Marker
+
+== 7600 head ==
+637966a7f1b53e2c336db8e05bad9facccdf60b9
+== commits vs main 53f7c50 (may hit shallow) ==
+637966a7 audit: sample 7587/7592/7590 verdicts (7587 D, 7592 D, 7590 PASS reproduced), full process
+71155b1d checkpoint: audit sample 7587/7592/7590 (Gate0 + 7590 reproduced, 7587/7592 blocked 403)
+402346e6 Merge fix/schema-v12-rollback-verify-20261221 into beta (MERGE-BRIDGE-FO: schema v12 fail-closed; rebase onto 41eeeb45 uses readOnlyLedgerStatus maxVersion)
+0426152b docs: add schema v12 rollback verification report
+f56a824c fix(bridgedb): fail closed on incomplete v12 schema objects/ledger
+ab31a50d test: add schema v12 rollback fixtures (red: half-complete v12 missed)
+41eeeb45 Merge fix/dynamic-concurrency-no-18-cap-20261221 into beta (MERGE-BRIDGE-FN: no 18-slot cap; 0=unlimited, 8=watermark, explicit hard limit honored, legacy 18 default migrated)
+a015bef7 Merge fix/bridge-dedup-inventory-20261221 into beta (MERGE-BRIDGE-FM: dedup inventory report (report-only))
+7f88410a Merge fix/coldstart-canary-20261221 into beta (MERGE-BRIDGE-FM: coldstart canary matrix)
+f5668227 Merge fix/merge-gate-whole-tree-20261221 into beta (MERGE-BRIDGE-FM: whole-tree merge gate)
+unique_main=2393
+unique_beta_now=2
+ancestor_beta_rc=1
+== diffstat vs main ==
+ 2 files changed, 194 insertions(+)
+== lines/marker ==
+  175 reports/audit-sample-7587-7592-20261221.md
+   19 docs/wip/audit-sample-7587-7592-20261221.md
+  194 total
+marker_count=2
+== self-check section ==
+
+== refs ==
+7571 refs/audit/7571
+(no ref)
+7573 60f5be5ab536ae8fab91d8ec751282579476152b
+7590 993ff885328c0e013ce62f413c58e3512cfab603
+== 7571 8c9cd79 ==
+unique_main=2
+unique_beta_now=0
+ancestor_beta_rc=0
+ 19 files changed, 1478 insertions(+), 10 deletions(-)
+== 7573 60f5be5a ==
+unique_main=2
+unique_beta_now=2
+ 5 files changed, 856 insertions(+)
+== 7590 993ff885 ==
+unique_main=2
+unique_beta_now=2
+
+== vs frozen beta 402346e6 ==
+7605 d806e50a unique_vs_402346e6=3
+  ancestor_rc=1
+7600 637966a7 unique_vs_402346e6=2
+  ancestor_rc=1
+7590 993ff885 unique_vs_402346e6=3
+  ancestor_rc=1
+7573 60f5be5a unique_vs_402346e6=3
+  ancestor_rc=1
+7571 8c9cd79 unique_vs_402346e6=3
+  ancestor_rc=1

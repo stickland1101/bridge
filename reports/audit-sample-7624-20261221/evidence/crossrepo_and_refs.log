@@ -1,0 +1,31 @@
+== cross-repo remote checks 2026-12-21T14:58:01Z ==
+== newapi ==
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/newapi.git/': The requested URL returned error: 403
+newapi_rc=0
+== okx ==
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/okx.git/': The requested URL returned error: 403
+okx_rc=0
+== one-agent ==
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/one-agent.git/': The requested URL returned error: 403
+one-agent_rc=0
+== colab-lab ==
+fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/colab-lab.git/': The requested URL returned error: 403
+colab-lab_rc=0
+== local object checks ==
+newapi ddc5b11: fatal: Not a valid object name ddc5b11
+okx 27e22db2: fatal: Not a valid object name 27e22db2
+okx d8a4b0b: fatal: Not a valid object name d8a4b0b
+one-agent c75eeeb: fatal: Not a valid object name c75eeeb
+colab-lab 23f988f754439e70972e6dc838be39b7f71bdf6b: fatal: git cat-file: could not get object info
+colab-lab 1a6b887d2c50af8bf39800a87bc9176b0a876fae: fatal: git cat-file: could not get object info
+colab-lab 9af8612: commit
+== 7571 old ref / replacement ==
+old_ref_lsremote_rc=0 (no line = deleted)
+25067a60c960e3f74fbde3c1eadc9ae9cfd61052	refs/heads/fix/reconciler-owner-wiring2-20261221
+== 7571 commit fetchable ==
+commit
+== env prerequisite ==
+BRIDGE_CRED_LEASE_ENV_FILE set? no
+acp-37a43d4a.env
+acp-3b196512.env
+acp-d8ea4200.env

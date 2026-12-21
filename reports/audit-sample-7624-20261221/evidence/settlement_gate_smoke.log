@@ -1,0 +1,63 @@
+== date ==
+2026-12-21T14:54:43Z
+== self-test ==
+PASS enqueue-head: head!=base unique>0
+PASS smoke-section: command+raw-rc and pure-report cases
+PASS shadow-registration: missing row red, complete shadow registry green
+PASS single-source-lint: duplicate/missing catalog rows red
+PASS empty-settlement-lt100: thin (<100) red, >=100 green
+PASS cli-modes: shadow rc=0 SHADOW, strict rc=1 RED
+SETTLEMENT_GATE_SELFTEST=PASS
+SELFTEST_RC=0
+== make test-settlement-gate ==
+python3 scripts/settlement-gate.py --self-test
+PASS enqueue-head: head!=base unique>0
+PASS smoke-section: command+raw-rc and pure-report cases
+PASS shadow-registration: missing row red, complete shadow registry green
+PASS single-source-lint: duplicate/missing catalog rows red
+PASS empty-settlement-lt100: thin (<100) red, >=100 green
+PASS cli-modes: shadow rc=0 SHADOW, strict rc=1 RED
+SETTLEMENT_GATE_SELFTEST=PASS
+MAKE_RC=0
+== strict 7573 head 60f5be5a vs main 53f7c50 ==
+{
+  "rules": {
+    "enqueue-head": {
+      "status": "PASS",
+      "detail": "head=60f5be5ab536 base=53f7c50853d7 unique_commits=2 changed_lines=856",
+      "mode": "shadow"
+    },
+    "smoke-section": {
+      "status": "PASS",
+      "detail": "smoke section at line 81 has command + raw rc",
+      "mode": "shadow"
+    },
+    "shadow-registration": {
+      "status": "PASS",
+      "detail": "registry=docs/machine-gate-registry.md rows=5 modes=shadow all_rules_registered",
+      "mode": "shadow"
+    },
+    "single-source-lint": {
+      "status": "PASS",
+      "detail": "RULES=5 registry_rows=5 exact-match canonical=scripts/settlement-gate.py",
+      "mode": "shadow"
+    },
+    "empty-settlement-lt100": {
+      "status": "PASS",
+      "detail": "payload branch (856 changed lines) is not an empty settlement",
+      "mode": "shadow"
+    }
+  },
+  "red": [],
+  "strict_red": false
+}
+SETTLEMENT_GATE=PASS
+STRICT_RC=0
+== strict negative equal head ==
+enqueue-head: status=FAIL mode=shadow detail=head == baseline 53f7c50853d7
+smoke-section: status=FAIL mode=shadow detail=no changed reports/*.md report found
+shadow-registration: status=PASS mode=shadow detail=registry=docs/machine-gate-registry.md rows=5 modes=shadow all_rules_registered
+single-source-lint: status=PASS mode=shadow detail=RULES=5 registry_rows=5 exact-match canonical=scripts/settlement-gate.py
+empty-settlement-lt100: status=FAIL mode=shadow detail=zero changed lines
+SETTLEMENT_GATE=RED red=enqueue-head,smoke-section,empty-settlement-lt100
+NEG_RC=1

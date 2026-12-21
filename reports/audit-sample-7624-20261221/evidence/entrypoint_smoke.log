@@ -1,0 +1,33 @@
+== date ==
+2026-12-21T14:54:50Z
+== 7571 coldstart smoke (real entrypoint) ==
+go: downloading github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+go: downloading gopkg.in/yaml.v3 v3.0.1
+go: downloading modernc.org/sqlite v1.64.0
+go: downloading golang.org/x/sys v0.49.0
+go: downloading golang.org/x/net v0.60.0
+go: downloading modernc.org/libc v1.80.1
+go: downloading github.com/dustin/go-humanize v1.1.0
+go: downloading github.com/google/uuid v1.6.0
+go: downloading modernc.org/mathutil v1.7.1
+go: downloading modernc.org/memory v1.12.1
+go: downloading github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
+fixture_work=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.QieP4Q
+db_before=ABSENT
+entrypoint_default_resident_pid=20801
+resident_alive_after_tick=YES
+healthcheck_rc=0
+entrypoint_terminated_rc=0
+reconciler-owner: starting mode=shadow db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.QieP4Q/state/bridge.db interval=60s
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-coldstart.QieP4Q/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797865024237-b44ae96dbc3e desired=9 clamped=9 errors=0 mode=shadow
+count lanes=1
+count lane_events=1
+count dynconc_ticks=1
+count dynconc_state=1
+count dynconc_metrics=4
+row lanes=('lane-coldstart-smoke-20261221', 'dispatching', 'external')
+row lane_events=('lane-coldstart-smoke-20261221', 'reconcile', 'reconciler-owner', 'unknown: no decisive evidence')
+row dynconc_ticks=('dyn-1797865024237-b44ae96dbc3e', 'shadow', 9, 9)
+row dynconc_state(id,target,breaker_level)=(1, 9, 9)
+rows dynconc_metrics=[('control', 1, 'proc'), ('demand', 1, 'ledger'), ('inflight', 1, 'lanes'), ('supply', 0, 'unknown')]
+COLDSTART_RC=0

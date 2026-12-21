@@ -1,0 +1,19 @@
+== sample head ==
+56b8219d306aeaf7175a445ff8cd0abeb2dbf77b
+== base 53f7c508 ==
+53f7c50853d7
+unique=2
+ancestor_rc=1
+== base refs/audit/main-now ==
+6e16c990f561
+unique=2
+ancestor_rc=1
+== base refs/audit/beta-now ==
+7bb058bfc0ce
+unique=2
+ancestor_rc=1
+== head-only marker ==
+marker_count_head=2
+base_has_report_rc=128 (128=path absent => marker is head-only)
+== sample branch diffstat vs 53f7c50 ==
+ 8 files changed, 489 insertions(+)

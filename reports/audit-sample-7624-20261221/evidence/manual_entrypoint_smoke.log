@@ -1,0 +1,19 @@
+== date ==
+2026-12-21T14:57:08Z
+== 7590 manual entrypoint fixture against 7571 worktree ==
+fixture=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.U1tPmP
+db_before=ABSENT
+resident_alive=YES
+healthcheck_rc=0
+count lanes=1
+count lane_events=1
+count dynconc_ticks=1
+count dynconc_state=1
+count dynconc_metrics=4
+row lanes= [('lane-manual-audit-2003', 'dispatching', 'external')]
+row lane_events= [('lane-manual-audit-2003', 'reconcile', 'reconciler-owner')]
+counts_rc=0
+entrypoint_terminated_rc=0
+reconciler-owner: starting mode=shadow db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.U1tPmP/state/bridge.db interval=2s
+reconciler-owner shadow tick: db=/tmp/.pi/agent/sessions/tmp/reconciler-owner-manual.U1tPmP/state/bridge.db lanes=1 lane_events=1 tick=dyn-1797865032048-9ea2de8a579d desired=9 clamped=9 errors=0 mode=shadow
+MANUAL_RC=0
