@@ -1,0 +1,19 @@
+date=2026-12-21T18:55:34Z
+hostname=cf3a990c1785
+pwd=/work/bridge
+ls_work:
+drwxr-xr-x 11 root root 4096 Dec 21 18:53 /work
+drwxr-xr-x 14 root root 4096 Dec 21 18:53 /work/bridge
+git_inside=true
+remote:
+origin	https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git (fetch)
+origin	https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git (push)
+insteadOf:
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof https://github.com/
+url.https://code.stickland.top/v1/cred/v1/git/git/github/.insteadof git@github.com:
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof https://cnb.cool/
+url.https://code.stickland.top/v1/cred/v1/git/git/cnb/.insteadof git@cnb.cool:
+df:
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         108G  1.6G  107G   2% /
+credential_helper=!cred-git-helper
