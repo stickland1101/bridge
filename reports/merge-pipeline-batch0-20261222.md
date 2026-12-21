@@ -26,3 +26,4 @@
 - merge both sources into beta in isolated clone
 - post-merge whole-tree build/vet and real deploy_agent smoke
 - push beta once, delete sources, final report + marker
+probe
