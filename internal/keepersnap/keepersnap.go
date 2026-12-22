@@ -113,9 +113,10 @@ type Snapshot struct {
 	Inbox          Inbox               `json:"inbox"`
 	// DiskAlert 是 disk-watermark-alerts lane 的单真相源消费视图。
 	// 缺失/不可读证据为 unknown 且数值字段省略，绝不合成 0。
-	DiskAlert diskalert.Status `json:"disk_alert"`
-	Supply    Supply           `json:"supply"`
-	Errors    []string         `json:"errors"`
+	DiskAlert   diskalert.Status              `json:"disk_alert"`
+	Supply      Supply                        `json:"supply"`
+	RelayAgents supplyread.RelayAgentsSummary `json:"relay_agents"`
+	Errors      []string                      `json:"errors"`
 }
 
 // DefaultConfig 返回控制面默认路径：磁盘 /、/proc/meminfo、
@@ -259,10 +260,18 @@ func Collect(cfg Config) Snapshot {
 
 	// supply：只读消费 schema v9 水位（等价于 keeper 自动调用 db supply）。
 	// DB/表缺失是 no_data，不当作 error；真正读取失败才进 errors。
-	snap.Supply = collectSupply(cfg.BridgeDBPath, cfg.Now().UnixMilli())
+	nowMS := cfg.Now().UnixMilli()
+	snap.Supply = collectSupply(cfg.BridgeDBPath, nowMS)
 	if snap.Supply.Status == supplyread.StatusError && snap.Supply.Error != "" {
 		addErr("supply: %s", snap.Supply.Error)
 	}
+	// relay_agents: same passive read; stale rows are UNKNOWN (no counts).
+	ra, raErr := supplyread.ReadRelayAgents(context.Background(), cfg.BridgeDBPath, nowMS, supplyread.DefaultRelayMaxAgeMS)
+	if raErr != nil {
+		ra = supplyread.RelayAgentsSummary{Status: supplyread.StatusError}
+		addErr("relay_agents: %v", raErr)
+	}
+	snap.RelayAgents = ra
 
 	snap.Rev = revOf(snap)
 	return snap

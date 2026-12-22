@@ -295,6 +295,9 @@ type Snapshot struct {
 	// DataSources 是每个采集数据源的聚合信封（status/age/error/口径）；
 	// 期望清单独立于观测固定输出，缺失显式 no_data，读取失败显式 error。
 	DataSources []DataSourceEnvelope `json:"data_sources,omitempty"`
+	// RelayAgents 是 relay_agents 真实行的只读新鲜度视图（by_pool）；
+	// stale=UNKNOWN 不带 by_pool，不探测 relay，不写库。
+	RelayAgents supplyread.RelayAgentsSummary `json:"relay_agents"`
 }
 
 // SchedState 是面板用的调度快照。
@@ -676,7 +679,9 @@ func (c *Collector) Snapshot() Snapshot {
 	if supplyPath == "" {
 		supplyPath = bridgedb.DefaultPath()
 	}
-	supplySnap, supplyErr := supplyread.Read(context.Background(), supplyPath, time.Now().UnixMilli())
+	nowMS := time.Now().UnixMilli()
+	supplySnap, supplyErr := supplyread.Read(context.Background(), supplyPath, nowMS)
+	relayAgentsSnap, relayAgentsErr := supplyread.ReadRelayAgents(context.Background(), supplyPath, nowMS, supplyread.DefaultRelayMaxAgeMS)
 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -704,6 +709,10 @@ func (c *Collector) Snapshot() Snapshot {
 		Tasks:              append([]tasklog.Record{}, c.snap.Tasks...),
 		Failures:           append([]sessionlog.Event{}, c.snap.Failures...),
 		Backends:           make([]Backend, len(c.snap.Backends)),
+		RelayAgents:        relayAgentsSnap,
+	}
+	if relayAgentsErr != nil {
+		out.RelayAgents = supplyread.RelayAgentsSummary{Status: supplyread.StatusError}
 	}
 	if c.snap.LaneQueue != nil {
 		lv := *c.snap.LaneQueue

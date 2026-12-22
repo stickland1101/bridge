@@ -143,6 +143,12 @@ func (s *Store) PublishRelaySnapshot(ctx context.Context, in RelaySnapshot) (Rel
 				return err
 			}
 		}
+		// The complete snapshot owns the full current agent set; advance
+		// last_seen_at on every heartbeat even when the shape is unchanged so
+		// freshness reflects the latest observation rather than the last edge.
+		if err = syncRelayAgentsTx(ctx, tx, groups, in.ObservedAtMS, now); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO source_observations (source,revision,observed_at_ms,row_count,fingerprint)
 			VALUES('relay',?,?,?,?) ON CONFLICT(source) DO UPDATE SET revision=excluded.revision,
 			observed_at_ms=excluded.observed_at_ms, row_count=excluded.row_count, fingerprint=excluded.fingerprint`,
