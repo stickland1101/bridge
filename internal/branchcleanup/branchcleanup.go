@@ -496,3 +496,18 @@ func sanitizeOutput(s string) string {
 	}
 	return s
 }
+
+// IsProtectedBranch reports whether a short branch name is in the never-delete
+// set (integration/backup/live defaults plus extra globs). It is the exported
+// view of the same policy Cleanup enforces.
+func IsProtectedBranch(branch string, extra []string) bool {
+	branch = strings.TrimPrefix(strings.TrimSpace(branch), "refs/heads/")
+	if branch == "" {
+		return false
+	}
+	return protectedBranch(branch, "refs/heads/"+branch, extra)
+}
+
+// SanitizeOutput redacts URL userinfo and token-shaped strings and bounds the
+// text before it is logged or stored. It is the same redaction Cleanup applies.
+func SanitizeOutput(s string) string { return sanitizeOutput(s) }

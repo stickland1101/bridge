@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/stickland1101/bridge/internal/branchmetrics"
 	"github.com/stickland1101/bridge/internal/bridgedb"
 	"github.com/stickland1101/bridge/internal/dispatch"
 	"github.com/stickland1101/bridge/internal/dynconc"
@@ -77,6 +78,14 @@ type reconcilerOwnerFlags struct {
 	maxAge          time.Duration
 	materialize     bool
 	materializePipe bool
+
+	branchMetrics            bool
+	branchMetricsRepos       string
+	branchMetricsRoot        string
+	branchMetricsEvery       time.Duration
+	branchMetricsRef         string
+	branchMetricsMaxAncestry int
+	branchMetricsTimeout     time.Duration
 }
 
 func newReconcilerOwnerFlags(name string) (*flag.FlagSet, *reconcilerOwnerFlags) {
@@ -101,22 +110,36 @@ func newReconcilerOwnerFlags(name string) (*flag.FlagSet, *reconcilerOwnerFlags)
 	// Default ON: the owner is also the production writer for changes/trains/
 	// pipeline_events. BRIDGE_OWNER_PIPELINE=0 is the explicit escape hatch.
 	fs.BoolVar(&f.materializePipe, "materialize-pipeline", envBool("BRIDGE_OWNER_PIPELINE", true), "materialize changes/trains/pipeline_events real rows (env BRIDGE_OWNER_PIPELINE)")
+	// Branch metrics run in the same owner tick and the same single-writer DB
+	// handle. The deploy unit sets BRIDGE_BRANCH_METRICS=1; default off keeps
+	// unit tests and read-only diagnostics free of network probes.
+	fs.BoolVar(&f.branchMetrics, "branch-metrics", envBool("BRIDGE_BRANCH_METRICS", false), "reconcile branch metrics with ls-remote (env BRIDGE_BRANCH_METRICS)")
+	fs.StringVar(&f.branchMetricsRepos, "branch-metrics-repos", envString("BRIDGE_BRANCH_METRICS_REPOS", ""), "comma list name or name=dir (default five repos)")
+	fs.StringVar(&f.branchMetricsRoot, "branch-metrics-root", envString("BRIDGE_BRANCH_METRICS_ROOT", branchmetrics.DefaultRepoRoot), "checkout root for bare repo names")
+	fs.DurationVar(&f.branchMetricsEvery, "branch-metrics-every", envDuration("BRIDGE_BRANCH_METRICS_EVERY", branchmetrics.DefaultEvery), "branch metrics throttle (0 = every tick)")
+	fs.StringVar(&f.branchMetricsRef, "branch-metrics-integration-ref", envString("BRIDGE_BRANCH_METRICS_INTEGRATION_REF", "refs/heads/beta"), "merge target ref")
+	fs.IntVar(&f.branchMetricsMaxAncestry, "branch-metrics-max-ancestry", 200, "max merge-base checks per repo (0 = unlimited)")
+	fs.DurationVar(&f.branchMetricsTimeout, "branch-metrics-timeout", 2*time.Minute, "branch metrics git timeout per tick")
 	return fs, f
 }
 
 type ownerTickSummary struct {
-	AtMS           int64  `json:"at_ms"`
-	Mode           string `json:"mode"`
-	DB             string `json:"db"`
-	Lanes          int    `json:"lanes"`
-	LaneEvents     int    `json:"lane_events"`
-	Changes        int    `json:"changes"`
-	Trains         int    `json:"trains"`
-	PipelineEvents int    `json:"pipeline_events"`
-	TickID         string `json:"tick_id"`
-	Desired        int    `json:"desired"`
-	Clamped        int    `json:"clamped"`
-	Errors         int    `json:"errors"`
+	AtMS                   int64    `json:"at_ms"`
+	Mode                   string   `json:"mode"`
+	DB                     string   `json:"db"`
+	Lanes                  int      `json:"lanes"`
+	LaneEvents             int      `json:"lane_events"`
+	Changes                int      `json:"changes"`
+	Trains                 int      `json:"trains"`
+	PipelineEvents         int      `json:"pipeline_events"`
+	TickID                 string   `json:"tick_id"`
+	Desired                int      `json:"desired"`
+	Clamped                int      `json:"clamped"`
+	Errors                 int      `json:"errors"`
+	BranchMetrics          int      `json:"branch_metrics"`
+	BranchMetricsSkipped   int      `json:"branch_metrics_skipped"`
+	BranchMetricsErrors    int      `json:"branch_metrics_errors"`
+	BranchMetricsErrorText []string `json:"branch_metrics_error_text,omitempty"`
 }
 
 func reconcilerOwnerServe(args []string) {
@@ -147,8 +170,10 @@ func reconcilerOwnerServe(args []string) {
 		if f.jsonOut {
 			writeJSON(os.Stdout, sum)
 		} else {
-			fmt.Printf("reconciler-owner shadow tick: db=%s lanes=%d lane_events=%d changes=%d trains=%d pipeline_events=%d tick=%s desired=%d clamped=%d errors=%d mode=shadow\n",
-				sum.DB, sum.Lanes, sum.LaneEvents, sum.Changes, sum.Trains, sum.PipelineEvents, sum.TickID, sum.Desired, sum.Clamped, sum.Errors)
+			fmt.Printf("reconciler-owner shadow tick: db=%s lanes=%d lane_events=%d changes=%d trains=%d pipeline_events=%d branch_metrics=%d branch_metrics_skipped=%d branch_metrics_errors=%d tick=%s desired=%d clamped=%d errors=%d mode=shadow\n",
+				sum.DB, sum.Lanes, sum.LaneEvents, sum.Changes, sum.Trains, sum.PipelineEvents,
+				sum.BranchMetrics, sum.BranchMetricsSkipped, sum.BranchMetricsErrors,
+				sum.TickID, sum.Desired, sum.Clamped, sum.Errors)
 		}
 		return nil
 	}
@@ -245,6 +270,34 @@ func runReconcilerOwnerTick(ctx context.Context, f reconcilerOwnerFlags) (ownerT
 	} {
 		if err := db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(dst); err != nil {
 			return sum, fmt.Errorf("count %s: %w", table, err)
+		}
+	}
+	if f.branchMetrics {
+		specs, err := branchmetrics.ParseRepoSpecs(f.branchMetricsRepos, f.branchMetricsRoot)
+		if err != nil {
+			sum.BranchMetricsErrorText = append(sum.BranchMetricsErrorText, err.Error())
+		} else {
+			bmCtx, cancel := context.WithTimeout(ctx, f.branchMetricsTimeout)
+			res, bmErr := branchmetrics.Reconcile(bmCtx, db, branchmetrics.Options{
+				Repos: specs,
+				Observer: branchmetrics.GitObserver{
+					IntegrationRef: f.branchMetricsRef, MaxAncestryChecks: f.branchMetricsMaxAncestry,
+					FetchIntegration: true,
+				},
+				Every: f.branchMetricsEvery,
+				Logf: func(format string, a ...any) {
+					fmt.Fprintf(os.Stderr, format+"\n", a...)
+				},
+			})
+			cancel()
+			if bmErr != nil {
+				sum.BranchMetricsErrorText = append(sum.BranchMetricsErrorText, bmErr.Error())
+			} else {
+				sum.BranchMetrics = res.Written
+				sum.BranchMetricsSkipped = res.Skipped
+				sum.BranchMetricsErrors = len(res.Errors)
+				sum.BranchMetricsErrorText = append(sum.BranchMetricsErrorText, res.Errors...)
+			}
 		}
 	}
 	return sum, nil

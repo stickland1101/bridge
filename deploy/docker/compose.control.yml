@@ -544,6 +544,8 @@ services:
       BRIDGE_RECONCILER_HEALTH_MAX_AGE: "${BRIDGE_RECONCILER_HEALTH_MAX_AGE:-3m}"
       BRIDGE_OWNER_MATERIALIZE: "${BRIDGE_OWNER_MATERIALIZE:-1}"
       BRIDGE_OWNER_PIPELINE: "${BRIDGE_OWNER_PIPELINE:-1}"
+      BRIDGE_BRANCH_METRICS: "${BRIDGE_BRANCH_METRICS:-1}"
+      BRIDGE_BRANCH_METRICS_ROOT: "${BRIDGE_BRANCH_METRICS_ROOT:-/work}"
       BRIDGE_DB: "${BRIDGE_RECONCILER_DB:-/home/bridge/.local/state/bridge/bridge.db}"
       CODEG_ACP_TRANSCRIPTS: "${BRIDGE_RECONCILER_TRANSCRIPTS:-/home/bridge/.local/share/codeg/acp-transcripts}"
       BRIDGE_LANE_INBOX: "${BRIDGE_RECONCILER_INBOX:-/home/bridge/.local/state/bridge/lane-inbox}"
@@ -555,6 +557,7 @@ services:
     volumes:
       - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
       - /home/collin/.local/share/codeg:/home/bridge/.local/share/codeg:ro
+      - /work:/work:ro
     mem_limit: "${BRIDGE_RECONCILER_MEM_LIMIT:-0}"
     stop_grace_period: 15s
     entrypoint: ["/usr/local/bin/entrypoint-reconciler-owner.sh"]

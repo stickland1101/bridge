@@ -38,6 +38,10 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchCleanupMain(args[1:], stdout, stderr)
 	case "precheck":
 		return branchPrecheckMain(args[1:], stdout, stderr)
+	case "metrics":
+		return branchMetricsMain(args[1:], stdout, stderr)
+	case "deletions":
+		return branchDeletionsMain(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -221,7 +225,7 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck> [flags]
+	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|metrics|deletions> [flags]
 
 precheck（派发 merge lane 前，只读 ls-remote 核源支是否存在）:
   bridge branch precheck -dir DIR -source BRANCH[,BRANCH...]
@@ -240,6 +244,17 @@ cleanup（合入后删源分支并复核）：
      merge-base --is-ancestor 要求源分支已合入该实时 tip（不信任陈旧本地 ref）；
   4. git push <remote> --delete <refs/heads/...>（绝不 force）；
   5. 删除后 ls-remote 复核不存在；失败/仍存在必须显式上报。
+
+metrics（统一 DB 的分支指标；dash 只读 DB，不探活）:
+  bridge branch metrics reconcile [-db PATH] [-repos LIST] [-root DIR]
+                        [-every 5m] [-force] [-json]
+  bridge branch metrics show [-db PATH] [-repos LIST] [-json]
+
+deletions（append-only 删除清单，DB 触发器拒绝改/删）:
+  bridge branch deletions append -repo R -branch B -reason CODE
+                        [-manifest M] [-head SHA] [-target-ref REF] [-target-sha SHA]
+                        [-tier T] [-requester ID] [-restore-ref REF] [-json]
+  bridge branch deletions list [-db PATH] [-repo R] [-limit N] [-json]
 
 flags:
   -dir DIR             git checkout 目录（默认 .）
