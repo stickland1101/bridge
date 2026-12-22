@@ -59,6 +59,8 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchShadowMain(args[1:], stdout, stderr)
 	case "gate":
 		return branchGateMain(args[1:], stdout, stderr)
+	case "merged-gate":
+		return branchMergedGateMain(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -396,7 +398,16 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow|gate> [flags]
+	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow|gate|merged-gate> [flags]
+
+merged-gate（branch-delete 已合支 shadow 判定；不要求真开关，零删除）:
+  bridge branch merged-gate -input GATE_INPUT.json [-json]
+  只读评估与 gate 相同的六门（shadow 对账/祖先核/protected 清单/403 清单/
+  回滚/审计真行），并额外要求候选为 tier B（merged）且 deletable。
+  BRANCH_DELETE_TRUE_SWITCH 只记录不要求；即使六门全过也输出 execute=false，
+  本命令绝不 push/delete/force 更新任何 ref。
+  退出码: 0 六门全过且全部为已合支（仅 shadow 资格）；3 有门或分类被拦；
+           2 参数/输入错误；1 读取失败。
 
 gate（branch-delete 真开关六门只读评估，默认关；零删除）:
   bridge branch gate -input GATE_INPUT.json [-json]

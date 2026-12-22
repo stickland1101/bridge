@@ -140,22 +140,8 @@ func EvaluateTrueSwitch(in GateInput) TrueSwitchDecision {
 		Deletable:  len(deletableCandidates(in.Manifest)),
 		DecidedAt:  now,
 	}
-	d.Gates = []GateResult{
-		gateShadowReconcile(in, now),
-		gateAncestry(in),
-		gateProtected(in),
-		gateDenied403(in),
-		gateRollback(in),
-		gateAuditTrueRows(in, now),
-	}
-	var failed []string
-	allOK := true
-	for _, g := range d.Gates {
-		if !g.OK {
-			allOK = false
-			failed = append(failed, g.Gate)
-		}
-	}
+	d.Gates = evaluateSixGates(in, now)
+	allOK, failed := summarizeGates(d.Gates)
 	d.Allowed = in.Enabled && allOK
 	switch {
 	case !in.Enabled:
@@ -166,6 +152,32 @@ func EvaluateTrueSwitch(in GateInput) TrueSwitchDecision {
 		d.Reason = "all six gates passed; execute remains unavailable in this lane"
 	}
 	return d
+}
+
+// evaluateSixGates runs the fixed, independent gate set. Both the true-switch
+// proof and the merged-gate shadow use this one list so the two determinations
+// cannot drift apart.
+func evaluateSixGates(in GateInput, now time.Time) []GateResult {
+	return []GateResult{
+		gateShadowReconcile(in, now),
+		gateAncestry(in),
+		gateProtected(in),
+		gateDenied403(in),
+		gateRollback(in),
+		gateAuditTrueRows(in, now),
+	}
+}
+
+// summarizeGates reports whether every gate passed and names the failed ones.
+func summarizeGates(gates []GateResult) (allOK bool, failed []string) {
+	allOK = true
+	for _, g := range gates {
+		if !g.OK {
+			allOK = false
+			failed = append(failed, g.Gate)
+		}
+	}
+	return allOK, failed
 }
 
 func newGate(name string) GateResult { return GateResult{Gate: name, OK: true, Code: "ok"} }
