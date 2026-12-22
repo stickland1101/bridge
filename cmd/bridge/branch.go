@@ -63,6 +63,8 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchMergedGateMain(args[1:], stdout, stderr)
 	case "shadow-apply":
 		return branchShadowApplyMain(args[1:], stdout, stderr)
+	case "shadow-r2":
+		return branchShadowR2Main(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -400,7 +402,7 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow|gate|merged-gate|shadow-apply> [flags]
+	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow|gate|merged-gate|shadow-apply|shadow-r2> [flags]
 
 shadow-apply（branch-delete 已合支 shadow 计划应用；默认关；零删除）:
   bridge branch shadow-apply -input GATE_INPUT.json [-db PATH] [-apply] [-json]
@@ -413,6 +415,17 @@ shadow-apply（branch-delete 已合支 shadow 计划应用；默认关；零删�
   不改 manifest/event，不 push/delete/force 更新任何 ref。
   退出码: 0 计划 eligible（仅 shadow）；3 有门或分类被拦；4 shadow 开关未开；
            2 参数/输入错误；1 读取或指标写入失败。
+
+shadow-r2（已合未删清单 shadow 判定：只核祖先与保护名单；零删除）:
+  bridge branch shadow-r2 -input R2_INPUT.json [-dir GIT_DIR] [-target REF]
+                          [-protected NAMES] [-json]
+  输入是已合未删清单（branch/expected_head/live_head）。祖先核用本地 git
+  rev-list 独立重算（不信任调用方断言、不 lazy fetch），保护名单取内置
+  模式 + 显式 policy + 目标 ref。BRANCH_DELETE_TRUE_SWITCH 只记录、不要求；
+  即使全部候选可删也输出 execute=false，本命令绝不 push/delete/force 更新。
+  BRANCH_DELETE_ENABLED 未开时拒绝并退出 4（不读输入、不跑 git）。
+  退出码: 0 清单全部 eligible（仅 shadow）；3 有 hold；4 shadow 开关未开；
+           2 参数/输入错误；1 git/读取失败。
 
 merged-gate（branch-delete 已合支 shadow 判定；不要求真开关，零删除）:
   bridge branch merged-gate -input GATE_INPUT.json [-json]
