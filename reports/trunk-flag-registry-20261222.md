@@ -1,5 +1,12 @@
 # Trunk feature flag registry
 
+> Rebase note (2026-12-22): this historical settlement was rebased onto beta
+> `d40b9539` by lane `fix/trunk-flag-rebase-20261222`. On the rebased branch the
+> feature flag schema version is `19` (after beta `docsChannel=18`), not `15`;
+> see `reports/trunk-flag-rebase-20261222.md` (`TRUNK-FLAG-REBASE-DONE`) for the
+> semantic conflict resolution, registration-surface checklist, and rebased
+> verification/smoke. The source-lane smoke below is pre-rebase history.
+
 Lane: `fix/trunk-flag-registry-20261222`
 Marker: `TRUNK-FLAG-DONE`
 Repo: `bridge` (trunk), task level T3.
