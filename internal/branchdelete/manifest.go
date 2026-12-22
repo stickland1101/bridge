@@ -148,7 +148,7 @@ func decide(opts Options, targetRef, branch, ref, liveHead, expectedHead string,
 	if ev.LatestKind == "recreate" {
 		return TierRecreated, "latest event is a same-name recreate; older manifests are invalid"
 	}
-	if !ev.LatestAt.IsZero() && ev.LatestAt.After(now.Add(-window)) && ev.LatestKind != "" {
+	if !ev.LatestAt.IsZero() && ev.LatestAt.After(now.Add(-window)) && ev.LatestKind != "" && ev.LatestKind != KindPropose {
 		return TierInFlight, "branch had a recent event inside the in-flight window"
 	}
 	cr, ok := cache[liveHead]

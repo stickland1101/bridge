@@ -46,6 +46,8 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchEventMain(args[1:], stdout, stderr)
 	case "poll":
 		return branchPollMain(args[1:], stdout, stderr)
+	case "shadow":
+		return branchShadowMain(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -172,6 +174,184 @@ func branchPrecheckMain(args []string, stdout, stderr io.Writer) int {
 		printBranchPrecheck(stdout, res)
 	}
 	return res.ExitCode()
+}
+
+// fetchShadowHeads fetches every head commit-only into an isolated bare mirror.
+// Only filtered variants are attempted: a bulk unfiltered fetch (all blobs) is
+// never an acceptable fallback for a metadata classification run.
+func fetchShadowHeads(dir, remote string) error {
+	var last error
+	for _, filter := range []string{"--filter=tree:0", "--filter=blob:none"} {
+		cmd := exec.Command("git", "-C", dir, "fetch", "-q", "--no-tags", filter, remote, "+refs/heads/*:refs/shadow/*")
+		if out, err := cmd.CombinedOutput(); err == nil {
+			return nil
+		} else {
+			last = fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+	}
+	return fmt.Errorf("filtered fetch failed (no unfiltered fallback): %w", last)
+}
+
+func gitShadowOut(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// branchShadowMain classifies all live heads A-H into a shadow manifest. It is
+// read-only with respect to refs: one filtered fetch into a temp mirror, then
+// local ancestry walks. It never pushes or deletes.
+func branchShadowMain(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("branch shadow", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", ".", "git checkout directory (used only to reach the configured remote)")
+	remote := fs.String("remote", "origin", "git remote name")
+	repo := fs.String("repo", "", "repository identity (default: remote URL)")
+	target := fs.String("target", "beta", "integration target branch")
+	dbPath := fs.String("db", "", "unified bridge.db path (default BRIDGE_DB)")
+	jsonOut := fs.Bool("json", false, "output the full manifest JSON")
+	keep := fs.Bool("keep", false, "keep the temp mirror and print its path for independent sampling")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+	if !branchdelete.Enabled(os.Getenv) {
+		fmt.Fprintf(stderr, "branch shadow: %s is off (default); no classification written\n", branchdelete.EnvEnabled)
+		return 4
+	}
+	remoteURLOut, err := exec.Command("git", "-C", *dir, "remote", "get-url", *remote).Output()
+	if err != nil {
+		fmt.Fprintf(stderr, "branch shadow: cannot resolve remote %s: %v\n", *remote, err)
+		return 1
+	}
+	remoteURL := strings.TrimSpace(string(remoteURLOut))
+	repoName := strings.TrimSpace(*repo)
+	if repoName == "" {
+		repoName = remoteURL
+	}
+	out, err := exec.Command("git", "-C", *dir, "ls-remote", "--heads", *remote).Output()
+	if err != nil {
+		fmt.Fprintf(stderr, "branch shadow: ls-remote failed (UNKNOWN, not empty): %v\n", err)
+		return 1
+	}
+	live := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 {
+			live[f[1]] = f[0]
+		}
+	}
+	targetRef := branchdelete.BranchRef(*target)
+	targetHead := live[targetRef]
+	if targetHead == "" {
+		fmt.Fprintf(stderr, "branch shadow: target %s is not advertised; cannot classify (UNKNOWN)\n", targetRef)
+		return 1
+	}
+	mirror, err := os.MkdirTemp("", "bridge-shadow-mirror-*")
+	if err != nil {
+		fmt.Fprintf(stderr, "branch shadow: %v\n", err)
+		return 1
+	}
+	if !*keep {
+		defer os.RemoveAll(mirror)
+	}
+	if _, err := gitShadowOut(mirror, "init", "--bare", "-q"); err != nil {
+		fmt.Fprintf(stderr, "branch shadow: mirror init: %v\n", err)
+		return 1
+	}
+	if err := fetchShadowHeads(mirror, remoteURL); err != nil {
+		fmt.Fprintf(stderr, "branch shadow: %v\n", err)
+		return 1
+	}
+	// One ancestry walk of the target gives the merged set; unmerged heads
+	// only need their divergence counts.
+	targetLocal := "refs/shadow/" + branchdelete.ShortBranch(targetRef)
+	anc, err := gitShadowOut(mirror, "rev-list", targetLocal)
+	if err != nil {
+		fmt.Fprintf(stderr, "branch shadow: rev-list target: %v\n", err)
+		return 1
+	}
+	merged := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(anc), "\n") {
+		if line != "" {
+			merged[line] = true
+		}
+	}
+	compare := func(_, candidate string) (int, int, error) {
+		if merged[candidate] {
+			return 0, 0, nil
+		}
+		aheadOut, err := gitShadowOut(mirror, "rev-list", "--count", targetLocal+".."+candidate)
+		if err != nil {
+			return 0, 0, fmt.Errorf("rev-list ahead %s: %v", candidate, err)
+		}
+		behindOut, err := gitShadowOut(mirror, "rev-list", "--count", candidate+".."+targetLocal)
+		if err != nil {
+			return 0, 0, fmt.Errorf("rev-list behind %s: %v", candidate, err)
+		}
+		var ahead, behind int
+		if _, err := fmt.Sscanf(strings.TrimSpace(aheadOut), "%d", &ahead); err != nil {
+			return 0, 0, err
+		}
+		if _, err := fmt.Sscanf(strings.TrimSpace(behindOut), "%d", &behind); err != nil {
+			return 0, 0, err
+		}
+		return ahead, behind, nil
+	}
+	var branches []string
+	for ref := range live {
+		branches = append(branches, branchdelete.ShortBranch(ref))
+	}
+	sortStringsCLI(branches)
+	inputs := make([]branchdelete.CandidateInput, 0, len(branches))
+	for _, branch := range branches {
+		head := live[branchdelete.BranchRef(branch)]
+		inputs = append(inputs, branchdelete.CandidateInput{Branch: branch, ExpectedHead: head, LiveHead: head})
+	}
+	store, closeStore, err := openBranchDeleteStore(*dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "branch shadow: %v\n", err)
+		return 1
+	}
+	defer closeStore()
+	ctx := context.Background()
+	events, err := store.LatestEvents(ctx, repoName)
+	if err != nil {
+		fmt.Fprintf(stderr, "branch shadow: latest events: %v\n", err)
+		return 1
+	}
+	m := branchdelete.BuildManifest(branchdelete.Options{
+		Repo: repoName, TargetRef: targetRef, TargetHead: targetHead,
+		Remote: *remote, Now: time.Now().UTC(), Events: events, Compare: compare,
+	}, inputs)
+	if err := store.SaveManifest(ctx, m); err != nil {
+		fmt.Fprintf(stderr, "branch shadow: save manifest: %v\n", err)
+		return 1
+	}
+	if *jsonOut {
+		writeJSON(stdout, m)
+	} else {
+		fmt.Fprintf(stdout, "manifest: %s\nrepo: %s\ntarget: %s %s\nls_remote_heads: %d\nclassified: %d\ndeletable: %d\nheld: %d\nunknown: %d\n",
+			m.ManifestID, repoName, targetRef, targetHead, len(live), len(m.Candidates), m.Deletable, m.Held, m.Unknown)
+		for _, tier := range branchdelete.AllTiers {
+			fmt.Fprintf(stdout, "tier_%s: %d\n", tier, m.Tiers[tier])
+		}
+	}
+	if *keep {
+		fmt.Fprintf(stderr, "mirror_kept: %s\n", mirror)
+	}
+	return 0
+}
+
+func sortStringsCLI(v []string) {
+	for i := 1; i < len(v); i++ {
+		for j := i; j > 0 && v[j] < v[j-1]; j-- {
+			v[j], v[j-1] = v[j-1], v[j]
+		}
+	}
 }
 
 // openBranchDeleteStore opens the unified DB for branch_events. An explicit
@@ -378,7 +558,7 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|event|poll> [flags]
+	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|event|poll|shadow> [flags]
 
 precheck（派发 merge lane 前，只读 ls-remote 核源支是否存在）:
   bridge branch precheck -dir DIR -source BRANCH[,BRANCH...]
@@ -416,6 +596,14 @@ event（把 webhook/poll/broker 观测写入统一 DB 的 branch_events）:
 poll（一次 ls-remote 快照 -> diff -> branch_events）:
   bridge branch poll [-dir DIR] [-remote origin] [-repo REPO] [-db PATH] [-json]
   只读 ls-remote；ls-remote 失败按 UNKNOWN 退出 1，绝不当作“所有支已删除”。
+
+shadow（全支 A-H 分档，只写 shadow manifest，零删除）:
+  BRANCH_DELETE_ENABLED=on bridge branch shadow [-dir DIR] [-remote origin]
+                       [-repo REPO] [-target beta] [-db PATH] [-json] [-keep]
+  一次 ls-remote 快照 + 隔离 bare mirror 的 commit-only filtered fetch；
+  target 祖先集合一次算出，未合支再算 ahead/behind。绝不 push/delete。
+  只尝试 --filter=tree:0 / --filter=blob:none，绝不回退到无过滤整仓 fetch。
+  -keep 保留 mirror 供独立抽样复核（stderr 打印路径）。
 
 退出码:
   0  已删除或本来就不存在，ls-remote 复核通过
