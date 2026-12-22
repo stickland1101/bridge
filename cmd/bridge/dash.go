@@ -140,6 +140,7 @@ func cmdDash(args []string) {
 	credsKey := fs.String("creds-key-file", "", "旧版直连密钥库主密钥文件（32 字节，0600；配置 -creds-broker-socket 时不读取）")
 	credsAudit := fs.String("creds-audit", "", "凭据密钥库审计日志（空=<creds-store>/audit.jsonl）")
 	credsDB := fs.String("creds-db", "", "统一凭据事件库 bridge.db（空=BRIDGE_DB 或默认 ~/.local/state/bridge/bridge.db）")
+	tempKeysModels := fs.String("temp-keys-models", os.Getenv("BRIDGE_TEMP_KEYS_MODELS"), "临时 key 单源生成的 models.json（空=BRIDGE_TEMP_KEYS_MODELS 或 PI_CODING_AGENT_DIR/models.json 或 ~/.pi/agent/models.json）")
 	enrollStorePath := fs.String("enroll-store", envOr("BRIDGE_ENROLL_STORE", filepath.Join(bridgeConfigDir(), "enroll-codes.json")), "一次性注册码存储文件（只存 SHA-256，0600；空表示关闭注册码）")
 	enrollServer := fs.String("enroll-server", envOr("BRIDGE_ENROLL_SERVER", "https://code.stickland.top"), "设备侧命令里的控制面地址")
 	enrollRelayHost := fs.String("enroll-relay-host", envOr("BRIDGE_ENROLL_RELAY_HOST", "code.stickland.top"), "设备 serve 连接的 relay 主机名")
@@ -308,6 +309,7 @@ func cmdDash(args []string) {
 		CredsKeyFile:            *credsKey,
 		CredsAuditPath:          *credsAudit,
 		CredsDBPath:             *credsDB,
+		TempKeysModelsPath:      *tempKeysModels,
 		EnrollStore:             enrollStore,
 		EnrollServerURL:         *enrollServer,
 		EnrollRelayHost:         *enrollRelayHost,
