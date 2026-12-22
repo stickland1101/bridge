@@ -157,13 +157,30 @@ No unit/build result is presented as an end-to-end smoke: the real CLI
 
 ## 7. Test log
 
-`go test` was started in the background in the isolated checkout with
-`TMPDIR=/tmp/credmax-session/run.GCWmegHa`. Result is appended here before the
-final push (checkpoint may precede it):
+`go test ./internal/credtools ./internal/credbroker ./internal/credgate -count=1`
+was run in the isolated checkout with `TMPDIR=/tmp/credmax-session/run.GCWmegHa`
+(`rc=1` overall):
 
 ```text
-PENDING
+--- FAIL: TestCredDoctorBootstrapSubprocess (120.06s)
+    doctor_bootstrap_test.go:273: build real bridge for subprocess test: signal: killed
+FAIL	github.com/stickland1101/bridge/internal/credtools	130.051s
+ok  	github.com/stickland1101/bridge/internal/credbroker	215.773s
+ok  	github.com/stickland1101/bridge/internal/credgate	2.192s
 ```
+
+The single failure is the test's own 2-minute `go build ./cmd/bridge` subprocess
+timeout on a cold build cache (`context.WithTimeout(..., 2*time.Minute)` in
+`doctorTestBuildBridge`), not a code assertion. Isolated retry with a warm
+cache and a 10-minute test timeout:
+
+```text
+$ go test ./internal/credtools -run '^TestCredDoctorBootstrapSubprocess$' -count=1 -timeout 10m
+ok  	github.com/stickland1101/bridge/internal/credtools	44.310s   # rc=0
+```
+
+No test result is hidden: the cold-cache timeout is recorded as FAIL above,
+and the retry PASS is recorded separately.
 
 ## 8. Registry / surface checklist (登记面清单)
 
