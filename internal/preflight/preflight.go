@@ -926,7 +926,7 @@ func pinLeaseForSampledRow(mgr *sched.Manager, kind, rowName string, h client.He
 	if pinRID != "" && (sampledRID == pinRID || healthRID == pinRID) {
 		return pinned, true, ""
 	}
-	if strings.EqualFold(strings.TrimSpace(sampled.Backend), strings.TrimSpace(rowName)) && sampledRID == "" && healthRID == "" {
+	if backendname.Equal(strings.TrimSpace(sampled.Backend), strings.TrimSpace(rowName)) && sampledRID == "" && healthRID == "" {
 		// 通用行无身份采样：池内目标租约的剩余时间门与准入硬门同口径补查
 		// （采样合成租约的到期来自健康自报，可能缺失）。
 		if mgr != nil && pinned.ExpiresAt > 0 {

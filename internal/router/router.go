@@ -104,7 +104,7 @@ func onlyMatches(only []string, name string) bool {
 		return true
 	}
 	for _, n := range only {
-		if n == name {
+		if backendname.Equal(n, name) {
 			return true
 		}
 	}
