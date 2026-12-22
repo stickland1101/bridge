@@ -1426,6 +1426,8 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			strings.HasSuffix(p, "/api/lane-ledger/export.md") || strings.HasSuffix(p, "/api/lane-ledger/export") ||
 			strings.HasSuffix(p, "/api/lane-ledger/lane"):
 			c.handleLaneLedger(w, r)
+		case strings.HasSuffix(p, "/api/flags"):
+			c.handleFlagsInventory(w, r)
 		case strings.HasSuffix(p, "/api/state"):
 			// 事件化推送：带上一轮 rev 且状态未变时只回增量（heartbeat），
 			// 首屏/rev 不匹配/?full=1 时回全量。见 event_push.go。
