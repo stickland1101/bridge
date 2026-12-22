@@ -262,9 +262,9 @@ func TestStreamDropTunnelClosedPerStream(t *testing.T) {
 // 被 streamUpWaitTimeout 截断（half-open-timeout），handleConn 不再永久
 // 占用连接配额槽。
 func TestStreamDropHalfOpenUpWaitTimeout(t *testing.T) {
-	old := streamUpWaitTimeout
-	streamUpWaitTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { streamUpWaitTimeout = old })
+	old := streamUpWaitTimeout()
+	setStreamUpWaitTimeout(200 * time.Millisecond)
+	t.Cleanup(func() { setStreamUpWaitTimeout(old) })
 
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -304,7 +304,7 @@ func TestStreamDropHalfOpenUpWaitTimeout(t *testing.T) {
 	}
 	select {
 	case <-started:
-	default:
+	case <-time.After(2 * time.Second):
 		t.Fatal("执行端 handler 未运行（半关闭未发生）")
 	}
 	// 此时下行已 EOF、上行无数据、连接仍开着：等超时分类日志。

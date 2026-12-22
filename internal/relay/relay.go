@@ -2325,7 +2325,7 @@ func (s *Server) handleConn(conn net.Conn, name string, f fence) {
 	// 时，handleConn 永远挂着，白占一个连接配额槽（半开泄漏）。响应已在
 	// EOF 时送完，上行再等超过 streamUpWaitTimeout 视为对端不再需要，
 	// 按 half-open-timeout 分类记日志并收尾（defer 关 conn + RST 流）。
-	timer := time.NewTimer(streamUpWaitTimeout)
+	timer := time.NewTimer(streamUpWaitTimeout())
 	defer timer.Stop()
 	select {
 	case <-upDone:
@@ -2369,13 +2369,23 @@ func init() {
 	setEmptyLogWindow(5 * time.Minute)
 	setFenceRejectLogWindow(5 * time.Minute)
 	setLeaseRejectLogWindow(60 * time.Second)
+	setStreamUpWaitTimeout(120 * time.Second)
 }
 
 // streamUpWaitTimeout 是 handleConn 在下行已干净半关闭后等待上行收尾的
 // 上限（见 handleConn 第二阶段）。120s 与执行端 http.Server IdleTimeout
 // 同量级：正常请求响应送完后上行早已 EOF，只有半开连接会耗满它。
-// 是变量而非常量，测试用短超时验证。
-var streamUpWaitTimeout = 120 * time.Second
+// 用 atomic 保存：handleConn goroutine 在读取，测试会在 Cleanup 中恢复，
+// 普通包级变量曾触发 -race（与 streamDropLogWindowNanos 同一模式）。
+var streamUpWaitTimeoutNanos atomic.Int64
+
+func streamUpWaitTimeout() time.Duration {
+	return time.Duration(streamUpWaitTimeoutNanos.Load())
+}
+
+func setStreamUpWaitTimeout(d time.Duration) {
+	streamUpWaitTimeoutNanos.Store(int64(d))
+}
 
 var errStreamUpWaitTimeout = errors.New("up-wait timeout: peer half-closed but control conn stayed open")
 
