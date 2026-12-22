@@ -70,6 +70,12 @@ func (l *Ledger) materializePipeline(ctx context.Context, opts ReconcileOptions,
 			addErr("lane %s: %v", lane.LaneID, err)
 		}
 	}
+	// Heal relation rows that are fully derivable from trains/changes but were
+	// never written (pre-migration trains, a lost relation row). Reconcile below
+	// still reports anything that cannot be repaired, such as orphan trains.
+	if _, err := l.store.RepairPipelineTrainChanges(ctx); err != nil {
+		addErr("repair train_changes: %v", err)
+	}
 	rec, err := l.store.ReconcilePipeline(ctx)
 	if err != nil {
 		addErr("reconcile: %v", err)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Pipeline change/train/event projection.
@@ -465,6 +466,56 @@ func writePipelineTrainChangeTx(ctx context.Context, tx *sql.Tx, t PipelineTrain
 		return fmt.Errorf("bridgedb: update pipeline train_changes: %w", err)
 	}
 	return nil
+}
+
+// RepairPipelineTrainChanges backfills explicit train<->change relation rows
+// that are derivable from the authoritative trains/changes projection but are
+// absent (for example trains that predate the train_changes migration). It
+// never invents a relation for a train whose change row is missing, and it is
+// idempotent: existing relation rows are left untouched.
+func (s *Store) RepairPipelineTrainChanges(ctx context.Context) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("bridgedb: begin train_changes repair: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT `+pipelineTrainCols+` FROM trains t
+		WHERE EXISTS (SELECT 1 FROM changes c WHERE c.change_id=t.change_id)
+		  AND NOT EXISTS (SELECT 1 FROM train_changes tc
+		                  WHERE tc.train_id=t.train_id AND tc.change_id=t.change_id)
+		ORDER BY t.train_id`)
+	if err != nil {
+		return 0, fmt.Errorf("bridgedb: query missing train_changes: %w", err)
+	}
+	var missing []PipelineTrain
+	for rows.Next() {
+		tr, err := scanPipelineTrain(rows)
+		if err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		missing = append(missing, tr)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("bridgedb: iterate missing train_changes: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("bridgedb: close missing train_changes: %w", err)
+	}
+	nowMS := time.Now().UnixMilli()
+	for _, tr := range missing {
+		if err := writePipelineTrainChangeTx(ctx, tx, tr, nowMS); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("bridgedb: commit train_changes repair: %w", err)
+	}
+	return len(missing), nil
 }
 
 // RecordPipelineObservation materializes one change+train projection, its

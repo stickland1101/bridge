@@ -1393,14 +1393,6 @@ def execute_deploy(args, spec, request_sha=None, request_min_agent_version=None)
     try:
         lock.acquire(state)
         write_meta(conn, state, {"last_run_id": run_id, "last_sha": sha})
-        if request_sha:
-            held = db_idem_get(conn, READY_SCOPE, request_sha)
-            if held and isinstance(held["payload"], dict):
-                set_request_state(conn, request_sha, "CLAIMED", {"claimed_at": utcnow(), "run_id": run_id})
-            else:
-                db_idem_put(conn, READY_SCOPE, request_sha, {
-                    "sha": request_sha, "state": "CLAIMED", "requested_at": utcnow(),
-                    "requested_by": "manual-trigger", "run_id": run_id})
     except LockBusy as exc:
         conn.close()
         return {"status": "LOCKED", "error": str(exc), "run_id": run_id}, 1
@@ -1417,6 +1409,9 @@ def execute_deploy(args, spec, request_sha=None, request_min_agent_version=None)
             state["last_refusal"] = {"at": utcnow(), "code": "MIN_AGENT_VERSION", "message": msg}
             save_state(conn, state)
             write_meta(conn, state, {"alert": msg})
+            if request_sha:
+                set_request_state(conn, request_sha, "REFUSED", {
+                    "refused_at": utcnow(), "code": "MIN_AGENT_VERSION", "message": msg})
             return {"status": "REFUSED", "error": msg, "run_id": run_id,
                     "agent_version": AGENT_VERSION}, 1
         if sha in (state.get("rolled_back_shas") or {}):
@@ -1424,7 +1419,21 @@ def execute_deploy(args, spec, request_sha=None, request_min_agent_version=None)
             state["last_refusal"] = {"at": utcnow(), "code": "ROLLED_BACK_SHA", "message": msg}
             save_state(conn, state)
             write_meta(conn, state, {"alert": msg})
+            if request_sha:
+                set_request_state(conn, request_sha, "REFUSED", {
+                    "refused_at": utcnow(), "code": "ROLLED_BACK_SHA", "message": msg})
             return {"status": "REFUSED", "error": msg, "run_id": run_id}, 1
+
+        # Only after the no-escape preconditions above may a DEPLOY_READY
+        # request become CLAIMED. A refused request must not look in-flight.
+        if request_sha:
+            held = db_idem_get(conn, READY_SCOPE, request_sha)
+            if held and isinstance(held["payload"], dict):
+                set_request_state(conn, request_sha, "CLAIMED", {"claimed_at": utcnow(), "run_id": run_id})
+            else:
+                db_idem_put(conn, READY_SCOPE, request_sha, {
+                    "sha": request_sha, "state": "CLAIMED", "requested_at": utcnow(),
+                    "requested_by": "manual-trigger", "run_id": run_id})
 
         # pre-deploy gates
         escape = bool(args.escape_hatch or env_truthy("BRIDGE_DEPLOY_AGENT_ESCAPE_HATCH"))

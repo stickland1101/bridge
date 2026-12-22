@@ -33,17 +33,19 @@ REGISTRY = ROOT / "docs" / "lifecycle-registry.md"
 SHA = "d" * 40
 
 
-def make_db_with_pending(tmp: Path) -> Path:
+def make_db_with_pending(tmp: Path, extra: dict | None = None) -> Path:
     db = tmp / "bridge.db"
     create_db(db)
     conn = da.db_connect(str(db))
     try:
-        da.db_idem_put(conn, da.READY_SCOPE, SHA, {
+        payload = {
             "sha": SHA,
             "state": "DEPLOY_READY",
             "requested_at": da.utcnow(),
             "requested_by": "pipeline-enabled-wiring-test",
-        })
+        }
+        payload.update(extra or {})
+        da.db_idem_put(conn, da.READY_SCOPE, SHA, payload)
     finally:
         conn.close()
     return db
@@ -133,6 +135,19 @@ class PipelineEnabledWiringTest(unittest.TestCase):
             # gate/docker work; docker is intentionally absent on this host.
             self.assertEqual(request_state(db), "CLAIMED")
             self.assertIn("deploy_rc", out)
+
+    def test_min_agent_version_is_checked_before_claim(self):
+        # A request that this agent cannot satisfy must not be marked CLAIMED:
+        # the claim precondition (version) is evaluated first, and the request
+        # becomes a terminal REFUSED instead of looking like an active deploy.
+        with tempfile.TemporaryDirectory(prefix="pipeline-enabled-minver-") as td:
+            tmp = Path(td)
+            db = make_db_with_pending(tmp, {"min_agent_version": "999.0.0"})
+            proc = run_serve(tmp, db, {"PIPELINE_ENABLED": "1"})
+            out = self._parse_output(proc)
+            self.assertIs(out.get("auto_claim"), True)
+            self.assertEqual((out.get("deploy") or {}).get("status"), "REFUSED")
+            self.assertEqual(request_state(db), "REFUSED")
 
     def test_auto_claim_alias_and_unset_policy(self):
         with tempfile.TemporaryDirectory(prefix="pipeline-enabled-alias-") as td:
