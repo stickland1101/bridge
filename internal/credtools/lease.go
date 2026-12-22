@@ -469,14 +469,23 @@ func cmdRenew(ctx context.Context, args []string, socket string, stdout, stderr 
 		Client: client, Token: raw, TTL: time.Duration(*ttl) * time.Second,
 		Cap: &credbroker.Capability{Lease: *lease, Lane: *lane},
 	}
+	prevToken := sess.Token
 	if err := sess.Renew(ctx); err != nil {
 		fmt.Fprintf(stderr, "cred-lease: renew: %v\n", err)
 		return 1
 	}
-	_ = json.NewEncoder(stdout).Encode(map[string]any{
+	resp := map[string]any{
 		"id": sess.Cap.ID, "expires_at": sess.Cap.ExpiresAt,
 		"max_expires_at": sess.Cap.MaxExpiresAt, "renew_count": sess.Cap.RenewCount,
-	})
+	}
+	// The broker normally keeps the token stable across renewal; if a broker
+	// rotates it the caller must adopt the replacement or its next git call
+	// fails. Emit it on the protocol stdout only when it actually rotated (the
+	// same channel bootstrap -print-env uses for a fresh capability).
+	if sess.Token != prevToken {
+		resp["token"] = sess.Token
+	}
+	_ = json.NewEncoder(stdout).Encode(resp)
 	return 0
 }
 

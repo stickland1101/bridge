@@ -19,7 +19,7 @@ func TestDoctorExpiryAlertBeforeMax(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing expiry-alert check; checks=%+v", rep.Checks)
 	}
-	if c.OK || !c.Fatal || !rep.OK || rep.Ready {
+	if c.OK || !c.Fatal || rep.OK || rep.Ready {
 		t.Fatalf("near-expiry must alert fail-closed: check=%+v rep.ok=%v rep.ready=%v", c, rep.OK, rep.Ready)
 	}
 	if !strings.Contains(c.Detail, "expires-in") || !strings.Contains(c.Detail, "max-expires-in") {

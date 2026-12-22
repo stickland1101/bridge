@@ -345,6 +345,12 @@ func Doctor(opts DoctorOptions) DoctorReport {
 		(opts.CapabilityOnly || opts.Strict || strings.TrimSpace(opts.getenv(credbroker.EnvCredURL)) != "")
 	coreFatal := fatalIf(opts.CapabilityOnly || bootstrapActive)
 
+	// 1b. Pre-expiry alert (default on, escape hatch BRIDGE_CRED_EXPIRY_ALERT=off).
+	// Doctor used to fail only after EXPIRES had already elapsed; an operator
+	// saw ready=true inside the dangerous window before MAX_EXPIRES. This check
+	// reports remaining seconds only (never a token or raw env value).
+	rep.Checks = append(rep.Checks, expiryAlertCheck(opts))
+
 	// 2. Helper + lease availability. A shim, the standalone binary or
 	// `bridge cred ...` all count: what matters is that git and the bootstrap
 	// can find the plane.
@@ -537,6 +543,107 @@ func stagedDetail(staged []string) string {
 		return "no staged PAT on disk"
 	}
 	return "static PAT still staged: " + strings.Join(staged, ",")
+}
+
+const (
+	// EnvExpiryAlert is the escape hatch for the pre-expiry warning. Default
+	// is on; "off"/"0"/"false"/"no" disables the check (skipped, ok=true).
+	EnvExpiryAlert = "BRIDGE_CRED_EXPIRY_ALERT"
+	// EnvExpiryAlertLeadS overrides the EXPIRES warning lead in seconds.
+	EnvExpiryAlertLeadS = "BRIDGE_CRED_EXPIRY_ALERT_S"
+	// EnvMaxExpiryAlertLeadS overrides the MAX_EXPIRES warning lead in seconds.
+	EnvMaxExpiryAlertLeadS = "BRIDGE_CRED_MAX_ALERT_S"
+	// DefaultExpiryAlertLead is the default EXPIRES warning lead (same 300s
+	// margin the colab-lab renew gate uses).
+	DefaultExpiryAlertLead = 5 * time.Minute
+	// DefaultMaxExpiryAlertLead is the default MAX_EXPIRES warning lead.
+	DefaultMaxExpiryAlertLead = 15 * time.Minute
+)
+
+func parseAlertLead(raw string, def time.Duration) (time.Duration, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return def, true
+	}
+	n, err := time.ParseDuration(raw)
+	if err == nil {
+		if n < 0 {
+			return 0, false
+		}
+		return n, true
+	}
+	// Also accept bare seconds (CLI env style).
+	var sec int64
+	if _, err := fmt.Sscanf(raw, "%d", &sec); err != nil || sec < 0 {
+		return 0, false
+	}
+	return time.Duration(sec) * time.Second, true
+}
+
+// expiryAlertCheck warns before the capability (EXPIRES) or its hard lease
+// deadline (MAX_EXPIRES) runs out. It never echoes a credential value; detail
+// carries only remaining seconds and the configured lead.
+func expiryAlertCheck(opts DoctorOptions) DoctorCheck {
+	c := DoctorCheck{Name: "expiry-alert", OK: true}
+	switch strings.ToLower(strings.TrimSpace(opts.getenv(EnvExpiryAlert))) {
+	case "off", "0", "false", "no":
+		c.Skipped = true
+		c.Detail = "disabled by " + EnvExpiryAlert + "=off"
+		return c
+	case "", "on", "1", "true", "yes":
+	default:
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "config invalid: " + EnvExpiryAlert + " must be on/off"
+		return c
+	}
+	expLead, ok := parseAlertLead(opts.getenv(EnvExpiryAlertLeadS), DefaultExpiryAlertLead)
+	if !ok {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "config invalid: " + EnvExpiryAlertLeadS + " must be non-negative seconds"
+		return c
+	}
+	maxLead, ok := parseAlertLead(opts.getenv(EnvMaxExpiryAlertLeadS), DefaultMaxExpiryAlertLead)
+	if !ok {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "config invalid: " + EnvMaxExpiryAlertLeadS + " must be non-negative seconds"
+		return c
+	}
+	expRaw := strings.TrimSpace(opts.getenv(credbroker.EnvCredExpires))
+	if expRaw == "" {
+		c.Skipped = true
+		c.Detail = "skipped: no capability expiry"
+		return c
+	}
+	exp, err := time.Parse(time.RFC3339, expRaw)
+	if err != nil {
+		c.Skipped = true
+		c.Detail = "skipped: expiry unparseable (env check reports it)"
+		return c
+	}
+	now := time.Now()
+	var alerts []string
+	if expRem := exp.Sub(now); expRem <= expLead {
+		alerts = append(alerts, fmt.Sprintf("expires-in %ds <= %ds", int64(expRem/time.Second), int64(expLead/time.Second)))
+	}
+	maxRaw := strings.TrimSpace(opts.getenv(credbroker.EnvCredMaxExpires))
+	if maxRaw != "" {
+		if maxExp, merr := time.Parse(time.RFC3339, maxRaw); merr == nil {
+			if maxRem := maxExp.Sub(now); maxRem <= maxLead {
+				alerts = append(alerts, fmt.Sprintf("max-expires-in %ds <= %ds", int64(maxRem/time.Second), int64(maxLead/time.Second)))
+			}
+		}
+	}
+	c.Fatal = true
+	if len(alerts) > 0 {
+		c.OK = false
+		c.Detail = "near expiry: " + strings.Join(alerts, ", ") + " (renew/resign now; set " + EnvExpiryAlert + "=off to suppress)"
+		return c
+	}
+	c.Detail = fmt.Sprintf("outside alert window (expires > %ds, max > %ds)", int64(expLead/time.Second), int64(maxLead/time.Second))
+	return c
 }
 
 // tokenShapeProblem reports a shape problem with the capability token without
@@ -807,6 +914,9 @@ const doctorUsage = `usage: bridge cred doctor [-json] [-strict] [-require-capab
   Modes: bootstrap (all six capability values absent, URL optional) checks
   helper/gitconfig/broker-remote and marks env skipped; full (any capability
   value present) requires all seven keys. Partial capability always fails.
+  expiry-alert (default on) fails when EXPIRES is within 5m or MAX_EXPIRES is
+  within 15m. Override leads with BRIDGE_CRED_EXPIRY_ALERT_S /
+  BRIDGE_CRED_MAX_ALERT_S seconds; escape hatch BRIDGE_CRED_EXPIRY_ALERT=off.
   -require-capability (implied by -strict) disables bootstrap grading and
   requires the full seven-key contract.
 

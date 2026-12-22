@@ -108,6 +108,13 @@ doctor 与派发门禁仍会拦住。这样一条只拿到新 `bridge` 的租约
 | `BRIDGE_CRED_LANE` | 审计关联 | lane 标识 |
 | `BRIDGE_CRED_LEASE` | 续租/派生 | 所属租约 |
 
+`bridge cred doctor` 的到期告警（默认开）：`BRIDGE_CRED_EXPIRY_ALERT`
+（`off` 逃生开关，关闭时 `expiry-alert` 标记 skipped）、
+`BRIDGE_CRED_EXPIRY_ALERT_S`（`EXPIRES` 提前告警秒数，默认 300）、
+`BRIDGE_CRED_MAX_ALERT_S`（`MAX_EXPIRES` 提前告警秒数，默认 900）。
+命中窗口时 `expiry-alert` 为 fatal，doctor `ok=false/ready=false` rc=1；
+不输出任何 token 或原始时间戳值。
+
 可选：acp-remote 也读 `BRIDGE_CRED_LEASE_SPEC`（与 `cred-lease` 同一份声明）。
 设置后它在解析 dispatch 声明时本地校验 exact 单仓绑定和 `ref_allow`/`ref_deny`
 子集，通配 repo 或越界 ref 直接报可读错误，不会先发 derive 再被 broker 拒；

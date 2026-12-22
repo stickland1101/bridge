@@ -288,6 +288,9 @@ func (s *LeaseSession) Renew(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if id := strings.TrimSpace(out.ID); id != "" {
+		s.Cap.ID = id
+	}
 	s.Cap.ExpiresAt = out.ExpiresAt
 	s.Cap.MaxExpiresAt = out.MaxExpiresAt
 	s.Cap.RenewCount = out.RenewCount
