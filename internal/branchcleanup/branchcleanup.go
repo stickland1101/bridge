@@ -414,6 +414,21 @@ func validBranchName(b string) bool {
 	return true
 }
 
+// DefaultKeepPatterns returns a copy of the built-in protected branch
+// patterns. Callers that need a stricter set (for example branch-delete
+// propose, which also protects integration refs) extend it instead of
+// copying the list.
+func DefaultKeepPatterns() []string {
+	return append([]string(nil), defaultKeepPatterns...)
+}
+
+// ProtectedBranch reports whether branch/fullRef matches the built-in keep
+// patterns plus extra. It is the single protection decision shared by cleanup
+// and propose; callers must not maintain a second pattern list.
+func ProtectedBranch(branch, fullRef string, extra []string) bool {
+	return protectedBranch(branch, fullRef, extra)
+}
+
 func protectedBranch(branch, fullRef string, extra []string) bool {
 	patterns := make([]string, 0, len(defaultKeepPatterns)+len(extra))
 	patterns = append(patterns, defaultKeepPatterns...)

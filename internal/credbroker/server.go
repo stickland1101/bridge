@@ -30,6 +30,9 @@ type Server struct {
 	// admin socket. It is created by NewServer (default on per approval); the
 	// request-time BRIDGE_CRED_DELETE_MERGED escape switch can deny every call.
 	DeleteMerged *DeleteMerged
+	// Propose is the trusted admin-socket shadow proposal endpoint. It never
+	// deletes a ref and is gated by BRANCH_DELETE_ENABLED (default off).
+	Propose *ProposeBranchDelete
 	// Promote is the trusted broker-internal promote verifier (admin socket
 	// only). It is prepare-only and gated by BRIDGE_CRED_PROMOTE (default off).
 	Promote *Promote
@@ -55,6 +58,7 @@ func NewServer(store *Store, audit *AuditLog, entries map[string]Entry) *Server 
 		entries: entries,
 	}
 	s.DeleteMerged = newDeleteMerged(audit, entries, s.Git)
+	s.Propose = newProposeBranchDelete(audit, entries, s.Git)
 	s.Promote = newPromote(audit, entries, s.Git)
 	return s
 }
@@ -122,6 +126,16 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
 }
 
+func (s *Server) handleBranchDeleteDataPlaneDenied(w http.ResponseWriter, r *http.Request) {
+	_ = s.Audit.Write(Event{
+		Actor: "lane", Event: "deny", Code: string(CodeDeleteDenied),
+		Op: OpProposeBranchDelete, Decision: "deny", Result: "denied",
+		Detail: "branch-delete has no execute endpoint; admin shadow propose only method=" + r.Method + " path=" + r.URL.Path,
+	})
+	writeDenial(w, http.StatusForbidden, &Denial{Code: CodeDeleteDenied, Op: OpProposeBranchDelete,
+		Hint: "branch-delete execute is not implemented; lane tokens are refused, admin shadow propose only"})
+}
+
 func (s *Server) DataHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealthz)
@@ -133,6 +147,10 @@ func (s *Server) DataHandler() http.Handler {
 	mux.Handle(GitPathPrefix, s.Git)
 	mux.Handle("/v1/ai/", s.AI)
 	mux.Handle("/v1/api/", s.API)
+	// There is deliberately no execute endpoint: branch-delete is a shadow
+	// proposal on the admin socket only. A lane token that reaches this path
+	// gets an explicit 403 instead of inferring from a 404.
+	mux.HandleFunc("/v1/branch-delete/", s.handleBranchDeleteDataPlaneDenied)
 	if s.Bundle != nil {
 		// Stage5, explicit opt-in only. Registering it conditionally keeps the
 		// disabled broker byte-for-byte identical in behaviour: the catch-all
@@ -212,6 +230,11 @@ func (s *Server) AdminHandler() http.Handler {
 		// Trusted local-only deletion: admin unix socket only, no capability
 		// token is issued or accepted by this path.
 		mux.HandleFunc(deleteMergedPath, s.DeleteMerged.ServeHTTP)
+	}
+	if s.Propose != nil {
+		// Shadow-only proposal: admin unix socket only, no capability token,
+		// and no execute route exists.
+		mux.HandleFunc(proposeBranchDeletePath, s.Propose.ServeHTTP)
 	}
 	if s.Promote != nil {
 		// Prepare-only trusted promote verifier: admin unix socket only, no
