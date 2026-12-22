@@ -124,6 +124,10 @@ type DashSnapshot struct {
 	// replenish observations in the same typed snapshot transaction.
 	TelemetryPresent bool                 `json:"telemetry_present"`
 	Telemetry        *SchedTelemetryInput `json:"telemetry,omitempty"`
+	// BranchMetricsPresent publishes the complete git-ref inventory snapshot
+	// collected for the dash. The watermark and rows commit atomically.
+	BranchMetricsPresent bool               `json:"branch_metrics_present"`
+	BranchMetrics        []DashBranchMetric `json:"branch_metrics,omitempty"`
 }
 
 // DashSyncResult returns the committed observation watermark for each present
@@ -136,6 +140,10 @@ type DashSyncResult struct {
 	Sessions     *SourceObservation  `json:"sessions,omitempty"`
 	Events       *SourceObservation  `json:"events,omitempty"`
 	Telemetry    *SchedTelemetrySync `json:"telemetry,omitempty"`
+	// BranchMetrics is the committed watermark; BranchMetricsCheck is the
+	// read-back reconciliation performed after commit (match/diff/UNKNOWN).
+	BranchMetrics      *SourceObservation      `json:"branch_metrics,omitempty"`
+	BranchMetricsCheck *BranchMetricsReconcile `json:"branch_metrics_check,omitempty"`
 	// SupplyAlerts are open/close edges produced this round; SupplyError is
 	// non-fatal and reported alongside a committed domain snapshot.
 	SupplyAlerts []SupplyAlertTransition `json:"supply_alerts,omitempty"`
@@ -767,6 +775,7 @@ func (s *Store) SyncDashSnapshot(ctx context.Context, snap DashSnapshot) (DashSy
 	var sessBatch dashSessionBatch
 	var evBatch dashEventBatch
 	var telBatch schedTelemetryBatch
+	var branchBatch branchMetricsBatch
 	var err error
 	if snap.ComponentsPresent {
 		if compBatch, err = s.prepareDashComponents(snap.Components); err != nil {
@@ -797,8 +806,13 @@ func (s *Store) SyncDashSnapshot(ctx context.Context, snap DashSnapshot) (DashSy
 			return DashSyncResult{}, err
 		}
 	}
+	if snap.BranchMetricsPresent {
+		if branchBatch, err = prepareDashBranchMetrics(snap.BranchMetrics, observedAtMS); err != nil {
+			return DashSyncResult{}, err
+		}
+	}
 	res := DashSyncResult{Target: s.path, ObservedAtMS: observedAtMS}
-	if !snap.ComponentsPresent && !snap.LeasesPresent && !snap.SessionsPresent && !snap.EventsPresent && !snap.TelemetryPresent && snap.Supply == nil {
+	if !snap.ComponentsPresent && !snap.LeasesPresent && !snap.SessionsPresent && !snap.EventsPresent && !snap.TelemetryPresent && !snap.BranchMetricsPresent && snap.Supply == nil {
 		return res, nil
 	}
 	err = s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -837,10 +851,24 @@ func (s *Store) SyncDashSnapshot(ctx context.Context, snap DashSnapshot) (DashSy
 			}
 			res.Telemetry = &sync
 		}
+		if snap.BranchMetricsPresent {
+			obs, err := s.writeDashBranchMetricsTx(ctx, tx, branchBatch, observedAtMS)
+			if err != nil {
+				return err
+			}
+			res.BranchMetrics = &obs
+		}
 		return nil
 	})
 	if err != nil {
 		return DashSyncResult{}, err
+	}
+	if snap.BranchMetricsPresent {
+		rec, recErr := s.ReconcileDashBranchMetrics(ctx, snap.BranchMetrics)
+		if recErr != nil {
+			rec = BranchMetricsReconcile{Status: BranchMetricsReconcileUnknown, ExpectedRows: len(snap.BranchMetrics), Detail: recErr.Error()}
+		}
+		res.BranchMetricsCheck = &rec
 	}
 	if snap.Supply != nil {
 		alerts, err := s.RecordSupplyWatermark(ctx, *snap.Supply)

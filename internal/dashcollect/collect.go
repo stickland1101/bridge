@@ -51,6 +51,13 @@ type Options struct {
 	// SessionStaleAfter closes a session whose heartbeat stopped for this
 	// long, even if the shim process still exists. Zero uses the default.
 	SessionStaleAfter time.Duration
+	// BranchRepo enables the read-only git-ref inventory for the dash. Empty
+	// leaves the branch_metrics domain unobserved (no watermark, no zeros).
+	BranchRepo string
+	// BranchStaleAfter classifies old tips; zero uses DefaultBranchStaleAfter.
+	BranchStaleAfter time.Duration
+	// BranchRefs overrides the git reader in tests. Nil uses GitBranchRefs.
+	BranchRefs BranchRefsFunc
 }
 
 // DomainResult reports one collected domain in a pass.
@@ -62,25 +69,29 @@ type DomainResult struct {
 	// from an observed zero; lifecycle history is never presented as live.
 	LiveRows    *int                        `json:"live_rows,omitempty"`
 	Observation *bridgedb.SourceObservation `json:"observation,omitempty"`
+	// Reconcile is the post-commit read-back check for domains that support
+	// it (branch_metrics). A diff/UNKNOWN is never reported as match.
+	Reconcile *bridgedb.BranchMetricsReconcile `json:"reconcile,omitempty"`
 }
 
 // Result is the outcome of one collection pass.
 type Result struct {
-	OK           bool         `json:"ok"`
-	Target       string       `json:"target"`
-	ObservedAtMS int64        `json:"observed_at_ms"`
-	Components   DomainResult `json:"components"`
-	Leases       DomainResult `json:"leases"`
-	Sessions     DomainResult `json:"sessions"`
-	Events       DomainResult `json:"events"`
-	Telemetry    DomainResult `json:"telemetry"`
-	Skipped      []string     `json:"skipped"`
+	OK            bool         `json:"ok"`
+	Target        string       `json:"target"`
+	ObservedAtMS  int64        `json:"observed_at_ms"`
+	Components    DomainResult `json:"components"`
+	Leases        DomainResult `json:"leases"`
+	Sessions      DomainResult `json:"sessions"`
+	Events        DomainResult `json:"events"`
+	Telemetry     DomainResult `json:"telemetry"`
+	BranchMetrics DomainResult `json:"branch_metrics"`
+	Skipped       []string     `json:"skipped"`
 }
 
 func (r Result) Summary() string {
-	return fmt.Sprintf("target=%s components=%d leases=%d sessions=%d events=%d telemetry=%d skipped=%s",
+	return fmt.Sprintf("target=%s components=%d leases=%d sessions=%d events=%d telemetry=%d branch_metrics=%d skipped=%s",
 		r.Target, r.Components.Rows, r.Leases.Rows, r.Sessions.Rows, r.Events.Rows, r.Telemetry.Rows,
-		strings.Join(r.Skipped, ","))
+		r.BranchMetrics.Rows, strings.Join(r.Skipped, ","))
 }
 
 // DefaultLockTimeout gives a collector time to retry while another writer
@@ -202,6 +213,15 @@ func CollectOnce(ctx context.Context, opts Options) (Result, error) {
 		eventInputs = EventInputs(events, nowMS)
 	}
 	now := opts.Now()
+	branchPresent, branchRows, branchErr := ReadBranchMetrics(ctx, opts, now)
+	if branchErr != nil {
+		if errors.Is(branchErr, os.ErrNotExist) {
+			res.Skipped = append(res.Skipped, "branch_metrics:"+opts.BranchRepo)
+		} else {
+			skipRead("branch_metrics", branchErr)
+		}
+		branchPresent, branchRows = false, nil
+	}
 	publishRelayStatus(ctx, opts, &res)
 	supply := buildSupplyInput(opts, leases, leaseSources, leasesPresent, now)
 
@@ -212,11 +232,13 @@ func CollectOnce(ctx context.Context, opts Options) (Result, error) {
 		SessionsPresent: sessionsPresent, Sessions: sessions,
 		EventsPresent: sessionsPresent, Events: eventInputs,
 		TelemetryPresent: telemetry != nil, Telemetry: telemetry,
+		BranchMetricsPresent: branchPresent, BranchMetrics: branchRows,
 		Supply: &supply,
 	}
 	sizes := dashDomainSizes{
 		components: len(comps), leases: len(leases),
 		sessions: len(sessions), events: len(eventInputs),
+		branchMetrics: len(branchRows),
 	}
 	if err := publishDashSnapshot(ctx, opts, snap, &res, sizes); err != nil {
 		return res, err
@@ -229,7 +251,7 @@ func CollectOnce(ctx context.Context, opts Options) (Result, error) {
 }
 
 type dashDomainSizes struct {
-	components, leases, sessions, events int
+	components, leases, sessions, events, branchMetrics int
 }
 
 // publishDashSnapshot prefers the owner socket when configured. If that
@@ -393,6 +415,9 @@ func applyDashSync(res *Result, out bridgedb.DashSyncResult, sizes dashDomainSiz
 	}
 	if out.Telemetry != nil {
 		res.Telemetry = DomainResult{Present: true, Rows: out.Telemetry.LeaseLifecycleRows + out.Telemetry.ReplenishRows}
+	}
+	if snap.BranchMetricsPresent {
+		res.BranchMetrics = DomainResult{Present: true, Rows: sizes.branchMetrics, Observation: out.BranchMetrics, Reconcile: out.BranchMetricsCheck}
 	}
 }
 

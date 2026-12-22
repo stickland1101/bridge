@@ -62,6 +62,7 @@ type dashCollectWiring struct {
 	ModelScopeAILease string
 	SessionsPath      string
 	RelayStatusPath   string
+	BranchRepo        string
 }
 
 func dashCollectOptions(w dashCollectWiring) dashcollect.Options {
@@ -76,6 +77,7 @@ func dashCollectOptions(w dashCollectWiring) dashcollect.Options {
 		ModelScopeAILeasePath: w.ModelScopeAILease,
 		SessionsPath:          w.SessionsPath,
 		RelayStatusPath:       w.RelayStatusPath,
+		BranchRepo:            w.BranchRepo,
 	}
 }
 
@@ -122,6 +124,7 @@ func cmdDash(args []string) {
 	bridgeDBSocket := fs.String("bridge-db-socket", os.Getenv(stateowner.SocketEnv), "relay 状态单写者 Unix socket（空则读 legacy JSON）")
 	collectInterval := fs.Duration("collect-interval", envDuration("BRIDGE_DASH_COLLECT_INTERVAL", 0), "dash 进程内 collect-dash 间隔（0=关闭；部署入口传 60s；env BRIDGE_DASH_COLLECT_INTERVAL）")
 	collectTimeout := fs.Duration("collect-timeout", envDuration("BRIDGE_DASH_COLLECT_TIMEOUT", 50*time.Second), "dash 进程内 collect-dash 单轮超时（默认 50s；env BRIDGE_DASH_COLLECT_TIMEOUT）")
+	branchRepo := fs.String("branch-repo", os.Getenv("BRIDGE_BRANCH_METRICS_REPO"), "dash 进程内 collect-dash 的分支指标 git 仓库（只读；空=不采集）")
 	legacySQLiteReads := fs.Bool("legacy-sqlite-reads", false, "兼容读取 live SQLite；即便 mode=ro 也可能触碰 WAL/SHM，不满足纯读验收")
 	relayControl := fs.String("relay-control", relayctl.DefaultControlPath(), "relay 域控制文件（面板写入，relay 读取；空表示关闭启停视图）")
 	relayStatus := fs.String("relay-status", relayctl.DefaultStatusPath(), "relay 域状态文件（relay 写入，面板读取；空表示关闭启停视图）")
@@ -347,6 +350,7 @@ func cmdDash(args []string) {
 			ModelScopeAILease: *modelScopeAILease,
 			SessionsPath:      *eventsFile,
 			RelayStatusPath:   *relayStatus,
+			BranchRepo:        *branchRepo,
 		})
 		go func() {
 			logger := log.New(os.Stderr, "dash-collect ", log.LstdFlags)

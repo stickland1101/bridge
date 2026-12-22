@@ -69,6 +69,12 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Name:        "pipeline_events",
 		Columns:     []string{"event_id", "event_key", "change_id", "train_id", "lane_id", "kind", "from_state", "to_state", "source", "reason", "payload_json", "created_at_ms"},
 	},
+	{
+		Version:     branchMetricsSchemaVersion,
+		MigrationID: "20261222073537_branch_metrics",
+		Name:        "branch_metrics",
+		Columns:     []string{"metric", "value", "observed_at_ms", "metadata_json"},
+	},
 }
 
 var requiredSchemaIndexes = []schemaIndexRequirement{
@@ -87,6 +93,7 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{Version: pipelineTablesSchemaVersion, MigrationID: "20261221214736_pipeline_tables", Name: "idx_pipeline_events_train"},
 	{Version: pipelineTablesSchemaVersion, MigrationID: "20261221214736_pipeline_tables", Name: "idx_pipeline_events_lane"},
 	{Version: pipelineTablesSchemaVersion, MigrationID: "20261221214736_pipeline_tables", Name: "idx_pipeline_events_kind_created"},
+	{Version: branchMetricsSchemaVersion, MigrationID: "20261222073537_branch_metrics", Name: "idx_branch_metrics_observed"},
 }
 
 type schemaQueryer interface {

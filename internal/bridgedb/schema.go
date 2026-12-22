@@ -891,6 +891,11 @@ const laneEventsSchemaVersion = 13
 // apply so Health.SchemaVersion and BinarySchemaVersion agree on fresh DBs.
 const pipelineTablesSchemaVersion = 14
 
+// branchMetricsSchemaVersion is the compatibility high-water after the
+// branch_metrics timestamp migration. CurrentSchemaVersion tracks the number
+// of applied steps (legacy max + timestamp steps), not the migration's own id.
+const branchMetricsSchemaVersion = 15
+
 // executorHeartbeatSchemaVersion adds the executor heartbeat state table.
 // Renumbered from V9 to V11 during the merge-fi batch: V9 is the supply
 // watermark ledger and V10 is scheduler phase-0 telemetry.

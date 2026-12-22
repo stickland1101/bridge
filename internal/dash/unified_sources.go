@@ -59,6 +59,9 @@ type unifiedDashSources struct {
 	laneQueue         unifiedDomainObs
 	laneQueueView     *lanequeue.View
 	laneQueueFromDual bool
+
+	branchMetrics    unifiedDomainObs
+	branchMetricRows []bridgedb.DashBranchMetric
 }
 
 // DashComponentMeta is kept for diagnostics without exposing DB metadata.
@@ -84,7 +87,8 @@ func (c *Collector) loadUnifiedDashSources(ctx context.Context) *unifiedDashSour
 	out.sessions.enabled = c.unifiedEnabled("sessions")
 	out.events.enabled = c.unifiedEnabled("events")
 	out.laneQueue.enabled = c.unifiedEnabled("lane_queue")
-	if !out.components.enabled && !out.leases.enabled && !out.sessions.enabled && !out.events.enabled && !out.laneQueue.enabled {
+	out.branchMetrics.enabled = c.unifiedEnabled("branch_metrics")
+	if !out.components.enabled && !out.leases.enabled && !out.sessions.enabled && !out.events.enabled && !out.laneQueue.enabled && !out.branchMetrics.enabled {
 		return out
 	}
 	out.active = true
@@ -96,7 +100,7 @@ func (c *Collector) loadUnifiedDashSources(ctx context.Context) *unifiedDashSour
 			// Never observed: no_data, not zero and not an error.
 			return out
 		}
-		for _, d := range []*unifiedDomainObs{&out.components, &out.leases, &out.sessions, &out.events, &out.laneQueue} {
+		for _, d := range []*unifiedDomainObs{&out.components, &out.leases, &out.sessions, &out.events, &out.laneQueue, &out.branchMetrics} {
 			if d.enabled {
 				d.fail(err)
 			}
@@ -108,7 +112,7 @@ func (c *Collector) loadUnifiedDashSources(ctx context.Context) *unifiedDashSour
 		return out
 	}
 	if !c.cfg.LegacySQLiteReads {
-		for _, d := range []*unifiedDomainObs{&out.components, &out.leases, &out.sessions, &out.events, &out.laneQueue} {
+		for _, d := range []*unifiedDomainObs{&out.components, &out.leases, &out.sessions, &out.events, &out.laneQueue, &out.branchMetrics} {
 			if d.enabled {
 				d.fail(errLiveSQLite)
 			}
@@ -119,7 +123,7 @@ func (c *Collector) loadUnifiedDashSources(ctx context.Context) *unifiedDashSour
 		Path: out.path, Role: "dash", ReadOnly: true, NoRegister: true,
 	})
 	if err != nil {
-		for _, d := range []*unifiedDomainObs{&out.components, &out.leases, &out.sessions, &out.events, &out.laneQueue} {
+		for _, d := range []*unifiedDomainObs{&out.components, &out.leases, &out.sessions, &out.events, &out.laneQueue, &out.branchMetrics} {
 			if d.enabled {
 				d.fail(err)
 			}
@@ -217,6 +221,19 @@ func (c *Collector) loadUnifiedDashSources(ctx context.Context) *unifiedDashSour
 					}
 				}
 			}
+		}
+	}
+	if out.branchMetrics.enabled {
+		rows, obs, err := store.ListDashBranchMetrics(ctx)
+		switch {
+		case errors.Is(err, bridgedb.ErrNotFound):
+			// Never observed: no watermark means no_data, never zeros.
+			setDomainWatermark(&out.branchMetrics, obs, 0)
+		case err != nil:
+			out.branchMetrics.fail(err)
+		default:
+			setDomainWatermark(&out.branchMetrics, obs, len(rows))
+			out.branchMetricRows = rows
 		}
 	}
 	out.sessionReady = (out.sessions.enabled || out.events.enabled) &&

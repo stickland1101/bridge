@@ -704,6 +704,13 @@ func (c *Collector) buildDataSources(out *Snapshot, schedState *SchedState, rela
 		appendEnv(newDataSourceEnvelope("exec_queue", "执行队列", "taskqueue 票据文件只读快照", expected, observed, updated, now, err, detail))
 	}
 
+	// 10. 分支指标统一 DB 快照。未观测=No Data，metrics 不合成 0。
+	if db != nil && db.active && db.branchMetrics.enabled {
+		appendEnv(domainEnvelope("branch_metrics", "分支指标",
+			"bridge.db branch_metrics 表只读快照（git ref 计数）；未观测=No Data，不按 0",
+			&db.branchMetrics, len(db.branchMetricRows)))
+	}
+
 	// 10. lane 持久队列。缺失是已观测到的空态（no_data，不是 0），
 	// 保留路径标注供接口/页面区分“未初始化”和“没有票据”。
 	if unifiedLane {

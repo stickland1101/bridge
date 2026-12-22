@@ -25,6 +25,7 @@ type dashCollectCLIOptions struct {
 	modelScopeAILease string
 	sessionsPath      string
 	relayStatusPath   string
+	branchRepo        string
 	interval          time.Duration
 	once              bool
 	jsonOut           bool
@@ -49,6 +50,7 @@ func dbCollectDash(o dashCollectCLIOptions) {
 		ModelScopeAILeasePath: o.modelScopeAILease,
 		SessionsPath:          o.sessionsPath,
 		RelayStatusPath:       o.relayStatusPath,
+		BranchRepo:            o.branchRepo,
 		LockTimeout:           o.lockTimeout,
 	}
 	if o.once {

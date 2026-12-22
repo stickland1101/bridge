@@ -26,6 +26,7 @@ func TestDashCollectOptionsWiring(t *testing.T) {
 		ModelScopeAILease: "/tmp/modelscope-ai-lease.json",
 		SessionsPath:      "/tmp/sessions.jsonl",
 		RelayStatusPath:   "/tmp/relay-status.json",
+		BranchRepo:        "/tmp/branch-repo",
 	}
 	// String options deliberately not sourced from dash flags here. Anything
 	// else that appears in dashcollect.Options must be wired or fail below.
@@ -57,6 +58,7 @@ func TestDashCollectOptionsWiring(t *testing.T) {
 				"ModelScopeAILeasePath": tc.in.ModelScopeAILease,
 				"SessionsPath":          tc.in.SessionsPath,
 				"RelayStatusPath":       tc.in.RelayStatusPath,
+				"BranchRepo":            tc.in.BranchRepo,
 			}
 			v := reflect.ValueOf(got)
 			typ := v.Type()
