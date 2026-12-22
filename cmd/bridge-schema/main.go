@@ -23,13 +23,19 @@ import (
 const usage = `bridge-schema - timestamp migration generator and empty-DB replay
 
 usage:
-  bridge-schema gen    --slug <slug> [--sql <sql>|--sql-file <path>] [--out <file>] [--scan-dir <dir>] [--now <RFC3339>] [--json]
-  bridge-schema replay --db <file> [--runs N] [--json]
+  bridge-schema gen      --slug <slug> [--sql <sql>|--sql-file <path>] [--out <file>] [--scan-dir <dir>] [--now <RFC3339>] [--json]
+  bridge-schema replay   --db <file> [--runs N] [--json]
+  bridge-schema manifest [--json]
+  bridge-schema verify   --db <file> [--json]
 
 gen writes a Go file in package bridgedb that registers a new timestamp
 migration through init(), so no human picks a version number.
 replay opens an empty/existing DB through bridgedb.Open (all migrations), then
 re-runs to prove idempotency.
+manifest prints the single schema registry projection (derived versions plus
+per-identity table/index requirements) used by derived acceptance assertions.
+verify opens an existing DB read-only through bridgedb.Open and runs the
+schema verifier plus applied-identity/checksum checks.
 `
 
 func main() {
@@ -49,6 +55,10 @@ func run(args []string) error {
 		return cmdGen(args[1:])
 	case "replay":
 		return cmdReplay(args[1:])
+	case "manifest":
+		return cmdManifest(args[1:])
+	case "verify":
+		return cmdVerify(args[1:])
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
@@ -247,4 +257,65 @@ func replayOnce(ctx context.Context, path string) (int, bridgedb.Health, error) 
 		return 0, h, err
 	}
 	return len(rows), h, nil
+}
+
+func cmdManifest(args []string) error {
+	fs := flag.NewFlagSet("manifest", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", true, "print JSON manifest (always JSON)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("manifest: unexpected arguments %v", fs.Args())
+	}
+	_ = jsonOut
+	return json.NewEncoder(os.Stdout).Encode(bridgedb.SchemaManifestSnapshot())
+}
+
+func cmdVerify(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	dbPath := fs.String("db", "", "existing SQLite DB path (opened read-only, no migrations)")
+	jsonOut := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("verify: unexpected arguments %v", fs.Args())
+	}
+	if *dbPath == "" {
+		return errors.New("verify: --db is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	st, err := bridgedb.Open(ctx, bridgedb.Options{
+		Path: *dbPath, Role: "schema-verify", NoRegister: true, ReadOnly: true,
+	})
+	if err != nil {
+		return fmt.Errorf("verify schema: %w", err)
+	}
+	defer st.Close()
+	health := st.Health(ctx)
+	rows, err := st.AppliedMigrations(ctx)
+	if err != nil {
+		return fmt.Errorf("verify applied migrations: %w", err)
+	}
+	manifest := bridgedb.SchemaManifestSnapshot()
+	upToDate := health.Status == "ok" && health.SchemaVersion == manifest.CurrentVersion
+	ok := upToDate
+	if !*jsonOut {
+		fmt.Printf("schema verify: status=%s schema=%d binary=%d applied=%d registry=%d current=%v\n",
+			health.Status, health.SchemaVersion, health.BinarySchemaVersion, len(rows), len(manifest.Migrations), upToDate)
+	}
+	if *jsonOut {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"ok": ok, "up_to_date": upToDate, "health": health,
+			"applied": rows, "registry_migrations": len(manifest.Migrations),
+			"manifest_current_version": manifest.CurrentVersion,
+		})
+	}
+	if !upToDate {
+		return fmt.Errorf("schema verify: status=%s degraded=%s schema=%d current=%d",
+			health.Status, health.DegradedReason, health.SchemaVersion, manifest.CurrentVersion)
+	}
+	return nil
 }

@@ -2,6 +2,7 @@ package bridgedb
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -145,4 +146,139 @@ func TestSchemaVerifyScriptDerivesLayerAssertions(t *testing.T) {
 			t.Errorf("schema verify script does not derive assertions from schema %s", required)
 		}
 	}
+}
+
+// TestBetaCompatVersionLedgerAcceptedWithoutRenumber is the rebase fixture for
+// beta's docs_channel/trunk_queue_gate merges: a database created by beta's
+// apply-time allocator may carry timestamp identities at compatibility
+// versions that differ from the sorted registry projection. Reader verification
+// and writer reconciliation must key on immutable migration identity, preserve
+// existing version numbers, and heal missing identities without collisions.
+func TestBetaCompatVersionLedgerAcceptedWithoutRenumber(t *testing.T) {
+	ctx := context.Background()
+	byID := registryByID(migrations)
+	historical := []string{
+		"20261221214736_pipeline_tables",
+		"20261222071242_branch_events_sla",
+		"20261222072121_train_changes",
+		"20261222000000_trunk_queue_gate",
+		"20261222065500_docs_channel",
+	}
+	for _, id := range historical {
+		if _, ok := byID[id]; !ok {
+			t.Fatalf("merged registry missing beta timestamp migration %s", id)
+		}
+	}
+	seed := func(t *testing.T, timestamps []string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "beta-era.db")
+		db, err := sql.Open("sqlite", sqliteDSN(path, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(schemaMigrationsSQL); err != nil {
+			t.Fatal(err)
+		}
+		applyOne := func(m migration, version int64, name string) {
+			t.Helper()
+			if _, err := db.Exec(m.SQL); err != nil {
+				t.Fatalf("apply %s: %v", m.Identity(), err)
+			}
+			if _, err := db.Exec(`INSERT INTO schema_migrations(version,name,checksum,applied_at,applied_by)
+				VALUES(?,?,?,1,'beta-era-fixture')`, version, name, migrationChecksum(m)); err != nil {
+				t.Fatalf("ledger %s: %v", m.Identity(), err)
+			}
+		}
+		for _, m := range orderedMigrations(migrations) {
+			if m.ID == "" {
+				applyOne(m, int64(m.Version), m.Name)
+			}
+		}
+		for i, id := range timestamps {
+			applyOne(byID[id], int64(14+i), id)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	checkPreserved := func(t *testing.T, st *Store, want map[string]int64) {
+		t.Helper()
+		applied, err := st.AppliedMigrations(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int64{}
+		seenVersion := map[int64]string{}
+		for _, row := range applied {
+			got[row.ID] = row.Version
+			if prev, dup := seenVersion[row.Version]; dup {
+				t.Fatalf("duplicate compatibility version %d for %s and %s", row.Version, prev, row.ID)
+			}
+			seenVersion[row.Version] = row.ID
+		}
+		for id, version := range want {
+			if got[id] != version {
+				t.Fatalf("ledger %s version=%d want preserved %d (all=%v)", id, got[id], version, got)
+			}
+		}
+		if len(got) != len(migrations) {
+			t.Fatalf("applied identities=%d want %d", len(got), len(migrations))
+		}
+		h := st.Health(ctx)
+		if h.Status != "ok" || h.SchemaVersion != CurrentSchemaVersion || h.BinarySchemaVersion != CurrentSchemaVersion {
+			t.Fatalf("health=%+v current=%d", h, CurrentSchemaVersion)
+		}
+	}
+
+	t.Run("full_beta_era_ledger", func(t *testing.T) {
+		path := seed(t, historical)
+		ro, err := Open(ctx, Options{Path: path, NoRegister: true, ReadOnly: true})
+		if err != nil {
+			t.Fatalf("read-only open beta-era ledger: %v", err)
+		}
+		defer ro.Close()
+		want := map[string]int64{}
+		for i, id := range historical {
+			want[id] = int64(14 + i)
+		}
+		checkPreserved(t, ro, want)
+
+		rw, err := Open(ctx, Options{Path: path, NoRegister: true})
+		if err != nil {
+			t.Fatalf("write open beta-era ledger: %v", err)
+		}
+		defer rw.Close()
+		checkPreserved(t, rw, want)
+	})
+
+	t.Run("partial_beta_heals_without_collision", func(t *testing.T) {
+		path := seed(t, historical[:3])
+		rw, err := Open(ctx, Options{Path: path, NoRegister: true})
+		if err != nil {
+			t.Fatalf("heal beta-era partial ledger: %v", err)
+		}
+		defer rw.Close()
+		checkPreserved(t, rw, map[string]int64{
+			historical[0]: 14,
+			historical[1]: 15,
+			historical[2]: 16,
+		})
+		applied, err := rw.AppliedMigrations(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int64{}
+		for _, row := range applied {
+			got[row.ID] = row.Version
+		}
+		for _, id := range []string{
+			"20261222000000_trunk_queue_gate",
+			"20261222065500_docs_channel",
+		} {
+			if got[id] <= 16 {
+				t.Fatalf("healed %s version=%d must be newly allocated above existing 16", id, got[id])
+			}
+		}
+	})
 }

@@ -37,8 +37,6 @@ const (
 
 	sqliteBusyTimeoutMS = 5000
 	sqliteReadBusyTOMS  = 2000
-	// CurrentSchemaVersion is the largest migration this binary understands.
-	CurrentSchemaVersion = docsChannelSchemaVersion
 
 	defaultLaneTTL       = 45 * time.Minute
 	defaultGrantLease    = 2 * time.Minute
@@ -46,6 +44,12 @@ const (
 	maxLanePayloadBytes  = 1 << 20
 	maxEventPayloadBytes = 16 << 10
 )
+
+// CurrentSchemaVersion is the largest compatibility high-water this binary
+// understands. It is derived from the single migration registry (legacy max +
+// timestamp migrations) and refreshed whenever a timestamp migration registers,
+// never hardcoded to one branch's number.
+var CurrentSchemaVersion = schemaHighWater(migrations)
 
 var (
 	ErrInvalid           = errors.New("bridgedb: invalid input")
@@ -456,12 +460,12 @@ func openReadOnly(ctx context.Context, opts Options, abs string) (*Store, error)
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, path: abs, opts: opts, instanceID: newUUID()}
-	maxVersion, schemaNewer, preAuthority, err := readOnlyLedgerStatus(ctx, db, migrations)
+	_, schemaNewer, preAuthority, err := readOnlyLedgerStatus(ctx, db, migrations)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("bridgedb: read schema version read-only: %w", err)
 	}
-	if err := verifySchema(ctx, db, int(maxVersion)); err != nil {
+	if err := verifySchema(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -510,15 +514,7 @@ func (s *Store) init(ctx context.Context) error {
 	if err := s.applyMigrations(ctx, tx, migrations); err != nil {
 		return err
 	}
-	var finalMax sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&finalMax); err != nil {
-		return fmt.Errorf("bridgedb: read final schema version: %w", err)
-	}
-	finalVersion := 0
-	if finalMax.Valid {
-		finalVersion = int(finalMax.Int64)
-	}
-	if err := verifySchema(ctx, tx, finalVersion); err != nil {
+	if err := verifySchema(ctx, tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

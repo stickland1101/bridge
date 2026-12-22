@@ -8,6 +8,8 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${SCHEMA_V12_WORK:-/tmp/lane-schemav12-1403/verify-$$}
 mkdir -p "$WORK"
 BIN="$WORK/bridge"
+SCHEMA_BIN="$WORK/bridge-schema"
+MANIFEST="$WORK/schema-manifest.json"
 OLD_SRC="$WORK/old-v10-src"
 OLD_BIN="$WORK/bridge-v10"
 DBT="$WORK/dbt.py"
@@ -45,22 +47,23 @@ def meta(path):
     finally:
         c.close()
 
-def strip(path, target):
+def strip(path, target, manifest_path):
     target = int(target)
+    manifest = json.load(open(manifest_path))
     c = conn(path)
     try:
-        # Drop additive objects from every layer above the requested fixture
-        # target. Timestamp migrations allocate their compatibility version
-        # dynamically, so the ledger rows are removed by version range rather
-        # than by a hardcoded id.
-        if target < 14:
-            for t in ("pipeline_events", "trains", "changes"):
-                c.execute("DROP TABLE IF EXISTS " + t)
-        if target < 13:
-            c.execute("DROP TABLE IF EXISTS lane_events")
-        if target < 12:
-            for t in ("dynconc_metrics", "dynconc_ticks", "dynconc_state", "dynconc_policy"):
-                c.execute("DROP TABLE IF EXISTS " + t)
+        # Derive every object to drop from the built binary's registry
+        # manifest. No layer number or table list is hardcoded here.
+        layers = sorted(
+            [m for m in manifest["migrations"] if int(m["version"]) > target],
+            key=lambda m: int(m["version"]),
+            reverse=True,
+        )
+        for layer in layers:
+            for idx in layer.get("indexes", []):
+                c.execute("DROP INDEX IF EXISTS " + idx)
+            for table in layer.get("tables", []):
+                c.execute("DROP TABLE IF EXISTS " + table)
         c.execute("DELETE FROM schema_migrations WHERE version > ?", (target,))
         c.commit()
     finally:
@@ -165,7 +168,7 @@ def break_checksum(path):
 cmd = sys.argv[1]
 args = sys.argv[2:]
 if cmd == "meta": meta(args[0])
-elif cmd == "strip": strip(args[0], args[1])
+elif cmd == "strip": strip(args[0], args[1], args[2])
 elif cmd == "old-set": old_data_set(args[0], args[1])
 elif cmd == "old-get": old_data_get(args[0])
 elif cmd == "counts": counts(args[0])
@@ -184,20 +187,34 @@ if ! go build -C "$REPO" -o "$BIN" ./cmd/bridge; then
   exit 1
 fi
 record PASS build_current_binary "built current bridge binary"
+if ! go build -C "$REPO" -o "$SCHEMA_BIN" ./cmd/bridge-schema; then
+  record FAIL build_schema_binary "go build ./cmd/bridge-schema failed"
+  echo "SUMMARY pass=$PASSES fail=$FAILS unknown=$UNKNOWNS"
+  exit 1
+fi
+record PASS build_schema_binary "built bridge-schema manifest/verify binary"
 
-# Current schema version is derived from the built binary's migration set --
-# never hardcoded. The cold-start fixture then cross-checks the binary's
-# declared health high-water against that same value.
+# Current schema version and every per-layer table/index assertion are derived
+# from the built binary's single migration registry manifest -- never from a
+# hardcoded layer number. The migrated derivation DB cross-checks that the
+# executor high-water agrees with the manifest.
 DERIVE_DB="$WORK/derive-current.db"
-if "$BIN" db migrate -db "$DERIVE_DB" -json >"$WORK/derive.out" 2>"$WORK/derive.err"; then
-  CURRENT_SCHEMA=$(dbt meta "$DERIVE_DB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["max"])')
+if "$SCHEMA_BIN" manifest --json >"$MANIFEST" 2>"$WORK/manifest.err" &&
+   CURRENT_SCHEMA=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["current_version"])' "$MANIFEST") &&
+   "$BIN" db migrate -db "$DERIVE_DB" -json >"$WORK/derive.out" 2>"$WORK/derive.err"; then
   case "$CURRENT_SCHEMA" in
     ''|*[!0-9]*) record FAIL derive_current_schema "non-numeric CURRENT_SCHEMA='$CURRENT_SCHEMA'" ; echo "SUMMARY pass=$PASSES fail=$FAILS unknown=$UNKNOWNS" ; exit 1 ;;
   esac
-  export CURRENT_SCHEMA
-  record PASS derive_current_schema "CURRENT_SCHEMA=$CURRENT_SCHEMA from built binary migration set (single source of truth)"
+  DERIVED_MAX=$(dbt meta "$DERIVE_DB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["max"])')
+  if [ "$DERIVED_MAX" != "$CURRENT_SCHEMA" ]; then
+    record FAIL derive_current_schema "manifest current=$CURRENT_SCHEMA but migrated DB max=$DERIVED_MAX"
+    echo "SUMMARY pass=$PASSES fail=$FAILS unknown=$UNKNOWNS"
+    exit 1
+  fi
+  export CURRENT_SCHEMA MANIFEST
+  record PASS derive_current_schema "CURRENT_SCHEMA=$CURRENT_SCHEMA from built binary registry manifest (single source of truth), migrated DB max=$DERIVED_MAX"
 else
-  record FAIL derive_current_schema "could not migrate derivation db: $(cat "$WORK/derive.err")"
+  record FAIL derive_current_schema "manifest/migrate derivation failed: $(cat "$WORK/manifest.err" "$WORK/derive.err" 2>/dev/null)"
   echo "SUMMARY pass=$PASSES fail=$FAILS unknown=$UNKNOWNS"
   exit 1
 fi
@@ -207,25 +224,25 @@ DB="$WORK/empty.db"
 if "$BIN" db migrate -db "$DB" -json >"$WORK/empty.out" 2>"$WORK/empty.err" &&
    "$BIN" db health -db "$DB" -json >"$WORK/empty-health.out" 2>"$WORK/empty-health.err"; then
   meta=$(dbt meta "$DB")
-  if META="$meta" HEALTH="$(cat "$WORK/empty-health.out")" CURRENT="$CURRENT_SCHEMA" python3 - <<'PY'
+  if META="$meta" HEALTH="$(cat "$WORK/empty-health.out")" CURRENT="$CURRENT_SCHEMA" MANIFEST="$MANIFEST" python3 - <<'PY'
 import json, os
 m = json.loads(os.environ["META"])
 cur = int(os.environ["CURRENT"])
 h = json.loads(os.environ["HEALTH"])
-ok = m["max"] == cur and [x[0] for x in m["migrations"]] == list(range(1,cur+1))
+man = json.load(open(os.environ["MANIFEST"]))
+ok = man["current_version"] == cur
+ok = ok and m["max"] == cur and [x[0] for x in m["migrations"]] == list(range(1,cur+1))
 ok = ok and h.get("health",{}).get("schema_version") == cur
 ok = ok and h.get("health",{}).get("binary_schema_version") == cur
-for t in ("dynconc_policy","dynconc_state","dynconc_ticks","dynconc_metrics","lane_events"):
-    ok = ok and t in m["tables"]
-if cur >= 14:
-    for t in ("changes","trains","pipeline_events"):
+for layer in man["migrations"]:
+    for t in layer.get("tables", []):
         ok = ok and t in m["tables"]
-for i in ("idx_dynconc_ticks_at","idx_dynconc_metrics_group"):
-    ok = ok and i in m["indexes"]
+    for i in layer.get("indexes", []):
+        ok = ok and i in m["indexes"]
 raise SystemExit(0 if ok else 1)
 PY
   then
-    record PASS coldstart_empty_db "bridge db migrate+health rc=0, schema=$CURRENT_SCHEMA, v12 dynconc tables/indexes present"
+    record PASS coldstart_empty_db "bridge db migrate+health rc=0, schema=$CURRENT_SCHEMA, all manifest tables/indexes present"
   else
     record FAIL coldstart_empty_db "schema shape mismatch: $meta"
   fi
@@ -236,20 +253,23 @@ fi
 # 2. Highest constructible old version before v12 (v11 shape) upgrades through v12.
 DB="$WORK/v11.db"
 "$BIN" db migrate -db "$DB" -json >/dev/null 2>&1
-dbt strip "$DB" 11
+dbt strip "$DB" 11 "$MANIFEST"
 dbt old-set "$DB" 424242
 v11meta=$(dbt meta "$DB")
 if "$BIN" db migrate -db "$DB" -json >"$WORK/v11-up.out" 2>"$WORK/v11-up.err"; then
   meta=$(dbt meta "$DB")
   got=$(dbt old-get "$DB")
-  if V11="$v11meta" META="$meta" GOT="$got" CURRENT="$CURRENT_SCHEMA" python3 - <<'PY'
+  if V11="$v11meta" META="$meta" GOT="$got" CURRENT="$CURRENT_SCHEMA" MANIFEST="$MANIFEST" python3 - <<'PY'
 import json, os
 v11 = json.loads(os.environ["V11"]); m = json.loads(os.environ["META"])
 cur = int(os.environ["CURRENT"])
+man = json.load(open(os.environ["MANIFEST"]))
+v12 = next(x["version"] for x in man["migrations"] if x["name"] == "dynconc_shadow_controller")
+v13 = next(x["version"] for x in man["migrations"] if x["name"] == "lane_events")
 ok = v11["max"] == 11 and "dynconc_policy" not in v11["tables"]
 ok = ok and m["max"] == cur
 names = {x[0]: x[1] for x in m["migrations"]}
-ok = ok and names.get(12) == "dynconc_shadow_controller" and names.get(13) == "lane_events"
+ok = ok and names.get(v12) == "dynconc_shadow_controller" and names.get(v13) == "lane_events"
 for t in ("dynconc_policy","dynconc_state","dynconc_ticks","dynconc_metrics","lane_events"):
     ok = ok and t in m["tables"]
 ok = ok and os.environ["GOT"] == "424242"
@@ -270,7 +290,7 @@ DB="$WORK/v12.db"
 "$BIN" dynconc policy -db "$DB" -set baseline=14 -json >/dev/null 2>&1
 "$BIN" dynconc tick -db "$DB" -json >/dev/null 2>&1
 dbt old-set "$DB" 515151
-dbt strip "$DB" 12
+dbt strip "$DB" 12 "$MANIFEST"
 v12meta=$(dbt meta "$DB")
 v12counts=$(dbt counts "$DB")
 if "$BIN" db migrate -db "$DB" -json >"$WORK/v12-up.out" 2>"$WORK/v12-up.err"; then
@@ -306,7 +326,7 @@ V12SNAP_SRC="$WORK/v12-snapshot-source.db"
 "$BIN" dynconc policy -db "$V12SNAP_SRC" -set baseline=15 -json >/dev/null 2>&1
 "$BIN" dynconc tick -db "$V12SNAP_SRC" -json >/dev/null 2>&1
 dbt old-set "$V12SNAP_SRC" 616161
-dbt strip "$V12SNAP_SRC" 12
+dbt strip "$V12SNAP_SRC" 12 "$MANIFEST"
 SNAP="$WORK/v12-snapshot.db"
 if dbt backup "$V12SNAP_SRC" "$SNAP" &&
    snapint=$(dbt integrity "$SNAP") && [ "$snapint" = "ok" ] &&
@@ -346,9 +366,9 @@ DB="$WORK/downgrade.db"
 "$BIN" db migrate -db "$DB" -json >/dev/null 2>&1
 "$BIN" dynconc policy -db "$DB" -set baseline=13 -json >/dev/null 2>&1
 dbt old-set "$DB" 727272
-dbt strip "$DB" 12
+dbt strip "$DB" 12 "$MANIFEST"
 before_meta=$(dbt meta "$DB")
-dbt strip "$DB" 11
+dbt strip "$DB" 11 "$MANIFEST"
 down_meta=$(dbt meta "$DB")
 if "$BIN" db migrate -db "$DB" -json >"$WORK/down-up.out" 2>"$WORK/down-up.err"; then
   up_meta=$(dbt meta "$DB")
@@ -384,7 +404,7 @@ if [ -x "$OLD_BIN" ]; then
   "$BIN" db migrate -db "$DB" -json >/dev/null 2>&1
   "$BIN" dynconc policy -db "$DB" -set baseline=14 -json >/dev/null 2>&1
   "$BIN" dynconc tick -db "$DB" -json >/dev/null 2>&1
-  dbt strip "$DB" 12
+  dbt strip "$DB" 12 "$MANIFEST"
   pre_meta=$(dbt meta "$DB")
   pre_counts=$(dbt counts "$DB")
   "$OLD_BIN" db health -db "$DB" -json >"$WORK/old-health.out" 2>"$WORK/old-health.err"
@@ -453,7 +473,7 @@ DB="$WORK/half-missing-table.db"
 "$BIN" db migrate -db "$DB" -json >/dev/null 2>&1
 "$BIN" dynconc policy -db "$DB" -set baseline=14 -json >/dev/null 2>&1
 dbt old-set "$DB" 949494
-dbt strip "$DB" 12
+dbt strip "$DB" 12 "$MANIFEST"
 dbt half-drop-table "$DB"
 pre_meta=$(dbt meta "$DB")
 pre_counts=$(dbt counts "$DB")
@@ -474,7 +494,7 @@ DB="$WORK/half-missing-row.db"
 "$BIN" db migrate -db "$DB" -json >/dev/null 2>&1
 "$BIN" dynconc policy -db "$DB" -set baseline=14 -json >/dev/null 2>&1
 dbt old-set "$DB" 959595
-dbt strip "$DB" 12
+dbt strip "$DB" 12 "$MANIFEST"
 dbt half-missing-row "$DB"
 pre_meta=$(dbt meta "$DB")
 pre_counts=$(dbt counts "$DB")
@@ -493,7 +513,7 @@ DB="$WORK/checksum.db"
 "$BIN" db migrate -db "$DB" -json >/dev/null 2>&1
 "$BIN" dynconc policy -db "$DB" -set baseline=14 -json >/dev/null 2>&1
 dbt old-set "$DB" 969696
-dbt strip "$DB" 12
+dbt strip "$DB" 12 "$MANIFEST"
 dbt break-checksum "$DB"
 pre_meta=$(dbt meta "$DB")
 pre_counts=$(dbt counts "$DB")

@@ -884,40 +884,11 @@ const supplyWatermarkSchemaVersion = 9
 // free version instead of colliding with either.
 const laneEventsSchemaVersion = 13
 
-// pipelineTablesSchemaVersion is the compatibility high-water for the
-// timestamp migration 20261221214736_pipeline_tables (changes/trains/
-// pipeline_events). The timestamp id, not this integer, is the immutable
-// migration identity; this matches the compatibility version allocated on
-// apply so Health.SchemaVersion and BinarySchemaVersion agree on fresh DBs.
-const pipelineTablesSchemaVersion = 14
-
-// trainChangesSchemaVersion is the compatibility high-water for the timestamp
-// migration 20261222072121_train_changes, which adds the explicit train<->
-// change join table written and reconciled in the same transaction as the
-// pipeline projection. Kept at 15 because beta databases already applied it
-// there; timestamp migration identity remains the immutable migration name.
-const trainChangesSchemaVersion = 15
-
-// branchEventsSchemaVersion adds the shadow branch lifecycle journal and the
-// SLA metric rows derived from it. Merged after beta's train_changes (15), so
-// it takes the next free compatibility high-water (16). The timestamp
-// migration id (not this integer) is the immutable identity; the ledger
-// allocates the concrete version at apply time.
-const branchEventsSchemaVersion = 16
-
-// trunkQueueGateSchemaVersion is the compatibility high-water for the
-// timestamp migration 20261222000000_trunk_queue_gate (gate_runs/branch_refs).
-// Merged after beta's train_changes (15) and branch_events (16), so it takes
-// the next free compatibility high-water (17). The timestamp migration id (not
-// this integer) remains the immutable identity.
-const trunkQueueGateSchemaVersion = 17
-
-// docsChannelSchemaVersion is the compatibility high-water for the timestamp
-// migration 20261222065500_docs_channel (docs_numbers/docs_index_state).
-// Merged after beta's train_changes (15), branch_events (16) and
-// trunk_queue_gate (17), so it takes the next free compatibility high-water
-// (18). The timestamp migration id remains the immutable identity.
-const docsChannelSchemaVersion = 18
+// Timestamp migrations do not have hand-maintained numeric constants: their
+// identity is the tool-generated YYYYMMDDHHMMSS_slug ID, and their compatibility
+// version is derived from the single migration registry (see
+// schema_registry.go). This is what makes parallel branches that both landed
+// on compatibility version 14 merge safely instead of colliding.
 
 // executorHeartbeatSchemaVersion adds the executor heartbeat state table.
 // Renumbered from V9 to V11 during the merge-fi batch: V9 is the supply
@@ -1090,7 +1061,6 @@ CREATE INDEX IF NOT EXISTS idx_executor_heartbeat_state_state
 // row (hot-reloadable), one AIMD/breaker state row, and the per-tick decision
 // log with its four metric groups. It is observation-only: nothing here is a
 // dispatch authority, so a shadow tick can never move a lane.
-// dynconcSchemaVersion is additive after executor heartbeat v11.
 const dynconcSchemaVersion = 12
 const schemaDynconc = `
 CREATE TABLE dynconc_policy (

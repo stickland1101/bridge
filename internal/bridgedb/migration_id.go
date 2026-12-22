@@ -96,4 +96,5 @@ func NextTimestampVersion(now time.Time, existingIDs []string) string {
 // init, so adding a file needs no hand-edited registry list.
 func registerTimestampMigration(id, name, sqlText string) {
 	migrations = append(migrations, migration{ID: id, Name: name, SQL: sqlText})
+	refreshCurrentSchemaVersion()
 }
