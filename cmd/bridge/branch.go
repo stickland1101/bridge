@@ -38,6 +38,8 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchCleanupMain(args[1:], stdout, stderr)
 	case "precheck":
 		return branchPrecheckMain(args[1:], stdout, stderr)
+	case "policy":
+		return branchPolicyMain(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -221,7 +223,7 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck> [flags]
+	io.WriteString(w, `用法: bridge branch <cleanup|precheck|policy> [flags]
 
 precheck（派发 merge lane 前，只读 ls-remote 核源支是否存在）:
   bridge branch precheck -dir DIR -source BRANCH[,BRANCH...]
@@ -232,6 +234,17 @@ precheck（派发 merge lane 前，只读 ls-remote 核源支是否存在）:
   本地也不存在则为 missing；两种都拒绝派发。
   ls-remote 失败按 error（不是 missing）处理，绝不猜测。
   退出码: 0 全部存在可派发；3 被拦（不得派发）；1 ls-remote/记账失败。
+
+policy（命名 closed set + 分支 SLA 判定，只读）:
+  bridge branch policy [-dir DIR] [-remote origin] [-branch B[,B...]]
+                       [-inventory TSV] [-now UNIX|RFC3339] [-json]
+  -branch 省略时用 ls-remote --heads 的全部远端分支；给出时只判定这些分支。
+  -inventory 每行 NAME<TAB>LAST_COMMIT_UNIX（# 注释），提供时间戳时不访问 git；
+  缺失时间戳才 ls-remote 取 tip 并 git show -s --format=%ct 读提交时间。
+  缺失对象/时间未知一律 sla_status=unknown（UNKNOWN 不是 PASS），绝不猜测。
+  分类: integration(main/master/beta) protected(backup*/live*) checkpoint(wip/*)
+        fix/* feat/* investigate/* crawl/*，其余为 unknown（命名违规）。
+  退出码: 0 无 breach/unknown/命名违规；3 有其一（需处理）；1 参数/输入/ git 失败。
 
 cleanup（合入后删源分支并复核）：
   1. 保护分支（main/master/beta/backup*/*-backup*/live* 及 -keep）永不删除；
