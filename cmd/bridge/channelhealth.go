@@ -78,11 +78,14 @@ func cmdChannelHealth(args []string) {
 		cmdChannelHealthStatus(rest)
 	case "decide":
 		cmdChannelHealthDecide(rest)
+	case "shadow":
+		cmdChannelHealthShadow(rest)
 	case "help", "-h", "--help":
-		fmt.Println("usage: bridge channel-health <status|probe|decide> [flags]")
+		fmt.Println("usage: bridge channel-health <status|probe|decide|shadow> [flags]")
 		fmt.Println("  status [-config FILE] [-state FILE] [-inbox-root DIR] [-json=true|false]")
 		fmt.Println("  probe  [-config FILE] [-state FILE] [-inbox-root DIR] [-lane-id ID] [-timeout 20s] [-json]")
 		fmt.Println("  decide [-config FILE] [-state FILE] -kind p0|normal|volume [-json]")
+		fmt.Println("  shadow [-config FILE] [-state FILE] -kind p0|normal|volume [-log FILE] [-json]")
 	default:
 		fmt.Fprintf(os.Stderr, "unknown channel-health subcommand %q\n", sub)
 		os.Exit(2)
@@ -218,6 +221,66 @@ func cmdChannelHealthDecide(args []string) {
 			dec.UsagePolicy.StableModelInFlightMax, dec.UsagePolicy.StableModelHardCap)
 		for _, a := range dec.Alerts {
 			fmt.Fprintln(os.Stderr, "alert:", a)
+		}
+		for _, e := range reportErrs {
+			fmt.Fprintln(os.Stderr, "error:", e)
+		}
+	}
+	if !ok {
+		os.Exit(1)
+	}
+}
+
+func cmdChannelHealthShadow(args []string) {
+	fs := flag.NewFlagSet("channel-health shadow", flag.ContinueOnError)
+	configPath := fs.String("config", "", "channel-health config JSON")
+	statePath := fs.String("state", "", "state file path override")
+	kind := fs.String("kind", "", "task class: p0|normal|volume (alias -class)")
+	classAlias := fs.String("class", "", "task class alias for -kind")
+	logPath := fs.String("log", "", "append the shadow decision as one JSON line to this file")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		os.Exit(2)
+	}
+	cfg := channelHealthLoad(*jsonOut, channelHealthConfigPath(*configPath))
+	if strings.TrimSpace(*statePath) != "" {
+		cfg.StatePath = strings.TrimSpace(*statePath)
+	}
+	k := strings.TrimSpace(*kind)
+	if k == "" {
+		k = strings.TrimSpace(*classAlias)
+	}
+	class := channelhealth.TaskClass(strings.ToLower(k))
+	st, lerr := channelhealth.LoadState(cfg.EffectiveStatePath())
+	var reportErrs []string
+	if lerr != nil {
+		reportErrs = append(reportErrs, lerr.Error())
+	}
+	dec := channelhealth.BuildShadowDecision(cfg, st, class, time.Now().UTC(), os.LookupEnv)
+	ok := lerr == nil && (class == channelhealth.TaskP0 || class == channelhealth.TaskNormal || class == channelhealth.TaskVolume)
+	if strings.TrimSpace(*logPath) != "" {
+		if err := channelhealth.AppendShadowDecisionLog(*logPath, dec); err != nil {
+			reportErrs = append(reportErrs, err.Error())
+			ok = false
+		}
+	}
+	if *jsonOut {
+		out := struct {
+			OK bool `json:"ok"`
+			channelhealth.ShadowDecision
+		}{OK: ok, ShadowDecision: dec}
+		writeChannelHealthJSON(os.Stdout, out)
+	} else {
+		fmt.Printf("class=%s shadow=%v applied=%v selected=%s stable_binding=%s\n",
+			dec.Class, dec.Shadow, dec.Applied, dec.Selected, dec.StableModelBinding)
+		for _, m := range dec.Members {
+			fmt.Printf("member %-12s present=%-5v state=%-9s classification=%-14s failures=%d transfer_after=%d healthy=%-5v reason=%s\n",
+				m.ID, m.Present, m.State, m.Classification, m.ConsecutiveFailures,
+				m.TransferAfter, m.Healthy, m.Reason)
+		}
+		for _, tr := range dec.Transfers {
+			fmt.Printf("transfer %s -> %s classification=%s would_transfer=%v reason=%s\n",
+				tr.From, tr.To, tr.FromClassification, tr.WouldTransfer, tr.Reason)
 		}
 		for _, e := range reportErrs {
 			fmt.Fprintln(os.Stderr, "error:", e)
