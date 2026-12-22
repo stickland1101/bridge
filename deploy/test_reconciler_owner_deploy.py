@@ -149,11 +149,19 @@ class WiringTest(unittest.TestCase):
         registry = REGISTRY.read_text(encoding="utf-8")
         registered = set(re.findall(r"^\| ([A-Z][A-Z0-9_]*) \|", registry, re.MULTILINE))
         ref = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)")
-        local = re.compile(r"(?:^|[\s;])([A-Z][A-Z0-9_]*)=", re.MULTILINE)
+        assign = re.compile(r"(?:^|[\s;])([A-Z][A-Z0-9_]*)=([^\n]*)", re.MULTILINE)
         consumed: set[str] = set()
         for path in (ENTRYPOINT, HEALTHCHECK):
             text = path.read_text(encoding="utf-8")
-            consumed.update(set(ref.findall(text)) - set(local.findall(text)))
+            # A name assigned to a value that mentions itself (DB="${DB:-...}")
+            # is an env override; a pure local (BIN="${BRIDGE_BIN:-...}") is not.
+            assigned = {m.group(1): m.group(2) for m in assign.finditer(text)}
+            local = {
+                name
+                for name, rhs in assigned.items()
+                if not re.search(r"\$\{?" + re.escape(name) + r"(?![A-Za-z0-9_])", rhs)
+            }
+            consumed.update(set(ref.findall(text)) - local)
         self.assertTrue(consumed, "expected owner entrypoint/healthcheck env references")
         self.assertEqual(
             sorted(consumed - registered),
@@ -344,6 +352,30 @@ class EntrypointTest(unittest.TestCase):
             self.assertNotIn("-once", args)
             self.assertIn("mode=shadow", stderr)
 
+    def test_disabled_reconciler_once_skips_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            (tmp / "bin").mkdir()
+            log = tmp / "args.log"
+            _write_fake_bridge(
+                tmp / "bin/bridge",
+                f'printf "%s\\n" "$*" > "{log}"\n',
+            )
+            proc = subprocess.run(
+                [str(ENTRYPOINT)],
+                env=self._env(
+                    tmp,
+                    BRIDGE_RECONCILER_ENABLED="0",
+                    BRIDGE_RECONCILER_ONCE="1",
+                ),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("disabled via BRIDGE_RECONCILER_ENABLED", proc.stderr)
+            self.assertFalse(log.exists(), "disabled owner must not invoke the bridge binary")
+
     def test_rejects_non_shadow_and_missing_binary(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
@@ -489,6 +521,17 @@ class HealthcheckTest(unittest.TestCase):
                 extra_env={"BRIDGE_OWNER_PIPELINE": "maybe"},
             )
             self.assertNotEqual(proc.returncode, 0, "invalid pipeline switch must fail closed")
+
+    def test_disabled_owner_is_healthy_idle(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            proc = self._run(
+                Path(raw),
+                {},
+                real_db=False,
+                extra_env={"BRIDGE_RECONCILER_ENABLED": "0"},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("disabled via BRIDGE_RECONCILER_ENABLED", proc.stdout)
 
     def test_rejects_missing_metrics_rows(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
