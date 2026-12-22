@@ -527,10 +527,10 @@ services:
   # 转录，登记/对账 lanes 与 lane_events，并跑 dynconc shadow tick；只观测/落库，
   # 不派发，真实派发仍归 laneq sink。首次启动/每次 tick 都写入 bridge.db 的
   # lanes / lane_events / lane_queue / lane_bindings / changes / trains /
-  # pipeline_events / dynconc_ticks / dynconc_state / dynconc_metrics。
+  # train_changes / pipeline_events / dynconc_ticks / dynconc_state / dynconc_metrics。
   # state 卷可写（统一 DB 与 inbox/ledger）；codeg 目录只读挂入以读转录与
   # codeg.db 线索。healthcheck 以 status -max-age 3m 验证 tick 新鲜且对应表非空
-  # （默认同时要求 queue/bindings、pipeline 三表与 dynconc_metrics）。
+  # （默认同时要求 queue/bindings、pipeline 四表与 dynconc_metrics）。
   # 默认 60s tick，BRIDGE_RECONCILER_ONCE=1 仅用于冷启动冒烟。
   # BRIDGE_OWNER_MATERIALIZE / BRIDGE_OWNER_PIPELINE 默认 1；逃生关闭分别设 0。
   reconciler-owner:

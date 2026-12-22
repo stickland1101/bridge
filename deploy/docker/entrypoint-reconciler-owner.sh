@@ -1,8 +1,9 @@
 #!/bin/bash
 # Default control-plane entrypoint for the reconciler-owner single writer.
 # It runs `bridge reconciler-owner serve` in shadow/observation mode: lanes,
-# lane_events, lane_queue, lane_bindings, changes, trains, pipeline_events and
-# dynconc_* are written to the unified DB, while dispatch stays owned by laneq.
+# lane_events, lane_queue, lane_bindings, changes, trains, train_changes,
+# pipeline_events and dynconc_* are written to the unified DB, while dispatch
+# stays owned by laneq.
 # Queue/binding and pipeline table materialization are default-on;
 # BRIDGE_OWNER_MATERIALIZE=0 / BRIDGE_OWNER_PIPELINE=0 are the escape
 # switches. The loop is resident by default (compose `up -d` / systemd);

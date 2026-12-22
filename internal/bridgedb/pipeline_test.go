@@ -240,6 +240,29 @@ func TestPipelineReconcileDetectsMissingAndStateMismatch(t *testing.T) {
 	if !rec.OK || rec.Changes != 1 || rec.Trains != 1 || rec.TrainChanges != 1 || rec.Events != 4 {
 		t.Fatalf("reconcile after transition = %+v", rec)
 	}
+	// A relation row whose fields/payload drift from the train projection must
+	// be reported (not silently accepted), and replaying the observation repairs it.
+	if _, err := st.SQL().ExecContext(ctx,
+		`UPDATE train_changes SET state='bogus', payload_json='{}' WHERE train_id=?`, obs.Train.TrainID); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = st.ReconcilePipeline(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.OK || len(rec.TrainChangeMismatches) != 1 || rec.TrainChangeMismatches[0] != "train:lane-rec-1:lane-rec-1" {
+		t.Fatalf("expected train_changes mismatch, got %+v", rec)
+	}
+	if _, err := st.RecordPipelineObservation(ctx, obs); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = st.ReconcilePipeline(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rec.OK || len(rec.TrainChangeMismatches) != 0 {
+		t.Fatalf("reconcile after relation repair = %+v", rec)
+	}
 }
 
 // TestPipelineSchemaHasTrainChangesJoinTable locks the repaired schema truth:

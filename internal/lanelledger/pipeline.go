@@ -76,11 +76,12 @@ func (l *Ledger) materializePipeline(ctx context.Context, opts ReconcileOptions,
 		return errs
 	}
 	if !rec.OK {
-		addErr("reconcile lanes=%d changes=%d trains=%d train_changes=%d events=%d missing_changes=%d missing_trains=%d missing_train_changes=%d missing_change_events=%d missing_train_events=%d state_mismatches=%d orphan_events=%d orphan_train_changes=%d",
+		addErr("reconcile lanes=%d changes=%d trains=%d train_changes=%d events=%d missing_changes=%d missing_trains=%d missing_train_changes=%d missing_change_events=%d missing_train_events=%d state_mismatches=%d orphan_events=%d orphan_train_changes=%d train_change_mismatches=%d",
 			rec.Lanes, rec.Changes, rec.Trains, rec.TrainChanges, rec.Events,
 			len(rec.MissingChanges), len(rec.MissingTrains), len(rec.MissingTrainChanges),
 			len(rec.MissingChangeEvents), len(rec.MissingTrainEvents),
-			len(rec.StateMismatches), len(rec.OrphanChangeEvents), len(rec.OrphanTrainChanges))
+			len(rec.StateMismatches), len(rec.OrphanChangeEvents), len(rec.OrphanTrainChanges),
+			len(rec.TrainChangeMismatches))
 	}
 	return errs
 }

@@ -423,6 +423,7 @@ class HealthcheckTest(unittest.TestCase):
                 "dynconc_state": 1,
                 "changes": 1,
                 "trains": 1,
+                "train_changes": 1,
                 "pipeline_events": 2,
             },
         }
@@ -443,6 +444,7 @@ class HealthcheckTest(unittest.TestCase):
             "zero_bindings": lambda s: s["counts"].update(lane_bindings=0),
             "zero_changes": lambda s: s["counts"].update(changes=0),
             "zero_trains": lambda s: s["counts"].update(trains=0),
+            "zero_train_changes": lambda s: s["counts"].update(train_changes=0),
             "zero_pipeline_events": lambda s: s["counts"].update(pipeline_events=0),
         }
         for name, mutate in cases.items():
@@ -455,7 +457,7 @@ class HealthcheckTest(unittest.TestCase):
     def test_pipeline_escape_switch_is_honored_and_invalid_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             status = self._good()
-            status["counts"].update(changes=0, trains=0, pipeline_events=0)
+            status["counts"].update(changes=0, trains=0, train_changes=0, pipeline_events=0)
             proc = self._run(
                 Path(raw),
                 status,

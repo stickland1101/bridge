@@ -1,5 +1,5 @@
 [Unit]
-Description=bridge reconciler-owner resident shadow tick (single writer for lanes/lane_events/lane_queue/lane_bindings/changes/trains/pipeline_events/dynconc_*)
+Description=bridge reconciler-owner resident shadow tick (single writer for lanes/lane_events/lane_queue/lane_bindings/changes/trains/train_changes/pipeline_events/dynconc_*)
 After=network-online.target
 Wants=network-online.target
 

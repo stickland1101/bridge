@@ -39,8 +39,8 @@ Checks (ids are stable for grep):
   zero_writes             DB/WAL/SHM size+mtime unchanged during this run
 
 Acceptance-first self test (creates temp fixture DBs, runs this script for the
-current-production shape, a real-row shape, and an orphan-relation shape, and
-prints the raw rc of all three):
+current-production shape, a real-row shape, an orphan-relation shape, and a
+missing-train_changes shape, and prints the raw rc of all four):
 
     python3 scripts/acceptance-next-train-20261222.py --self-test
 
@@ -282,30 +282,46 @@ def check_pipeline_relations(con: sqlite3.Connection | None) -> None:
             "SELECT COUNT(*) FROM trains t "
             "LEFT JOIN changes c ON c.change_id=t.change_id "
             "WHERE c.change_id IS NULL").fetchone()[0]
+        missing_train_changes = con.execute(
+            "SELECT COUNT(*) FROM trains t "
+            "WHERE NOT EXISTS (SELECT 1 FROM train_changes tc "
+            "  WHERE tc.train_id=t.train_id AND tc.change_id=t.change_id)").fetchone()[0]
         orphan_train_changes = con.execute(
             "SELECT COUNT(*) FROM train_changes tc "
             "LEFT JOIN trains t ON t.train_id=tc.train_id AND t.change_id=tc.change_id "
             "LEFT JOIN changes c ON c.change_id=tc.change_id "
             "WHERE t.train_id IS NULL OR c.change_id IS NULL").fetchone()[0]
-        empty_payload = con.execute(
+        mismatch_train_changes = con.execute(
+            "SELECT COUNT(*) FROM train_changes tc "
+            "JOIN trains t ON t.train_id=tc.train_id AND t.change_id=tc.change_id "
+            "WHERE tc.repo<>t.repo OR tc.branch<>t.branch OR tc.lane_id<>t.lane_id "
+            "   OR tc.head_sha<>t.head_sha OR tc.marker<>t.marker "
+            "   OR tc.state<>t.state OR tc.phase<>t.phase OR tc.source<>t.source").fetchone()[0]
+        bad_payload = con.execute(
             "SELECT COUNT(*) FROM train_changes "
-            "WHERE TRIM(COALESCE(payload_json,'')) IN ('','{}')").fetchone()[0]
+            "WHERE TRIM(COALESCE(payload_json,'')) IN ('','{}') "
+            "   OR INSTR(payload_json, '\"train_id\":\"' || train_id || '\"') = 0 "
+            "   OR INSTR(payload_json, '\"change_id\":\"' || change_id || '\"') = 0"
+        ).fetchone()[0]
         orphan_events = con.execute(
             "SELECT COUNT(*) FROM pipeline_events e "
             "LEFT JOIN changes c ON c.change_id=e.change_id "
             "LEFT JOIN trains t ON t.train_id=e.train_id "
             "WHERE (e.change_id <> '' AND c.change_id IS NULL) "
             "   OR (e.train_id <> '' AND t.train_id IS NULL)").fetchone()[0]
-        if orphan_trains or orphan_train_changes or empty_payload or orphan_events:
+        if (orphan_trains or missing_train_changes or orphan_train_changes
+                or mismatch_train_changes or bad_payload or orphan_events):
             record("FAIL", check_id,
                    f"orphans trains.change_id={orphan_trains} "
+                   f"missing_train_changes={missing_train_changes} "
                    f"train_changes={orphan_train_changes} "
-                   f"empty_payload={empty_payload} "
+                   f"mismatch_train_changes={mismatch_train_changes} "
+                   f"bad_payload={bad_payload} "
                    f"pipeline_events.change_id/train_id={orphan_events}")
         else:
             record("PASS", check_id,
                    "changes/trains/train_changes/pipeline_events linked; "
-                   "orphans=0 empty_payload=0")
+                   "payload_bad=0 orphans=0")
     except sqlite3.Error as exc:
         record("FAIL", check_id, f"{type(exc).__name__}: {exc}")
 
@@ -663,7 +679,7 @@ def _seed_pipeline_rows(db: Path) -> None:
                 "INSERT INTO train_changes(train_id, change_id, state, phase, source, payload_json, created_at_ms, updated_at_ms) "
                 "VALUES(?,?,?,?,?,?,?,?)",
                 ("train-fixture-1", "chg-fixture-1", "deployed", "observed", "reconciler-owner",
-                 json.dumps({"train_id": "train-fixture-1", "change_id": "chg-fixture-1"}), now, now),
+                 json.dumps({"train_id": "train-fixture-1", "change_id": "chg-fixture-1"}, separators=(",", ":")), now, now),
             )
             con.execute(
                 "INSERT INTO pipeline_events(event_key, change_id, train_id, kind, created_at_ms) "
@@ -678,7 +694,7 @@ def _seed_pipeline_rows(db: Path) -> None:
             con.execute("INSERT INTO changes(change_id, state, created_at) VALUES('chg-fixture-1','merged',?)", (now,))
             con.execute("INSERT INTO trains(train_id, state, created_at) VALUES('train-fixture-1','deployed',?)", (now,))
             con.execute("INSERT INTO train_changes VALUES('train-fixture-1','chg-fixture-1','deployed','observed',?,?,?)",
-                        (json.dumps({"train_id": "train-fixture-1", "change_id": "chg-fixture-1"}), now, now))
+                        (json.dumps({"train_id": "train-fixture-1", "change_id": "chg-fixture-1"}, separators=(",", ":")), now, now))
             con.execute("INSERT INTO pipeline_events(kind, created_at) VALUES('train.deployed',?)", (now,))
         con.commit()
     finally:
@@ -794,8 +810,30 @@ def self_test(args) -> int:
     )
     print(f"SHAPE_C_ORPHAN_RELATION_RC={rc_c}")
 
-    ok = rc_a == 1 and rc_b == 0 and rc_c == 1
-    print(f"SELFTEST={'PASS' if ok else 'FAIL'} acceptance_first_rc={rc_a} real_rows_rc={rc_b} orphan_relation_rc={rc_c}")
+    # Shape D: real rows, but the explicit train_changes table is gone (the
+    # production P0 shape).  A criterion that only inspects changes/trains
+    # passes this; the strengthened criterion must FAIL it.
+    db_d = work / "missing-train-changes.db"
+    if _migrate(bridge, db_d) != 0:
+        return 2
+    _seed_bridge_rows(db_d)
+    _seed_pipeline_rows(db_d)
+    con = sqlite3.connect(str(db_d))
+    try:
+        con.execute("DROP TABLE train_changes")
+        con.commit()
+    finally:
+        con.close()
+    rc_d, _ = run_child(
+        ["--db", str(db_d), "--pipeline-db", str(db_d),
+         "--baseline", str(baseline),
+         "--spawn-cmd", spawn_cmd, "--transcript-dir", str(transcripts)] + common,
+        {"FIXTURE_TRANSCRIPTS": str(transcripts), "BRIDGE_OWNER_PIPELINE": "0"},
+    )
+    print(f"SHAPE_D_MISSING_TRAIN_CHANGES_RC={rc_d}")
+
+    ok = rc_a == 1 and rc_b == 0 and rc_c == 1 and rc_d == 1
+    print(f"SELFTEST={'PASS' if ok else 'FAIL'} acceptance_first_rc={rc_a} real_rows_rc={rc_b} orphan_relation_rc={rc_c} missing_train_changes_rc={rc_d}")
     return 0 if ok else 1
 
 

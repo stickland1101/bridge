@@ -123,20 +123,21 @@ type PipelineSnapshot struct {
 
 // PipelineReconcileResult compares lanes against the pipeline projection.
 type PipelineReconcileResult struct {
-	Lanes               int      `json:"lanes"`
-	Changes             int      `json:"changes"`
-	Trains              int      `json:"trains"`
-	TrainChanges        int      `json:"train_changes"`
-	Events              int      `json:"pipeline_events"`
-	MissingChanges      []string `json:"missing_changes,omitempty"`
-	MissingTrains       []string `json:"missing_trains,omitempty"`
-	MissingTrainChanges []string `json:"missing_train_changes,omitempty"`
-	MissingChangeEvents []string `json:"missing_change_events,omitempty"`
-	MissingTrainEvents  []string `json:"missing_train_events,omitempty"`
-	StateMismatches     []string `json:"state_mismatches,omitempty"`
-	OrphanChangeEvents  []string `json:"orphan_change_events,omitempty"`
-	OrphanTrainChanges  []string `json:"orphan_train_changes,omitempty"`
-	OK                  bool     `json:"ok"`
+	Lanes                 int      `json:"lanes"`
+	Changes               int      `json:"changes"`
+	Trains                int      `json:"trains"`
+	TrainChanges          int      `json:"train_changes"`
+	Events                int      `json:"pipeline_events"`
+	MissingChanges        []string `json:"missing_changes,omitempty"`
+	MissingTrains         []string `json:"missing_trains,omitempty"`
+	MissingTrainChanges   []string `json:"missing_train_changes,omitempty"`
+	MissingChangeEvents   []string `json:"missing_change_events,omitempty"`
+	MissingTrainEvents    []string `json:"missing_train_events,omitempty"`
+	StateMismatches       []string `json:"state_mismatches,omitempty"`
+	OrphanChangeEvents    []string `json:"orphan_change_events,omitempty"`
+	OrphanTrainChanges    []string `json:"orphan_train_changes,omitempty"`
+	TrainChangeMismatches []string `json:"train_change_mismatches,omitempty"`
+	OK                    bool     `json:"ok"`
 }
 
 func trimPipelineText(v string, max int) string {
@@ -395,12 +396,7 @@ func (s *Store) AppendPipelineEvent(ctx context.Context, in PipelineEvent) (Pipe
 }
 
 func pipelineTrainChangePayload(t PipelineTrain) string {
-	b, err := json.Marshal(map[string]any{
-		"train_id": t.TrainID, "change_id": t.ChangeID, "repo": t.Repo,
-		"branch": t.Branch, "lane_id": t.LaneID, "head_sha": t.HeadSHA,
-		"marker": t.Marker, "state": t.State, "phase": t.Phase,
-		"source": t.Source, "deployed_at_ms": t.DeployedAtMS,
-	})
+	b, err := json.Marshal(t)
 	if err != nil || len(b) == 0 {
 		return "{}"
 	}
@@ -422,6 +418,13 @@ func writePipelineTrainChangeTx(ctx context.Context, tx *sql.Tx, t PipelineTrain
 	}
 	if in.UpdatedAtMS <= 0 {
 		in.UpdatedAtMS = in.CreatedAtMS
+	}
+	// A train only points at one change at a time; if a retrain changed the
+	// change_id, drop the stale relation row before upserting the new one.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM train_changes WHERE train_id=? AND change_id<>?`,
+		in.TrainID, in.ChangeID); err != nil {
+		return fmt.Errorf("bridgedb: prune stale pipeline train_changes: %w", err)
 	}
 	existing, err := scanPipelineTrainChange(tx.QueryRowContext(ctx,
 		`SELECT `+pipelineTrainChangeCols+` FROM train_changes WHERE train_id=? AND change_id=?`,
@@ -958,6 +961,16 @@ func (s *Store) ReconcilePipeline(ctx context.Context) (PipelineReconcileResult,
 		WHERE t.train_id IS NULL OR c.change_id IS NULL`); err != nil {
 		return res, fmt.Errorf("bridgedb: reconcile orphan train_changes: %w", err)
 	}
+	if res.TrainChangeMismatches, err = queryStrings(`SELECT tc.train_id || ':' || tc.change_id FROM train_changes tc
+		JOIN trains t ON t.train_id=tc.train_id AND t.change_id=tc.change_id
+		WHERE tc.repo<>t.repo OR tc.branch<>t.branch OR tc.lane_id<>t.lane_id
+		   OR tc.head_sha<>t.head_sha OR tc.marker<>t.marker
+		   OR tc.state<>t.state OR tc.phase<>t.phase OR tc.source<>t.source
+		   OR tc.payload_json='' OR tc.payload_json='{}'
+		   OR instr(tc.payload_json,'"train_id":"'||tc.train_id||'"')=0
+		   OR instr(tc.payload_json,'"change_id":"'||tc.change_id||'"')=0`); err != nil {
+		return res, fmt.Errorf("bridgedb: reconcile train_changes mismatches: %w", err)
+	}
 	if res.MissingChangeEvents, err = queryStrings(`SELECT c.change_id FROM changes c
 		WHERE NOT EXISTS (SELECT 1 FROM pipeline_events e WHERE e.change_id=c.change_id AND e.kind IN ('change_observed','change_updated'))`); err != nil {
 		return res, fmt.Errorf("bridgedb: reconcile missing change events: %w", err)
@@ -976,6 +989,7 @@ func (s *Store) ReconcilePipeline(ctx context.Context) (PipelineReconcileResult,
 	}
 	res.OK = len(res.MissingChanges) == 0 && len(res.MissingTrains) == 0 &&
 		len(res.MissingTrainChanges) == 0 && len(res.OrphanTrainChanges) == 0 &&
+		len(res.TrainChangeMismatches) == 0 &&
 		len(res.MissingChangeEvents) == 0 && len(res.MissingTrainEvents) == 0 &&
 		len(res.StateMismatches) == 0 && len(res.OrphanChangeEvents) == 0
 	return res, nil
