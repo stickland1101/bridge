@@ -30,6 +30,9 @@ type Server struct {
 	// admin socket. It is created by NewServer (default on per approval); the
 	// request-time BRIDGE_CRED_DELETE_MERGED escape switch can deny every call.
 	DeleteMerged *DeleteMerged
+	// Propose is the default-OFF shadow branch-delete proposal endpoint
+	// (BRANCH_DELETE_ENABLED). It persists manifests/metrics and never deletes.
+	Propose *ProposeBranchDelete
 	// Promote is the trusted broker-internal promote verifier (admin socket
 	// only). It is prepare-only and gated by BRIDGE_CRED_PROMOTE (default off).
 	Promote *Promote
@@ -60,6 +63,7 @@ func NewServer(store *Store, audit *AuditLog, entries map[string]Entry) *Server 
 		entries: entries,
 	}
 	s.DeleteMerged = newDeleteMerged(audit, entries, s.Git)
+	s.Propose = newProposeBranchDelete(audit, entries, s.Git)
 	s.Promote = newPromote(audit, entries, s.Git)
 	return s
 }
@@ -246,6 +250,11 @@ func (s *Server) AdminHandler() http.Handler {
 		// reads live upstream refs with the broker credential and must never
 		// be reachable from the data plane.
 		mux.HandleFunc(proposeDeletePath, s.DeleteMerged.ServeProposeHTTP)
+	}
+	if s.Propose != nil {
+		// Shadow branch-delete proposal: admin-socket only, default OFF via
+		// BRANCH_DELETE_ENABLED, persists manifest/metrics and never deletes.
+		mux.HandleFunc(proposeBranchDeletePath, s.Propose.ServeHTTP)
 	}
 	if s.Promote != nil {
 		// Prepare-only trusted promote verifier: admin unix socket only, no

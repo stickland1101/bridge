@@ -55,6 +55,8 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchPreserveMain(args[1:], stdout, stderr)
 	case "reconcile":
 		return branchReconcileMain(args[1:], stdout, stderr)
+	case "shadow":
+		return branchShadowMain(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -392,7 +394,17 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile> [flags]
+	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow> [flags]
+
+shadow（branch-delete 提案 shadow，默认关；零删除）:
+  bridge branch shadow -dir DIR -db PATH [-remote origin] [-repo REPO]
+                       [-target beta] [-json] [-keep]
+  默认 BRANCH_DELETE_ENABLED 未开时拒绝并退出 4（不写任何分类）。
+  开启后只读 ls-remote + 临时裸仓 fetch + 祖先自验，输出 A-H 分档 manifest，
+  head 锁定（expected_head=live head，Restore 仅记录不执行），并把 manifest、
+  事件与 dash 指标（metrics_samples, source=branch-delete-shadow）写入 DB。
+  绝不 push/delete/force 更新任何 ref；manifest.execute 恒为 false。
+  退出码: 0 成功写入；4 kill switch 未开（默认）；2 参数错误；1 硬失败。
 
 precheck（派发 merge lane 前，只读 ls-remote 核源支是否存在）:
   bridge branch precheck -dir DIR -source BRANCH[,BRANCH...]

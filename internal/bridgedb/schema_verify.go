@@ -116,6 +116,16 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Name:        "docs_index_state",
 		Columns:     []string{"index_path", "content_sha256", "doc_count", "generated_at_ms", "lag_ms"},
 	},
+	{
+		MigrationID: "20261222182017_branch_delete_shadow",
+		Name:        "branch_delete_manifests",
+		Columns:     []string{"manifest_id", "repo", "target_ref", "target_head", "branch", "ref", "expected_head", "live_head", "tier", "classification", "deletable", "ahead_by", "behind_by", "state", "created_at_ms", "expires_at_ms", "manifest_json"},
+	},
+	{
+		MigrationID: "20261222182017_branch_delete_shadow",
+		Name:        "branch_delete_events",
+		Columns:     []string{"event_id", "repo", "branch", "ref", "head", "kind", "source", "external_id", "idempotency_key", "observed_at_ms", "payload_json", "created_at_ms"},
+	},
 }
 
 var requiredSchemaIndexes = []schemaIndexRequirement{
@@ -150,6 +160,11 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{MigrationID: "20261222000000_trunk_queue_gate", Name: "idx_branch_refs_repo_updated"},
 	{MigrationID: "20261222065500_docs_channel", Name: "idx_docs_numbers_path"},
 	{MigrationID: "20261222065500_docs_channel", Name: "idx_docs_index_state_generated"},
+	{MigrationID: "20261222182017_branch_delete_shadow", Name: "idx_branch_delete_manifests_branch"},
+	{MigrationID: "20261222182017_branch_delete_shadow", Name: "idx_branch_delete_manifests_expiry"},
+	{MigrationID: "20261222182017_branch_delete_shadow", Name: "idx_branch_delete_events_branch"},
+	{MigrationID: "20261222182017_branch_delete_shadow", Name: "idx_branch_delete_events_observed"},
+	{MigrationID: "20261222182017_branch_delete_shadow", Name: "idx_branch_delete_events_source"},
 }
 
 type schemaQueryer interface {
