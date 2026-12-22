@@ -23,8 +23,11 @@ package main
 //
 // 落盘：~/.local/state/bridge/session-git/
 //   - <key>.json 为最新快照（key=trace，缺省 sid；沿用旧文件名兼容）；
-//   - <sid-or-key>/snapshot-<unixnano>.json 为每会话历史，保留最近
-//     gitSnapshotKeepHistory=8 份（temp+rename 原子写，0600）。
+//   - <sid-or-key>/snapshot-<unixnano>.json 为每会话历史，按时间从新到旧
+//     保留最近 gitSnapshotKeepHistory=8 份且合计不超过
+//     gitSnapshotHistoryMaxBytes（默认 64MiB，env
+//     BRIDGE_SESSION_GIT_HISTORY_MAX_BYTES 可调，0 关闭字节上限；最新一份
+//     永不因超限删除；temp+rename 原子写，0600）。
 // 失败只由调用方记日志，绝不影响 20s 会话文件同步或会话存活。
 //
 // 迁移恢复：源租约不可达时，migrate 流程读取该会话最新控制面快照并调用
@@ -62,7 +65,11 @@ const (
 	gitSnapshotMaxUntrackedContent = 32 << 20
 	gitSnapshotMaxUntrackedFile    = 2 << 20
 	gitSnapshotKeepHistory         = 8
-	gitSnapshotVersion             = 2
+	// 每会话历史表观字节上限：单会话最多 8 份、每份未跟踪内容可到
+	// 32MiB，仅按份数裁剪时单会话可长期占 ~256MiB。默认 64MiB 与
+	// deploy/disk-retention-policy.json session_git.history_max_bytes 对齐。
+	gitSnapshotHistoryMaxBytes int64 = 64 << 20
+	gitSnapshotVersion               = 2
 )
 
 // snapshotSkipped 记录被跳过内容（只记路径/原因/大小，不记内容）。
@@ -707,22 +714,66 @@ func writeJSONAtomic(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
+func snapshotHistoryMaxBytes() int64 {
+	raw := strings.TrimSpace(os.Getenv("BRIDGE_SESSION_GIT_HISTORY_MAX_BYTES"))
+	if raw == "" {
+		return gitSnapshotHistoryMaxBytes
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 {
+		return gitSnapshotHistoryMaxBytes
+	}
+	return v
+}
+
 func pruneSnapshotHistory(dir string, keep int) {
+	pruneSnapshotHistoryBudget(dir, keep, snapshotHistoryMaxBytes())
+}
+
+type snapshotHistoryFile struct {
+	name string
+	size int64
+}
+
+// pruneSnapshotHistoryBudget 从新到旧连续保留：最多 keep 份且合计不超过
+// maxBytes（maxBytes<=0 只按份数；最新一份即使单份超预算也保留）。
+func pruneSnapshotHistoryBudget(dir string, keep int, maxBytes int64) {
+	if keep <= 0 {
+		return
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
-	var names []string
+	var files []snapshotHistoryFile
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasPrefix(e.Name(), "snapshot-") || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		names = append(names, e.Name())
+		var size int64
+		if info, ierr := e.Info(); ierr == nil {
+			size = info.Size()
+		}
+		files = append(files, snapshotHistoryFile{name: e.Name(), size: size})
 	}
-	sort.Strings(names)
-	if keep > 0 && len(names) > keep {
-		for _, n := range names[:len(names)-keep] {
-			_ = os.Remove(filepath.Join(dir, n))
+	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
+	protected := make(map[string]bool)
+	kept := 0
+	var keptBytes int64
+	for i := len(files) - 1; i >= 0; i-- {
+		if kept >= keep {
+			break
+		}
+		if kept > 0 && maxBytes > 0 && keptBytes+files[i].size > maxBytes {
+			break
+		}
+		protected[files[i].name] = true
+		kept++
+		keptBytes += files[i].size
+	}
+	for _, f := range files {
+		if !protected[f.name] {
+			_ = os.Remove(filepath.Join(dir, f.name))
 		}
 	}
 }

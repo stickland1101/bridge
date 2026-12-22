@@ -566,3 +566,36 @@ func TestSmokeSessionGitSnapshotAndRestore(t *testing.T) {
 	}
 	_ = fmt.Sprintf("")
 }
+
+func TestPruneSnapshotHistoryByteBudget(t *testing.T) {
+	dir := t.TempDir()
+	var names []string
+	for i := 0; i < 5; i++ {
+		name := fmt.Sprintf("snapshot-%020d.json", i)
+		if err := os.WriteFile(filepath.Join(dir, name), bytes.Repeat([]byte("x"), 100), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	// keep=8 would retain all 5 by count; byte budget 250 keeps only newest 2.
+	pruneSnapshotHistoryBudget(dir, 8, 250)
+	for i, name := range names {
+		_, err := os.Stat(filepath.Join(dir, name))
+		if i < 3 && !os.IsNotExist(err) {
+			t.Fatalf("old over-budget snapshot kept: %s", name)
+		}
+		if i >= 3 && err != nil {
+			t.Fatalf("newest snapshot removed: %s err=%v", name, err)
+		}
+	}
+	// A single newest snapshot larger than the budget must never be deleted.
+	bigDir := t.TempDir()
+	bigName := "snapshot-00000000000000000001.json"
+	if err := os.WriteFile(filepath.Join(bigDir, bigName), bytes.Repeat([]byte("y"), 500), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pruneSnapshotHistoryBudget(bigDir, 8, 100)
+	if _, err := os.Stat(filepath.Join(bigDir, bigName)); err != nil {
+		t.Fatalf("newest snapshot must always be kept: %v", err)
+	}
+}

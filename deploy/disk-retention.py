@@ -45,6 +45,7 @@ DEFAULT_CAP_ENV = "BRIDGE_DISK_RETENTION_MAX_RECLAIM_BYTES"
 DEFAULT_APPLY_ACK_ENV = "BRIDGE_DISK_RETENTION_APPLY_ACK"
 DEFAULT_ALERT_COOLDOWN_SECONDS = 3600
 DEFAULT_LANE_INBOX_ROOT = "~/.local/state/bridge/lane-inbox"
+DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES = 64 << 20
 SNAPSHOT_NAME_RE = re.compile(r"^snapshot-[0-9]+\.json$")
 HEX_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 
@@ -576,9 +577,23 @@ def _classify_session_git_file(path, now, cfg, integration_refs):
     return "candidate", "settled-clean-pushed-or-merged", st, age_hours
 
 
+def _session_git_history_max_bytes(cfg):
+    raw = cfg.get("history_max_bytes", DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES)
+    if isinstance(raw, bool):
+        return DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES
+    if val < 0:
+        return DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES
+    return val
+
+
 def _plan_session_git(policy, roots, now, tier, actions, plans, summary):
     cfg = policy.get("session_git", {})
     keep = int(cfg.get("keep_per_session", 8))
+    history_max_bytes = _session_git_history_max_bytes(cfg)
     settled_hours = float(cfg.get("settled_after_hours", 24))
     latest_hours = float(cfg.get("latest_max_age_hours", 72))
     integration_refs = cfg.get("integration_refs") or [
@@ -614,7 +629,7 @@ def _plan_session_git(policy, roots, now, tier, actions, plans, summary):
                 except OSError:
                     continue
                 hist = [n for n in names if SNAPSHOT_NAME_RE.match(n)]
-                protected = set(hist[-keep:]) if keep > 0 else set()
+                hist_entries = []
                 for name in hist:
                     path = os.path.join(entry.path, name)
                     try:
@@ -623,6 +638,24 @@ def _plan_session_git(policy, roots, now, tier, actions, plans, summary):
                             continue
                     except OSError:
                         continue
+                    hist_entries.append((name, path, st))
+                # Newest-first contiguous protection: keep at most keep
+                # snapshots AND at most history_max_bytes total (always keep
+                # the newest snapshot even if it alone exceeds the budget).
+                protected = set()
+                if keep > 0:
+                    kept = 0
+                    kept_bytes = 0
+                    for name, path, st in reversed(hist_entries):
+                        if kept >= keep:
+                            break
+                        if kept > 0 and history_max_bytes > 0 \
+                                and kept_bytes + st.st_size > history_max_bytes:
+                            break
+                        protected.add(name)
+                        kept += 1
+                        kept_bytes += st.st_size
+                for name, path, st in hist_entries:
                     if name in protected:
                         _add_item(plans, "session-git", path, "skip", 0,
                                   "keep-newest-per-session:%d" % keep,
@@ -1440,6 +1473,7 @@ def _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source):
             },
             "session_git": {
                 "keep_per_session": gcfg.get("keep_per_session", 8),
+                "history_max_bytes": _session_git_history_max_bytes(gcfg),
                 "settled_after_hours": gcfg.get("settled_after_hours", 24),
                 "latest_max_age_hours": gcfg.get("latest_max_age_hours", 72),
             },

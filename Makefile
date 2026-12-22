@@ -119,6 +119,10 @@ test-disk-retention-cron:
 test-disk-retention-apply-gate:
 	python3 deploy/test_disk_retention_apply_gate.py
 
+# 生产 apply/enable 包装：ack 门零写、逃生零写、df 前后证据、真删 fixture、session-git 字节预算。
+test-retention-apply-prod:
+	python3 deploy/test_retention_apply_prod.py
+
 # 冷启接线：从 systemd/cron 定义取出真实入口并各跑一轮（隔离状态，dry-run）。
 test-disk-retention-wiring:
 	python3 deploy/test_disk_retention_wiring.py
