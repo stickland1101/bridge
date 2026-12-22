@@ -3,6 +3,7 @@ package branchmetrics
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +126,56 @@ func TestPipelineOverlayInFlightAndPending(t *testing.T) {
 	}
 	if f := flags["bridge\x00fix/e"]; f.InFlight || f.PendingMerge {
 		t.Fatalf("deployed fix/e must not be in flight: %+v", f)
+	}
+}
+
+func TestReconcile403DoesNotStoreFreshRemoteEnvelope(t *testing.T) {
+	ctx := context.Background()
+	s := openMetricsTestDB(t)
+	now := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	notMerged := false
+	obs := fakeObserver{obs: map[string]RepoObservation{
+		"bridge": {
+			Repo: "bridge", Source: "ls-remote", Present: true, ObservedAtMS: now.UnixMilli(),
+			Branches: []Branch{{Name: "fix/kept", HeadSHA: "aaa", MergedIntoIntegration: &notMerged}},
+		},
+	}}
+	specs := []RepoSpec{{Name: "bridge"}}
+	res, err := Reconcile(ctx, s, Options{Repos: specs, Observer: obs, Now: func() time.Time { return now }, Every: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Metrics) != 1 || res.Metrics[0].RemoteFreshness.Status != FreshnessFresh {
+		t.Fatalf("successful envelope = %+v", res.Metrics)
+	}
+
+	next := now.Add(time.Minute)
+	obs.obs["bridge"] = RepoObservation{
+		Repo: "bridge", Source: "ls-remote", ObservedAtMS: next.UnixMilli(),
+		Err: "fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git/': The requested URL returned error: 403",
+	}
+	res, err = Reconcile(ctx, s, Options{Repos: specs, Observer: obs, Now: func() time.Time { return next }, Every: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Errors) == 0 || !strings.Contains(strings.Join(res.Errors, "\n"), "403") {
+		t.Fatalf("403 must be reported: %+v", res.Errors)
+	}
+	if len(res.Metrics) != 1 || res.Metrics[0].RemoteFreshness.Status != FreshnessUnknown {
+		t.Fatalf("reconcile CLI envelope = %+v, want UNKNOWN remote", res.Metrics)
+	}
+	row, err := s.GetBranchMetrics(ctx, "bridge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.RemoteFreshness != FreshnessUnknown {
+		t.Fatalf("stored remote freshness = %q, want UNKNOWN", row.RemoteFreshness)
+	}
+	if row.Total == nil || *row.Total != 1 {
+		t.Fatalf("last known counts must stay visible: %+v", row)
+	}
+	env := Refresh(MetricsFromRow(row), next, DefaultMaxAge)
+	if env.RemoteFreshness.Status != FreshnessUnknown {
+		t.Fatalf("show envelope = %+v, want UNKNOWN remote", env.RemoteFreshness)
 	}
 }

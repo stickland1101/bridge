@@ -58,7 +58,7 @@ func TestFreshnessExpiredIsStaleAndMissingLinkUnknown(t *testing.T) {
 	}
 }
 
-func TestFailedReobserveKeepsLastCountsWithStaleFreshness(t *testing.T) {
+func TestFailedReobserveKeepsLastCountsWithUnknownFreshness(t *testing.T) {
 	now := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
 	prev := Metrics{
 		Repo: "bridge", Total: i64(4), InFlight: i64(2), ObservedAtMS: now.Add(-time.Hour).UnixMilli(),
@@ -73,8 +73,8 @@ func TestFailedReobserveKeepsLastCountsWithStaleFreshness(t *testing.T) {
 	if m.Total == nil || *m.Total != 4 || m.InFlight == nil || *m.InFlight != 2 {
 		t.Fatalf("last known counts not carried: %+v", m)
 	}
-	if m.RemoteFreshness.Status != FreshnessStale {
-		t.Fatalf("remote freshness = %+v, want stale", m.RemoteFreshness)
+	if m.RemoteFreshness.Status != FreshnessUnknown {
+		t.Fatalf("remote freshness = %+v, want unknown after failed reobserve", m.RemoteFreshness)
 	}
 	if !strings.Contains(m.DetailJSON, "network unreachable") {
 		t.Fatalf("failure reason missing from detail: %s", m.DetailJSON)
@@ -133,5 +133,39 @@ func TestParseRepoSpecsDefaultFive(t *testing.T) {
 	}
 	if _, err := ParseRepoSpecs("bridge, bridge", "/work"); err == nil {
 		t.Fatal("duplicate repo must be rejected")
+	}
+}
+
+func TestFailedReobserveWithRecentRowIsNeverFresh(t *testing.T) {
+	now := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	prev := Metrics{
+		Repo: "bridge", Total: i64(4), InFlight: i64(2),
+		ObservedAtMS:       now.Add(-time.Minute).UnixMilli(),
+		RemoteObservedAtMS: now.Add(-time.Minute).UnixMilli(),
+		RemoteFreshness:    Freshness{Source: "ls-remote", Status: FreshnessFresh},
+	}
+	// Production shape: broker denies the lane with HTTP 403 and git exits 128.
+	denied := "fatal: unable to access 'https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git/': The requested URL returned error: 403"
+	m := Evaluate(Input{
+		Now: now, MaxAge: 5 * time.Minute, Repo: RepoSpec{Name: "bridge"},
+		Observation: RepoObservation{Repo: "bridge", Source: "ls-remote", ObservedAtMS: now.UnixMilli(), Err: denied},
+		Previous:    &prev,
+	})
+	if m.RemoteFreshness.Status == FreshnessFresh {
+		t.Fatalf("failed 403 reobserve reported fresh remote: %+v", m.RemoteFreshness)
+	}
+	if m.RemoteFreshness.Status != FreshnessUnknown {
+		t.Fatalf("failed 403 reobserve remote = %q, want %q", m.RemoteFreshness.Status, FreshnessUnknown)
+	}
+	if m.Total == nil || *m.Total != 4 {
+		t.Fatalf("last known counts must stay visible: %+v", m)
+	}
+	// This is the exact CLI/dash read path: stored row -> Refresh envelope.
+	env := Refresh(MetricsFromRow(RowFromMetrics(m)), now, 5*time.Minute)
+	if env.RemoteFreshness.Status != FreshnessUnknown {
+		t.Fatalf("CLI envelope resurrected %q from stored timestamp: %+v", env.RemoteFreshness.Status, env.RemoteFreshness)
+	}
+	if !strings.Contains(env.DetailJSON, "403") {
+		t.Fatalf("403 failure must stay visible in detail: %s", env.DetailJSON)
 	}
 }

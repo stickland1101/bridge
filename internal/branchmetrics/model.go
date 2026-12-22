@@ -214,6 +214,26 @@ func freshnessAt(source string, observedMS int64, present bool, now time.Time, m
 	return f
 }
 
+// unknownFreshnessAt keeps the last successful observation timestamp visible
+// without claiming the link is fresh. A failed reobserve stays UNKNOWN even
+// when the carried-forward timestamp is recent.
+func unknownFreshnessAt(source string, observedMS int64, now time.Time, maxAge time.Duration) Freshness {
+	if maxAge <= 0 {
+		maxAge = DefaultMaxAge
+	}
+	f := Freshness{Source: source, Status: FreshnessUnknown, MaxAgeS: int64(maxAge / time.Second)}
+	if observedMS <= 0 {
+		return f
+	}
+	at := observedMS
+	age := (now.UnixMilli() - at) / 1000
+	if age < 0 {
+		age = 0
+	}
+	f.ObservedAtMS, f.AgeS = &at, &age
+	return f
+}
+
 func ageSeconds(nowMS, atMS int64) (int64, bool) {
 	if atMS <= 0 {
 		return 0, false
@@ -287,10 +307,10 @@ func Evaluate(in Input) Metrics {
 		if in.Previous != nil {
 			copyCounts(&out, *in.Previous)
 			out.RemoteObservedAtMS = in.Previous.RemoteObservedAtMS
-			out.RemoteFreshness = freshnessAt("ls-remote", in.Previous.RemoteObservedAtMS, true, in.Now, in.MaxAge)
+			out.RemoteFreshness = unknownFreshnessAt("ls-remote", in.Previous.RemoteObservedAtMS, in.Now, in.MaxAge)
 			if !obs.ManifestPresent {
 				out.ManifestObservedAtMS = in.Previous.ManifestObservedAtMS
-				out.ManifestFreshness = freshnessAt("branch_deletions", in.Previous.ManifestObservedAtMS, true, in.Now, in.MaxAge)
+				out.ManifestFreshness = unknownFreshnessAt("branch_deletions", in.Previous.ManifestObservedAtMS, in.Now, in.MaxAge)
 			}
 			out.ObservedAtMS = in.Previous.ObservedAtMS
 			detail["carried_forward"] = true
@@ -440,8 +460,17 @@ func Refresh(m Metrics, now time.Time, maxAge time.Duration) Metrics {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	m.RemoteFreshness = freshnessAt("ls-remote", m.RemoteObservedAtMS, m.RemoteObservedAtMS > 0, now, maxAge)
-	m.ManifestFreshness = freshnessAt("branch_deletions", m.ManifestObservedAtMS, m.ManifestObservedAtMS > 0, now, maxAge)
+	m.RemoteFreshness = refreshFreshness(m.RemoteFreshness, "ls-remote", m.RemoteObservedAtMS, now, maxAge)
+	m.ManifestFreshness = refreshFreshness(m.ManifestFreshness, "branch_deletions", m.ManifestObservedAtMS, now, maxAge)
 	m.KeeperAlert, m.KeeperPointer = keeperFields(m.Repo, m.OverSLA, m.OldestAgeS, m.OldestBranch)
 	return m
+}
+
+// refreshFreshness ages a stored envelope without upgrading a recorded failure
+// (UNKNOWN) back to fresh just because a last-success timestamp exists.
+func refreshFreshness(cur Freshness, source string, observedMS int64, now time.Time, maxAge time.Duration) Freshness {
+	if cur.Status == FreshnessUnknown {
+		return unknownFreshnessAt(source, observedMS, now, maxAge)
+	}
+	return freshnessAt(source, observedMS, observedMS > 0, now, maxAge)
 }
