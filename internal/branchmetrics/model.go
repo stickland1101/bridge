@@ -287,9 +287,11 @@ func Evaluate(in Input) Metrics {
 		if in.Previous != nil {
 			copyCounts(&out, *in.Previous)
 			out.RemoteObservedAtMS = in.Previous.RemoteObservedAtMS
-			out.ManifestObservedAtMS = in.Previous.ManifestObservedAtMS
 			out.RemoteFreshness = freshnessAt("ls-remote", in.Previous.RemoteObservedAtMS, true, in.Now, in.MaxAge)
-			out.ManifestFreshness = freshnessAt("branch_deletions", in.Previous.ManifestObservedAtMS, true, in.Now, in.MaxAge)
+			if !obs.ManifestPresent {
+				out.ManifestObservedAtMS = in.Previous.ManifestObservedAtMS
+				out.ManifestFreshness = freshnessAt("branch_deletions", in.Previous.ManifestObservedAtMS, true, in.Now, in.MaxAge)
+			}
 			out.ObservedAtMS = in.Previous.ObservedAtMS
 			detail["carried_forward"] = true
 		}

@@ -119,7 +119,7 @@ func newReconcilerOwnerFlags(name string) (*flag.FlagSet, *reconcilerOwnerFlags)
 	fs.DurationVar(&f.branchMetricsEvery, "branch-metrics-every", envDuration("BRIDGE_BRANCH_METRICS_EVERY", branchmetrics.DefaultEvery), "branch metrics throttle (0 = every tick)")
 	fs.StringVar(&f.branchMetricsRef, "branch-metrics-integration-ref", envString("BRIDGE_BRANCH_METRICS_INTEGRATION_REF", "refs/heads/beta"), "merge target ref")
 	fs.IntVar(&f.branchMetricsMaxAncestry, "branch-metrics-max-ancestry", 200, "max merge-base checks per repo (0 = unlimited)")
-	fs.DurationVar(&f.branchMetricsTimeout, "branch-metrics-timeout", 2*time.Minute, "branch metrics git timeout per tick")
+	fs.DurationVar(&f.branchMetricsTimeout, "branch-metrics-timeout", 5*time.Minute, "branch metrics git timeout per tick")
 	return fs, f
 }
 

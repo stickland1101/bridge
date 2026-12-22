@@ -71,7 +71,7 @@ func branchMetricsReconcileMain(args []string, stdout, stderr io.Writer) int {
 	orphanAge := fs.Duration("orphan-age", branchmetrics.DefaultOrphanAge, "open branch age counted as orphan")
 	integrationRef := fs.String("integration-ref", "refs/heads/beta", "merge target ref")
 	maxAncestry := fs.Int("max-ancestry", 200, "max merge-base checks per repo (0 = unlimited)")
-	timeout := fs.Duration("timeout", 2*time.Minute, "overall git timeout")
+	timeout := fs.Duration("timeout", 10*time.Minute, "overall git timeout")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
