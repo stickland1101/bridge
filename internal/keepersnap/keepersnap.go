@@ -113,10 +113,11 @@ type Snapshot struct {
 	Inbox          Inbox               `json:"inbox"`
 	// DiskAlert 是 disk-watermark-alerts lane 的单真相源消费视图。
 	// 缺失/不可读证据为 unknown 且数值字段省略，绝不合成 0。
-	DiskAlert   diskalert.Status              `json:"disk_alert"`
-	Supply      Supply                        `json:"supply"`
-	RelayAgents supplyread.RelayAgentsSummary `json:"relay_agents"`
-	Errors      []string                      `json:"errors"`
+	DiskAlert     diskalert.Status                `json:"disk_alert"`
+	Supply        Supply                          `json:"supply"`
+	RelayAgents   supplyread.RelayAgentsSummary   `json:"relay_agents"`
+	DashSnapshots supplyread.DashSnapshotsSummary `json:"dash_snapshots"`
+	Errors        []string                        `json:"errors"`
 }
 
 // DefaultConfig 返回控制面默认路径：磁盘 /、/proc/meminfo、
@@ -282,6 +283,14 @@ func Collect(cfg Config) Snapshot {
 		addErr("relay_agents: %v", raErr)
 	}
 	snap.RelayAgents = ra
+
+	// dash_snapshots: passive freshness view; stale/missing => UNKNOWN.
+	ds, dsErr := supplyread.ReadDashSnapshots(context.Background(), cfg.BridgeDBPath, nowMS, supplyread.DefaultDashSnapshotMaxAgeMS)
+	if dsErr != nil {
+		ds = supplyread.DashSnapshotsSummary{Status: supplyread.StatusError}
+		addErr("dash_snapshots: %v", dsErr)
+	}
+	snap.DashSnapshots = ds
 
 	snap.Rev = revOf(snap)
 	return snap

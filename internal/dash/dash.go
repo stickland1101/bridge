@@ -302,6 +302,9 @@ type Snapshot struct {
 	// RelayAgents 是 relay_agents 真实行的只读新鲜度视图（by_pool）；
 	// stale=UNKNOWN 不带 by_pool，不探测 relay，不写库。
 	RelayAgents supplyread.RelayAgentsSummary `json:"relay_agents"`
+	// DashSnapshots 是 dash_snapshots 真实行的只读新鲜度视图；
+	// stale/no_data 为显式 UNKNOWN，不返回 last-known 计数。
+	DashSnapshots supplyread.DashSnapshotsSummary `json:"dash_snapshots"`
 }
 
 // SchedState 是面板用的调度快照。
@@ -690,6 +693,7 @@ func (c *Collector) Snapshot() Snapshot {
 	nowMS := time.Now().UnixMilli()
 	supplySnap, supplyErr := supplyread.Read(context.Background(), supplyPath, nowMS)
 	relayAgentsSnap, relayAgentsErr := supplyread.ReadRelayAgents(context.Background(), supplyPath, nowMS, supplyread.DefaultRelayMaxAgeMS)
+	dashSnapshotsSnap, dashSnapshotsErr := supplyread.ReadDashSnapshots(context.Background(), supplyPath, nowMS, supplyread.DefaultDashSnapshotMaxAgeMS)
 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -718,9 +722,13 @@ func (c *Collector) Snapshot() Snapshot {
 		Failures:           append([]sessionlog.Event{}, c.snap.Failures...),
 		Backends:           make([]Backend, len(c.snap.Backends)),
 		RelayAgents:        relayAgentsSnap,
+		DashSnapshots:      dashSnapshotsSnap,
 	}
 	if relayAgentsErr != nil {
 		out.RelayAgents = supplyread.RelayAgentsSummary{Status: supplyread.StatusError}
+	}
+	if dashSnapshotsErr != nil {
+		out.DashSnapshots = supplyread.DashSnapshotsSummary{Status: supplyread.StatusError}
 	}
 	if c.snap.LaneQueue != nil {
 		lv := *c.snap.LaneQueue

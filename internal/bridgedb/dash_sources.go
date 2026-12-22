@@ -798,7 +798,8 @@ func (s *Store) SyncDashSnapshot(ctx context.Context, snap DashSnapshot) (DashSy
 		}
 	}
 	res := DashSyncResult{Target: s.path, ObservedAtMS: observedAtMS}
-	if !snap.ComponentsPresent && !snap.LeasesPresent && !snap.SessionsPresent && !snap.EventsPresent && !snap.TelemetryPresent && snap.Supply == nil {
+	writeSnapshot := dashSnapshotsWriteEnabled()
+	if !writeSnapshot && !snap.ComponentsPresent && !snap.LeasesPresent && !snap.SessionsPresent && !snap.EventsPresent && !snap.TelemetryPresent && snap.Supply == nil {
 		return res, nil
 	}
 	err = s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -836,6 +837,11 @@ func (s *Store) SyncDashSnapshot(ctx context.Context, snap DashSnapshot) (DashSy
 				return err
 			}
 			res.Telemetry = &sync
+		}
+		if writeSnapshot {
+			if err := s.writeDashSnapshotTx(ctx, tx, snap, res, observedAtMS); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

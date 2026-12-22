@@ -141,6 +141,11 @@ func printSnapshotText(snap keepersnap.Snapshot) {
 		fmt.Printf("supply[%s]: status=%s relay_agents=%s\n", p.Pool, p.Status, agents)
 	}
 	fmt.Printf("supply_open_alerts: %d\n", len(snap.Supply.OpenAlerts))
+	fmt.Printf("dash_snapshots_status: %s\n", snap.DashSnapshots.Status)
+	if snap.DashSnapshots.Latest != nil {
+		fmt.Printf("dash_snapshots_latest: snapshot_id=%s rev=%s collected_at=%d\n",
+			snap.DashSnapshots.Latest.SnapshotID, snap.DashSnapshots.Latest.Rev, snap.DashSnapshots.Latest.CollectedAtMS)
+	}
 	fmt.Printf("errors: %d\n", len(snap.Errors))
 	for _, e := range snap.Errors {
 		fmt.Printf("  - %s\n", e)
