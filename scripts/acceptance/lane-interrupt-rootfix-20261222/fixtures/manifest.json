@@ -1,0 +1,31 @@
+{
+  "fixture_version": 1,
+  "sanitized": true,
+  "generated_for": "lane-interrupt-rootfix-20261222",
+  "samples": {
+    "turn_end_rejected_upstream_interrupted": "turn_end_upstream_interrupted.jsonl",
+    "end_turn_tool_zero_agent_text": "end_turn_tool_zero_text.jsonl",
+    "repetition_tool_loop": "repetition_tool_loop.jsonl",
+    "double_snapshot_zero_growth": {
+      "transcript": "static_snapshot.jsonl",
+      "snapshot_1_bytes": null,
+      "snapshot_2_bytes": null,
+      "rule": "snapshot_1_bytes == snapshot_2_bytes && bytes > 0"
+    },
+    "lease_migration_terminal": "lease_migration_terminal.event.json",
+    "oversize_transcript": {
+      "generator": "repeat oversize_seed line until >10MiB",
+      "min_bytes": 10485760
+    }
+  },
+  "expected_classes": [
+    "spawn_no_ext",
+    "silent_length",
+    "repetition",
+    "stall_zombie",
+    "lease_migration_terminal",
+    "gateway_504_429",
+    "oversize"
+  ],
+  "disposition_actions": ["resume", "split_race", "abandon"]
+}

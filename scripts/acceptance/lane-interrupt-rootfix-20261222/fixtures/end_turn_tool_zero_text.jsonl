@@ -1,0 +1,3 @@
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"working on a long task"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":""}}}
+{"sessionUpdate":"turn_end","p":{"stopReason":"end_turn"}}

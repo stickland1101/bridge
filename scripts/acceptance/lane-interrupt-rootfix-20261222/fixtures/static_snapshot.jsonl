@@ -1,0 +1,2 @@
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"waiting on a tool that never returns"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"shell","content":{"text":"sleep forever"}}}

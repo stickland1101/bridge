@@ -1,0 +1,34 @@
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"start repeated cycle"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (1/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (2/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (3/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (4/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (5/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (6/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (7/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (8/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (9/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (10/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (11/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (12/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (13/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (14/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (15/16)"}}}
+{"sessionUpdate":"tool_call","p":{"sessionUpdate":"tool_call","toolName":"edit","content":{"text":"same edit: fixture.txt"}}}
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"Retrying same edit (16/16)"}}}
+{"sessionUpdate":"turn_end","p":{"stopReason":"end_turn"}}

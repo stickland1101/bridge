@@ -1,0 +1,8 @@
+{
+  "event_id": "sanitized-lease-migration-terminal-1",
+  "external_id": "ext-lease-migration",
+  "summary": "MIGRATE-EXHAUSTED: no alternative lease (terminal migration failure)",
+  "reason": "migration_exhausted: no_alternative_lease after all candidates",
+  "failure_class": "migration_exhausted",
+  "stop_reason": "rejected"
+}

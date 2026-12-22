@@ -1,0 +1,2 @@
+{"sessionUpdate":"agent_message_chunk","p":{"sessionUpdate":"agent_message_chunk","content":{"text":"upstream interrupted by gateway (504/429)"}}}
+{"sessionUpdate":"turn_end","p":{"stopReason":"rejected","error":"upstream_interrupted","status":504}}
