@@ -5,7 +5,7 @@
 - Base: `main@493e724` (isolated clone `/work/bridge-credmaxprod`, session tmp `/tmp/credmaxprod-a676dc7e`)
 - Marker: `CRED-MAX-PROD-VERIFY-DONE`
 - Snapshot time (UTC): `2026-12-22T21:35:09Z` (live checks); report written `2026-12-22T21:45Z` approx.
-- Credential handling: only key names, lengths, sha256-12 fingerprints, timestamps, scheme/host and paths appear here. No token/key/secret value, no URL path.
+- Credential handling: only key names, lengths, sha256-12 fingerprints, timestamps, scheme/host and paths appear here. No token/key/secret value (broker base URL and non-secret key names/paths only).
 
 ## 1. Gate0 (positive evidence)
 
