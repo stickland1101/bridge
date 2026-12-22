@@ -385,7 +385,6 @@ def check_local_renew(
     spec_raw = (
         spec_path
         or str(environ.get("BRIDGE_CRED_LEASE_SPEC", "")).strip()
-        or str(environ.get("BRIDGE_CRED_DECLARATION_FILE", "")).strip()
     )
     if not spec_raw:
         if require_local or gate_on:
@@ -469,7 +468,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-lead", type=int, default=DEFAULT_MAX_LEAD_S, help="FAIL lead seconds for MAX_EXPIRES")
     parser.add_argument("--expected-max", help="expected MAX_EXPIRES (RFC3339); mismatch is a time_source_conflict FAIL")
     parser.add_argument("--admin-socket", help="override BRIDGE_CRED_ADMIN_SOCKET for prerequisite checks")
-    parser.add_argument("--spec", help="override BRIDGE_CRED_LEASE_SPEC/BRIDGE_CRED_DECLARATION_FILE")
+    parser.add_argument("--spec", help="override BRIDGE_CRED_LEASE_SPEC")
     parser.add_argument("--token-file", help="override BRIDGE_CRED_LEASE_TOKEN_FILE")
     parser.add_argument(
         "--require-local-renew",

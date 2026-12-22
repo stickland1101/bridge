@@ -301,7 +301,7 @@ unlisted failure is `HOLD`.
 | `bootstrap_gate_off` | probe `--require-local-renew` / CLI disabled rc 0 | `BRIDGE_CRED_LEASE_BOOTSTRAP` is off, so local renew/bootstrap is disabled. | Use the designated lease host/watcher. Do not set gates casually; with capability-only on, the CLI refuses static PAT. |
 | `local_renew_off`, `admin_socket_missing`, `spec_missing`, `token_file_missing` (WARN without `--require-local-renew`) | probe | Executor has no local renewal plane; expects external watcher. | Not a failure. Verify watcher ownership and do not start manual renew locally. |
 | `admin_socket_missing`, `admin_socket_not_socket`, `admin_socket_insecure`, `spec_missing` | probe `--require-local-renew` / CLI error | No safe admin socket (must be absolute, unix socket, non-symlink, 0600) or no lease spec. | HOLD local renew/bootstrap. Restore approved socket/spec; never chmod a shared socket or invent grants. |
-| `token_file_insecure`, `token_file_missing` | probe when token file configured | Token output file missing, symlink, non-regular, or group/other readable (rc 125-ish CLI refusal equivalent). | HOLD watcher/acp-remote path. Fix via 0600 atomic write; never print token to recreate it. |
+| `token_file_insecure`, `token_file_missing` | probe when token file configured | Token output file missing, symlink, non-regular, or group/other readable. | HOLD watcher/acp-remote path. Fix via 0600 atomic write; never print token to recreate it. |
 | `rotation_output_missing` | operator check / old binary `4c29f40` | Renew succeeded but response lacks non-empty `id` or drops a rotated token. | HOLD. Do not apply partial response. Keep old files only if R1 preconditions hold; otherwise roll forward/bootstrap. Deploy fixed response handling (`8689105` or merged equivalent) first. |
 | `broker_unreachable`, `broker_unhealthy` (5xx) | probe health/CLI | Broker unreachable or unhealthy. | Bounded retry only while capability remains valid and before leads; otherwise HOLD/escalate. Record de-identified rc/status. |
 | duplicate watcher / lock refusal | CLI watch (`duplicate watcher for lease=...`) | Another watcher owns the paths/lease; rival exited without touching files. | Expected safety rejection. Do not kill the owner or run manual renew; verify live owner and re-probe. |
@@ -324,6 +324,6 @@ non-absolute paths before any broker call.
 4. Record in the settlement report: exact probe/test commands, de-identified
    raw result lines/rc, registry/dual-write/env surface, rollback point
    reached, and any new issue via `lane_notify` (never include tokens or
-   `PI_CRED_KEY_*` values).
+   unrelated session secret values).
 
 Marker for this runbook slice: `CRED-MAX-RESIGN-RUNBOOK-DONE`.
