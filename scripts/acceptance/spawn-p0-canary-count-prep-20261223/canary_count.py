@@ -298,6 +298,36 @@ def load_decisions(path: str, traces: Dict[str, Dict[str, Any]]) -> Tuple[int, i
     return parsed, malformed
 
 
+def load_sessions(path: str, traces: Dict[str, Dict[str, Any]]) -> Tuple[int, int]:
+    """Stream sessions.jsonl for live external_id/last-activity evidence (read-only)."""
+    parsed = malformed = 0
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                malformed += 1
+                continue
+            if not isinstance(row, dict):
+                malformed += 1
+                continue
+            parsed += 1
+            trace_id = str(row.get("trace") or "").strip()
+            if not trace_id:
+                continue
+            tr = traces.setdefault(trace_id, _new_trace(trace_id))
+            ts = row.get("ts")
+            if isinstance(ts, (int, float)):
+                _bump(tr, int(ts) * 1000)
+            ext = str(row.get("external_id") or row.get("sid") or "").strip()
+            if ext:
+                tr["external_ids"].add(ext)
+    return parsed, malformed
+
+
 def load_codeg_db(
     path: str, since_ms: int, count: int, grace_ms: int, now_ms: int
 ) -> Dict[str, Any]:
@@ -357,6 +387,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--since", help="deploy cutoff (ISO8601 with Z/offset, or epoch s/ms)")
     parser.add_argument("--tasks", help="path to tasks.jsonl (read-only)")
     parser.add_argument("--decisions", help="path to dispatch-decision.log (read-only)")
+    parser.add_argument("--sessions", default="", help="optional sessions.jsonl for live external_id evidence (read-only)")
     parser.add_argument("--codeg-db", default="", help="optional codeg SQLite DB (read-only)")
     parser.add_argument("--count", type=int, default=20, help="consecutive completed spawns (default 20)")
     parser.add_argument("--grace-seconds", type=int, default=120, help="settle grace for recent rows (default 120)")
@@ -388,7 +419,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     checks: List[Tuple[str, str, str]] = []
 
     print(f"CANARY since={iso_from_ms(since_ms)} count={args.count} mode=read-only")
-    for label, path in (("tasks", args.tasks), ("decisions", args.decisions)):
+    sources = [("tasks", args.tasks), ("decisions", args.decisions)]
+    if args.sessions:
+        sources.append(("sessions", args.sessions))
+    for label, path in sources:
         if not os.path.isfile(path):
             emit_check(checks, f"source_{label}", "UNKNOWN", f"missing file {path}")
         elif not os.access(path, os.R_OK):
@@ -402,6 +436,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         task_rows, task_bad = load_tasks(args.tasks, traces)
         dec_rows, dec_bad = load_decisions(args.decisions, traces)
+        sess_rows = sess_bad = 0
+        if args.sessions:
+            sess_rows, sess_bad = load_sessions(args.sessions, traces)
     except OSError as exc:
         emit_check(checks, "source_read", "UNKNOWN", redact(str(exc)))
         emit_summary(checks, args, {}, None, "UNKNOWN")
@@ -409,6 +446,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     emit_check(checks, "source_tasks", "PASS" if task_rows > 0 else "UNKNOWN", f"rows={task_rows} malformed={task_bad}")
     emit_check(checks, "source_decisions", "PASS" if dec_rows > 0 else "UNKNOWN", f"rows={dec_rows} malformed={dec_bad}")
+    if args.sessions:
+        emit_check(checks, "source_sessions", "PASS" if sess_rows > 0 else "UNKNOWN", f"rows={sess_rows} malformed={sess_bad}")
     if task_rows == 0 or dec_rows == 0:
         emit_summary(checks, args, {}, None, "UNKNOWN")
         return EXIT_UNKNOWN
@@ -449,7 +488,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         tr["cancelled"] = bool(tr["fatal_decision"] or tr["explicit_cancel_text"])
         tr["terminal_failure"] = bool(tr["terminal_decision"] or tr["terminal_end_error"])
         tr["missing_external"] = bool(tr["completed"] and not tr["external_ids"])
-        tr["stale_unfinished"] = bool((not tr["completed"]) and (now_ms - start_ms) > stall_ms)
+        tr["stale_unfinished"] = bool((not tr["completed"]) and (now_ms - (tr["last_ms"] or start_ms)) > stall_ms)
         post_traces.append(tr)
 
     post_traces.sort(key=lambda t: (t["attempt_start_ms"], t["trace"]))
@@ -785,6 +824,33 @@ def run_self_test(keep_tmp: bool = False) -> int:
         "UNKNOWN",
     ))
 
+    # 7. sessions.jsonl is live-spawn evidence: an external_id finalizes the
+    #    trace even without a tasks end row, and recent activity (even a bare
+    #    CONNECT without external_id) must keep it out of stale_unfinished.
+    case_dir = os.path.join(tmp, "live_session_not_stale")
+    os.makedirs(case_dir, exist_ok=True)
+    live_start = base + 2300000
+    rows7 = [
+        {"phase": "start", "trace": "sess0001", "backend": "colab", "started_at": live_start},
+        {"phase": "start", "trace": "sess0002", "backend": "colab", "started_at": live_start + 1000},
+    ]
+    lines7 = [
+        f"[dispatch-decision] {iso_from_ms(live_start)} trace=sess0001 stage=spawn outcome=select error_code=- backend=colab est_mb=200 reason=ready",
+        f"[dispatch-decision] {iso_from_ms(live_start + 1000)} trace=sess0002 stage=spawn outcome=select error_code=- backend=colab est_mb=200 reason=ready",
+    ]
+    tasks7, dec7 = _write_fixture(case_dir, since, rows7, lines7)
+    sess7 = os.path.join(case_dir, "sessions.jsonl")
+    now_s = int(_dt.datetime.now(tz=_dt.timezone.utc).timestamp())
+    with open(sess7, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": now_s, "trace": "sess0001", "kind": "HEARTBEAT", "external_id": "ext-live-1"}) + "\n")
+        fh.write(json.dumps({"ts": now_s, "trace": "sess0002", "kind": "CONNECT"}) + "\n")
+    cases.append((
+        "live_session_not_stale",
+        ["--since", since, "--tasks", tasks7, "--decisions", dec7, "--sessions", sess7],
+        EXIT_UNKNOWN,
+        "UNKNOWN",
+    ))
+
     for name, args, want_rc, want_verdict in cases:
         rc, out = _run_cli(args)
         ok = rc == want_rc and f"SUMMARY verdict={want_verdict}" in out
@@ -794,6 +860,8 @@ def run_self_test(keep_tmp: bool = False) -> int:
         if name == "oa_missing_external_fail" and "missing_external=1" not in out:
             ok = False
         if name == "codeg_cancelled_external_fail" and "codeg_zero_cancelled FAIL" not in out:
+            ok = False
+        if name == "live_session_not_stale" and ("stale_unfinished PASS" not in out or "source_sessions PASS" not in out):
             ok = False
         status = "PASS" if ok else "FAIL"
         summary = next((ln for ln in out.splitlines() if ln.startswith("SUMMARY ")), "<no summary>")

@@ -18,6 +18,7 @@ scripts/acceptance/spawn-p0-canary-count-prep-20261223/canary_count.py \
   --tasks /home/collin/.local/state/bridge/tasks.jsonl \
   --decisions /home/collin/.local/state/bridge/dispatch-decision.log \
   [--codeg-db /home/collin/.local/share/codeg/codeg.db] \
+  [--sessions /home/collin/.local/state/bridge/sessions.jsonl] \
   [--count 20] [--json]
 ```
 
@@ -29,6 +30,7 @@ Sources:
   ends, external ids, error codes, OA-shaped error text.
 - `dispatch-decision.log` (streamed): spawn `select` (attempt fallback when no
   start row), `fatal`/terminal `fail`, candidate failover/OA error codes.
+- optional `--sessions`: read-only `sessions.jsonl` liveness evidence (`external_id`/`sid`, last `ts`). A session external id finalizes the trace (spawn established) even if tasks.jsonl has no end/migrate row yet, and recent session activity keeps a trace out of `stale_unfinished`. This closes the false positive where a long-running live spawn looks stale because tasks.jsonl only records external ids on end/migrate rows.
 - optional `--codeg-db`: read-only `conversation` cross-check (`status`,
   `external_id`, `created_at`), with active statuses excluded and settle grace.
 
@@ -41,7 +43,7 @@ sample check; otherwise log-mode requires `--count` finalized traces.
 
 Fewer than `--count` finalized post-deploy traces, missing/unreadable source,
 or zero source rows => UNKNOWN (exit 2), never a vacuous PASS. Unfinished
-post-deploy traces older than `--stall-seconds` (default 1800) => FAIL.
+post-deploy traces with no activity for longer than `--stall-seconds` (default 1800) => FAIL.
 
 ## Self-test
 
@@ -54,4 +56,4 @@ TMPDIR=/tmp/spawn-canary-test \
 Self-test invokes this same CLI as a real subprocess on fixture files for:
 clean 20 with OA shapes/failover => PASS (rc 0); 5 in-flight => UNKNOWN (rc 2);
 OA final missing external => FAIL (rc 1); cancelled with external => FAIL;
-codeg cancelled with external => FAIL; missing source => UNKNOWN (rc 2).
+codeg cancelled with external => FAIL; live session evidence is not stale and finalizes on external_id => UNKNOWN (not PASS); missing source => UNKNOWN (rc 2).
