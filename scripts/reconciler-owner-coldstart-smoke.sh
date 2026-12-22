@@ -5,7 +5,7 @@
 # compose service) and the real built bridge binary. Starts from an empty temp
 # dir with bridge.db absent, launches the DEFAULT resident loop (no -once),
 # waits for a real shadow tick, verifies healthcheck while still alive, stops it
-# cleanly with SIGTERM, then proves the five acceptance tables have real rows.
+# cleanly with SIGTERM, then proves the accepted lane + pipeline tables (including train_changes) have real rows.
 # Docker is not required; this exercises the entrypoint + binary + DB path, not
 # the Docker daemon itself.
 set -euo pipefail

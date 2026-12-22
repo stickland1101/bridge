@@ -47,7 +47,7 @@ df /work: 107G available (2% used)
 | `scripts/acceptance-next-train-20261222.py` | canary 判定准则 | 改为 `changes/trains/pipeline_events` 关系真行核；不再要求 `train_changes` 表 |
 | `docs/lifecycle-registry.md` `owner-pipeline-off` 行 | registry 登记面 | 更新证据：关系是 `trains.change_id -> changes.change_id`，历史是 `pipeline_events`，无独立 `train_changes` 表 |
 
-没有代码/脚本/registry 把 `train_changes` 当作必需表。仓库内也没有该表（`changes`/`trains`/`pipeline_events`，`trains.change_id -> changes.change_id`）。
+**历史口径说明（2026-12-22 后续 rootfix 修正）**：以上是 `5b00853` 阶段的判定；同日后继提交 `cdc29222`/`6eb0165e` 已新增 v15 `20261222072121_train_changes` 迁移、owner 同事务写入/对账 `train_changes` 真实关联行、canary `pipeline.relations` 读取核对，并在本支 `fix/train-changes-rootfix-20261222` 中把 `train_changes` 恢复为必需表；详见 `reports/train-changes-rootfix-20261222.md`。
 
 ## 4. 失败夹具（先红后绿）
 

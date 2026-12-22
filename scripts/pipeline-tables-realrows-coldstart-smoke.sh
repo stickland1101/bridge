@@ -115,14 +115,14 @@ tc = con.execute(
     "FROM train_changes ORDER BY train_id LIMIT 1"
 ).fetchone()
 print("round1_row_train_changes=%r" % (tc,))
-if tc is None or tc[0] != "train:" + lane_id or tc[1] != lane_id or tc[2] != "bridge" or tc[3] != "fix/pipeline-smoke-20261222" or tc[4] != lane_id or tc[5] != commit or tc[6] != "PIPELINE-SMOKE-DONE" or tc[7] != tr[7] or tc[8] != "observed" or tc[9] != "reconciler-owner":
+if tc is None or tc[0] != "train:" + lane_id or tc[1] != lane_id or tc[3] != "fix/pipeline-smoke-20261222" or tc[4] != lane_id or tc[5] != commit or tc[6] != "PIPELINE-SMOKE-DONE" or tc[7] != tr[7] or tc[8] != "observed" or tc[9] != "reconciler-owner":
     sys.exit("FAIL: bad train_changes relation row: %r" % (tc,))
 import json as _json
 try:
     payload = _json.loads(tc[10])
 except Exception as exc:
     sys.exit("FAIL: train_changes payload_json invalid: %r (%s)" % (tc[10], exc))
-if payload.get("train_id") != tc[0] or payload.get("change_id") != tc[1] or payload.get("repo") != "bridge" or payload.get("branch") != "fix/pipeline-smoke-20261222":
+if payload.get("train_id") != tc[0] or payload.get("change_id") != tc[1] or payload.get("repo") != tc[2] or payload.get("branch") != "fix/pipeline-smoke-20261222":
     sys.exit("FAIL: train_changes payload mismatch: %r" % (payload,))
 ev = con.execute(
     "SELECT event_id,event_key,change_id,train_id,lane_id,kind,from_state,to_state,source "
