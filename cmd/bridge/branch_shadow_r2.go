@@ -84,13 +84,18 @@ func branchShadowR2Main(args []string, stdout, stderr io.Writer) int {
 		in.Now = time.Now().UTC()
 	}
 	ctx := context.Background()
-	if strings.TrimSpace(in.TargetHead) == "" {
-		resolved, err := r2GitOutput(ctx, *dir, "rev-parse", "--verify", in.TargetRef+"^{commit}")
-		if err != nil {
-			fmt.Fprintf(stderr, "branch shadow-r2: resolve target %s: %v\n", in.TargetRef, err)
-			return 1
-		}
-		in.TargetHead = strings.TrimSpace(resolved)
+	resolved, resolveErr := r2GitOutput(ctx, *dir, "rev-parse", "--verify", in.TargetRef+"^{commit}")
+	resolved = strings.TrimSpace(resolved)
+	switch {
+	case resolveErr == nil && in.TargetHead == "":
+		in.TargetHead = resolved
+	case resolveErr == nil && in.TargetHead != resolved:
+		fmt.Fprintf(stderr, "branch shadow-r2: target head drift: input=%s ref=%s; refusing\n",
+			shortShadowOID(in.TargetHead), shortShadowOID(resolved))
+		return 3
+	case resolveErr != nil && in.TargetHead == "":
+		fmt.Fprintf(stderr, "branch shadow-r2: resolve target %s: %v\n", in.TargetRef, resolveErr)
+		return 1
 	}
 
 	d := branchdelete.EvaluateMergedListShadow(in, branchdelete.R2Options{
