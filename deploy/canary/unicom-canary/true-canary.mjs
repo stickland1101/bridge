@@ -18,11 +18,15 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   parseArgs, boolArg, sanitize, logLine, run, describeRun,
-  sleep, Scanner, healthCheck, forbiddenHits,
+  sleep, Scanner, healthCheck, forbiddenHits, UNICOM_NAMES,
 } from './common.mjs';
 import { runGate0 } from './gate0.mjs';
-
-const UNICOM_NAMES = new Set(['unicom', 'unicom-win', 'agent']);
+import { validateBackendsConfig } from './backends-validate.mjs';
+import {
+  loadCodegToken, listCodegAgents, findAgentRow, agentIdOf,
+  extractSpecArgs, inspectInstalledCache, checkNginxInstalledVersionPatch,
+  argValues, flagCounts,
+} from './codeg-api.mjs';
 const DEFAULT_PROMPT = [
   'Minimal unicom canary lane. On the machine where you run:',
   '1) run `hostname`',
@@ -33,7 +37,8 @@ const DEFAULT_PROMPT = [
 ].join('\n');
 
 const FLIP_PLAN = `UNICOM UNPIN PLAN (hard-coded; codeg spec pin, no bridge code change)
-Preconditions: TRUE-CANARY-PASS evidence + backends PREFLIGHT-OK + explicit approval.
+Preconditions: TRUE-CANARY-PASS evidence + backends PREFLIGHT-OK + explicit approval;
+run deploy/canary/unicom-canary/preflight-unpin.mjs and require UNPIN-PREFLIGHT-OK.
 1. Read/backup the spec (no secret values):
    SPEC=$HOME/.local/state/bridge/custom-agent-pi-remote.json
    stat -c '%a %s %n' "$SPEC"; sha256sum "$SPEC"
@@ -87,15 +92,6 @@ function isFile(p) {
 
 function isDir(p) {
   try { return fs.statSync(p).isDirectory(); } catch { return false; }
-}
-
-function agentIdOf(agent) {
-  return String(agent).replace(/^custom:/, '');
-}
-
-function findUnicomBackends(config) {
-  const list = Array.isArray(config?.backends) ? config.backends : [];
-  return list.filter((b) => b && UNICOM_NAMES.has(String(b.name || '').toLowerCase()));
 }
 
 function parseTurnEnd(text) {
@@ -208,28 +204,130 @@ async function main() {
     check('relay-os-windows', true, health.detail);
   }
 
-  // 3) Canary backend entry: exactly one unicom identity, loopback resident.
+  // 3) Canary backend entry: exactly one unicom identity, loopback resident,
+  //    and allowed_roots in the real TOP-LEVEL map keyed by entry name.
+  const expectedTokenRef = String(args['expected-token-ref'] || '~/.config/bridge/unicom.token');
   const cfg = readJson(configPath);
   if (!cfg.ok) {
     check('backends-config', false, `${configPath}: ${cfg.error}`);
   } else {
-    const rows = findUnicomBackends(cfg.value);
+    const v = validateBackendsConfig(cfg.value, {
+      allowedNames: Array.from(UNICOM_NAMES),
+      expectedTokenRef,
+    });
+    check('backends-schema', v.ok, v.reasons.join(','));
+    const rows = v.rows;
     check('backends-entry-count', rows.length === 1, `count=${rows.length} file=${configPath}`);
     const b = rows[0] || {};
     if (rows.length === 1) {
       check('backend-loopback-http', /^http:\/\/127\.0\.0\.1:\d+$/.test(String(b.url || '')), String(b.url || ''));
       check('backend-kind-resident', b.kind === 'resident', String(b.kind || ''));
+      check('backend-entry-fields',
+        b.priority === 200 && b.session === true && b.exec === true
+          && b.max_concurrent === 4 && b.token_file === expectedTokenRef,
+        `priority=${b.priority} session=${b.session} exec=${b.exec} max_concurrent=${b.max_concurrent} token_file_ref=${b.token_file === expectedTokenRef ? 'ok' : 'mismatch'}`);
+      const misplaced = Object.prototype.hasOwnProperty.call(b, 'allowed_roots');
+      const top = cfg.value?.allowed_roots;
+      const exactRoots = top && typeof top === 'object' && !Array.isArray(top) ? top[b.name] : undefined;
+      check('backend-allowed-roots-top-level',
+        !misplaced && Array.isArray(exactRoots),
+        `misplaced_entry=${misplaced ? 'yes' : 'no'} top_level_key=${Array.isArray(exactRoots) ? 'ok' : 'missing'}`);
+      const roots = Array.isArray(exactRoots) ? exactRoots : [];
+      check('backend-allowed-roots-windows',
+        roots.length === 2 && roots.includes('C:\\work') && roots.includes('C:\\Windows\\Temp')
+          && !roots.some((r) => typeof r !== 'string' || /^\/(work|tmp|home)\b/.test(r)),
+        roots.join(','));
     }
   }
 
-  // 4) codeg CLI + installed-cache/spec readability (exact blockers, no guessing).
+  // 4) codeg CLI + installed cache (with version/platform binary) + spec args.
   const cli = run(codegCli, ['--help'], { timeoutMs: 15000 });
   check('codeg-cli', cli.ok, describeRun(cli));
   const cacheRoot = path.join(os.homedir(), '.local', 'share', 'codeg', 'acp-binaries');
-  check('installed-cache', isDir(cacheRoot), cacheRoot);
+  const cacheRootOk = isDir(cacheRoot);
+  check('installed-cache', cacheRootOk, cacheRoot);
+  let cacheInfo = { ok: false, error: 'cache-root-missing' };
+  if (cacheRootOk) {
+    cacheInfo = inspectInstalledCache(cacheRoot, agentIdOf(agent));
+    check('installed-cache-version', cacheInfo.ok,
+      cacheInfo.ok ? `version=${cacheInfo.version} binary=${cacheInfo.binaryPath}` : cacheInfo.error);
+  }
   const specPath = path.join(os.homedir(), '.local', 'state', 'bridge',
     `custom-agent-${agentIdOf(agent)}.json`);
-  check('agent-spec', isFile(specPath), specPath);
+  let specInfo = { ok: false };
+  if (!isFile(specPath)) {
+    check('agent-spec', false, specPath);
+  } else {
+    check('agent-spec', true, specPath);
+    const specRaw = readJson(specPath);
+    if (!specRaw.ok) {
+      check('agent-spec-json', false, specRaw.error);
+    } else {
+      specInfo = extractSpecArgs(specRaw.value);
+      if (!specInfo.ok) {
+        check('agent-spec-json', false, specInfo.error);
+      } else {
+        check('agent-spec-json', true, `platform=${specInfo.platform} args=${specInfo.args.length}`);
+        const counts = flagCounts(specInfo.args);
+        const backendVals = argValues(specInfo.args, '-backend');
+        check('agent-spec-backend',
+          counts['-backend'] === 1 && backendVals.length === 1
+            && UNICOM_NAMES.has(backendVals[0].toLowerCase()),
+          `count=${counts['-backend'] || 0} values=${backendVals.join(',')}`);
+        check('agent-spec-no-fallback',
+          !(counts['-fallback'] > 0),
+          `fallback_count=${counts['-fallback'] || 0}`);
+      }
+    }
+  }
+
+  // 4b) codeg API: agent row enabled + installed_version (or nginx UI patch).
+  //     codeg keeps installed_version in memory; remote custom agents may
+  //     report null, in which case the documented nginx sub_filter patch must
+  //     be present before the UI can start sessions.
+  let installedVersion = null;
+  let installedVersionSource = 'unknown';
+  const tokenInfo = loadCodegToken({ tokenFile: args['codeg-token-file'] });
+  if (!tokenInfo.ok) {
+    check('codeg-api-token', false, tokenInfo.error);
+    check('codeg-api', false, 'token-missing');
+  } else {
+    const apiRes = await listCodegAgents(
+      String(args['codeg-api-url'] || 'http://127.0.0.1:3080'), tokenInfo.token);
+    if (!apiRes.ok) {
+      check('codeg-api', false, apiRes.error);
+    } else {
+      const rawAgents = apiRes.data;
+      const agents = Array.isArray(rawAgents) ? rawAgents
+        : (Array.isArray(rawAgents?.agents) ? rawAgents.agents
+          : (Array.isArray(rawAgents?.data) ? rawAgents.data : []));
+      check('codeg-api', true, `agents=${agents.length} token_source=${tokenInfo.source}`);
+      const row = findAgentRow(agents, agent);
+      check('codeg-agent-row', !!row, row ? 'found' : 'not-found');
+      if (row) {
+        check('codeg-agent-enabled', row.enabled === true, `enabled=${row.enabled}`);
+        const iv = row.installed_version ?? row.installedVersion ?? null;
+        installedVersion = iv;
+        if (typeof iv === 'string' && iv.trim()) {
+          installedVersionSource = 'api';
+          check('installed-version', true,
+            `installed_version=${sanitize(iv)} source=api`);
+        } else {
+          const patch = checkNginxInstalledVersionPatch(
+            String(args['nginx-site'] || '/etc/nginx/sites-enabled/code.stickland.top'));
+          if (patch.ok) {
+            installedVersionSource = 'nginx-patch';
+            check('installed-version', true,
+              `installed_version=null source=nginx-patch site=${patch.path}`);
+          } else {
+            installedVersionSource = 'missing';
+            check('installed-version', false,
+              `installed_version=null ${patch.error || 'nginx-patch-missing'}`);
+          }
+        }
+      }
+    }
+  }
 
   // 5) Baseline serve log: clean tail, then bounded incremental scan.
   let serveScanner = null;
@@ -325,8 +423,12 @@ async function main() {
     logLine(`TRUE-CANARY-READY lane=${laneId} preflight=ok real_machine=PASS-not-proven`);
     process.exit(0);
   }
+  const installedVersionLog = installedVersion === null || installedVersion === undefined
+    ? 'null' : sanitize(String(installedVersion));
   logLine(`TRUE-CANARY-PASS lane=${laneId} marker=${marker} transcript_growth=${transcriptGrowth} ` +
-    `serve_growth=${serveGrowth} turn_end=yes evidence=${expect.map((e) => e.name).join(',')}`);
+    `serve_growth=${serveGrowth} turn_end=yes evidence=${expect.map((e) => e.name).join(',')} ` +
+    `installed_version=${installedVersionLog} installed_version_source=${installedVersionSource} ` +
+    `cache_version=${cacheInfo.ok ? cacheInfo.version : 'unknown'} fixture=${fixture ? 1 : 0}`);
   process.exit(0);
 }
 

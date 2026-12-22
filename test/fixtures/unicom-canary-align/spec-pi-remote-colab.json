@@ -1,0 +1,25 @@
+{
+  "registryId": "pi-remote",
+  "name": "Pi Remote",
+  "spec": {
+    "binary": {
+      "linux-x86_64": {
+        "archive": "http://127.0.0.1:18766/acp-remote.tar.gz",
+        "cmd": "./acp-remote",
+        "args": [
+          "-cwd",
+          "/tmp",
+          "-backend",
+          "colab",
+          "-adapter",
+          "/work/pi-acp-pkg.cjs",
+          "-fallback"
+        ],
+        "env": {
+          "BRIDGE_CONFIG": "/home/collin/.config/bridge/backends.json"
+        },
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  }
+}

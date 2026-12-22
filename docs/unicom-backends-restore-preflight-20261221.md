@@ -155,3 +155,19 @@ Goal: after the real `unicom-win` canary is PASS and approved, restore one
 - Implement the credential cleanup plan in
   `docs/codeg-spec-credential-cleanup-plan-20261221.md` so restored/probed configs
   never carry plaintext credential fields.
+
+
+## 2026-12-23 alignment: shared preflight modules
+
+- `deploy/canary/unicom-canary/preflight-backends.mjs` now validates the real
+  bridge schema: `allowed_roots` is a **top-level** map keyed by backend entry
+  name; an entry-level `allowed_roots` is rejected as
+  `allowed-roots-misplaced-entry` because `internal/router` ignores it.
+- `deploy/canary/unicom-canary/preflight-unpin.mjs` is the read-only gate before
+  removing the codeg `-backend colab` pin: real `TRUE-CANARY-PASS` evidence
+  (fixture evidence rejected), explicit approval, backends/sched clean,
+  API/local spec equality, enabled codeg agent, and `installed_version` from API
+  or converged nginx UI preflight patch. It never flips or writes.
+- Fixtures: `test/unicom_canary_align_test.sh` and
+  `scripts/acceptance-unicom-true-canary-20261222.sh` (fixture-only; never
+  production evidence).

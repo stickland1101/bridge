@@ -4,6 +4,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
+// Canonical unicom identity + legacy aliases (mirrors internal/backendname).
+export const UNICOM_NAMES = new Set(['unicom', 'unicom-win', 'agent']);
+
 export function parseArgs(argv = process.argv.slice(2), booleanFlags = new Set()) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {

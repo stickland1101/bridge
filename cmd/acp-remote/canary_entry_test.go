@@ -24,8 +24,10 @@ type canaryEntry struct {
 		} `json:"spec"`
 	} `json:"codegAgent"`
 	BackendAlias struct {
-		Name         string              `json:"name"`
-		URL          string              `json:"url"`
+		Backends []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"backends"`
 		AllowedRoots map[string][]string `json:"allowed_roots"`
 	} `json:"backendAlias"`
 }
@@ -80,14 +82,18 @@ func TestUnicomProbeCanaryEntry(t *testing.T) {
 		t.Fatal("canary 入口必须无 -fallback（钉死 unicom-win）")
 	}
 
-	if e.BackendAlias.Name != f.backend {
-		t.Fatalf("backendAlias.name = %q 与 -backend %q 不一致", e.BackendAlias.Name, f.backend)
+	if len(e.BackendAlias.Backends) != 1 {
+		t.Fatalf("backendAlias.backends 数量 = %d，want 1", len(e.BackendAlias.Backends))
 	}
-	if !strings.Contains(e.BackendAlias.URL, ":19024") {
-		t.Fatalf("backendAlias.url = %q，应指向控制面 19024", e.BackendAlias.URL)
+	alias := e.BackendAlias.Backends[0]
+	if alias.Name != f.backend {
+		t.Fatalf("backendAlias.backends[0].name = %q 与 -backend %q 不一致", alias.Name, f.backend)
 	}
-	roots := e.BackendAlias.AllowedRoots[f.backend]
+	if !strings.Contains(alias.URL, ":19024") {
+		t.Fatalf("backendAlias.backends[0].url = %q，应指向控制面 19024", alias.URL)
+	}
+	roots := e.BackendAlias.AllowedRoots[alias.Name]
 	if len(roots) == 0 || !strings.HasPrefix(roots[0], `C:\`) {
-		t.Fatalf("allowed_roots[%s] = %v，必须是原生 Windows 根", f.backend, roots)
+		t.Fatalf("allowed_roots[%s] = %v，必须是原生 Windows 根（顶层 map，不能嵌在 entry 里）", alias.Name, roots)
 	}
 }

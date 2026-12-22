@@ -16,10 +16,14 @@
           "archive": "http://127.0.0.1:18766/acp-remote.tar.gz",
           "cmd": "./acp-remote",
           "args": [
-            "-backend", "unicom-win",
-            "-cwd", "C:\\work",
-            "-adapter", "C:\\work\\pi-acp-pkg.cjs",
-            "-set", "HOME=C:\\work\\.home",
+            "-backend",
+            "unicom-win",
+            "-cwd",
+            "C:\\work",
+            "-adapter",
+            "C:\\work\\pi-acp-pkg.cjs",
+            "-set",
+            "HOME=C:\\work\\.home",
             "-log"
           ],
           "env": {
@@ -32,15 +36,19 @@
     }
   },
   "backendAlias": {
-    "comment": "CANARY ONLY: 写在 canary 的 BRIDGE_CONFIG 里，绝不写进生产 backends.json / sched.json routing.order。",
-    "name": "unicom-win",
-    "url": "http://127.0.0.1:19024",
-    "kind": "resident",
-    "token_file": "~/.config/bridge/unicom.token",
-    "priority": 200,
-    "session": true,
-    "exec": true,
-    "max_concurrent": 4,
+    "comment": "CANARY ONLY: 整体写入 canary 的 BRIDGE_CONFIG；backends[] 与顶层 allowed_roots 分开（router 只读顶层 allowed_roots），绝不写进生产 backends.json / sched.json routing.order。",
+    "backends": [
+      {
+        "name": "unicom-win",
+        "url": "http://127.0.0.1:19024",
+        "kind": "resident",
+        "token_file": "~/.config/bridge/unicom.token",
+        "priority": 200,
+        "session": true,
+        "exec": true,
+        "max_concurrent": 4
+      }
+    ],
     "allowed_roots": {
       "unicom-win": [
         "C:\\work",

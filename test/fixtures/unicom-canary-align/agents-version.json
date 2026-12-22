@@ -1,0 +1,8 @@
+[
+  {
+    "agent_type": "custom:pi-remote",
+    "registry_id": "pi-remote",
+    "enabled": true,
+    "installed_version": "0.1.0"
+  }
+]

@@ -1,0 +1,18 @@
+{
+  "backends": [
+    {
+      "name": "unicom",
+      "url": "http://127.0.0.1:19024",
+      "kind": "resident",
+      "token_file": "~/.config/bridge/unicom.token",
+      "priority": 200,
+      "session": true,
+      "exec": true,
+      "max_concurrent": 4,
+      "allowed_roots": [
+        "C:\\work",
+        "C:\\Windows\\Temp"
+      ]
+    }
+  ]
+}

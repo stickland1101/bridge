@@ -286,8 +286,10 @@ backends = {
         "session": True,
         "exec": True,
         "max_concurrent": 4,
-        "allowed_roots": ["C:\\work", "C:\\Windows\\Temp"],
-    }]
+    }],
+    "allowed_roots": {
+        "unicom": ["C:\\work", "C:\\Windows\\Temp"],
+    },
 }
 sched = {"routing": {"order": ["colab"]}}
 bpath = pfhome / ".config" / "bridge" / "backends.json"
@@ -298,6 +300,15 @@ penv = clean_env(pfhome)
 p = run(["node", CANARY / "preflight-backends.mjs", "--fixture"], env=penv)
 check("preflight valid rc=0", p.returncode == 0 and "PREFLIGHT-OK" in p.stdout)
 check("preflight never prints token content", "fixture-dummy-token-value" not in p.stdout + p.stderr)
+
+misplaced = json.loads(json.dumps(backends))
+misplaced.pop("allowed_roots", None)
+misplaced["backends"][0]["allowed_roots"] = ["C:\\work", "C:\\Windows\\Temp"]
+bpath.write_text(json.dumps(misplaced))
+p = run(["node", CANARY / "preflight-backends.mjs", "--fixture"], env=penv)
+check("preflight entry-level allowed_roots blocked",
+      p.returncode == 2 and "allowed-roots-misplaced-entry" in p.stdout
+      and "allowed-roots-missing-top-level" in p.stdout)
 
 bad = json.loads(json.dumps(backends))
 bad["backends"][0]["token"] = "fixture-plaintext-field-must-be-flagged"

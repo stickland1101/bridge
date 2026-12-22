@@ -16,10 +16,13 @@ production pin by itself. `UNKNOWN != PASS`.
 | Resource | Exact requirement |
 | --- | --- |
 | relay | `curl -fsS http://127.0.0.1:19024/v1/health` returns HTTP 200 JSON with `os=windows` and `ok != false` |
-| canary backends | one entry named `unicom`, `unicom-win` or `agent`; `url=http://127.0.0.1:<port>`; `kind=resident`; no `-fallback` in the canary agent args |
+| canary backends | one entry named `unicom`, `unicom-win` or `agent`; `url=http://127.0.0.1:<port>`; `kind=resident`; `priority=200`; `session=true`; `exec=true`; `max_concurrent=4`; `token_file=~/.config/bridge/unicom.token`; **top-level** `allowed_roots[<entry name>]` = `["C:\\work", "C:\\Windows\\Temp"]` (router only reads top-level; an entry-level `allowed_roots` is ignored and fails closed as `allowed-roots-misplaced-entry`) |
+| token file | `~/.config/bridge/unicom.token` regular file, mode 0600, size 1..8192; preflight only `lstat`s it and never reads/prints it |
 | codeg CLI | `codeg-cli` on PATH |
-| installed cache | `~/.local/share/codeg/acp-binaries` is a readable directory |
-| agent spec | `~/.local/state/bridge/custom-agent-pi-unicom-probe.json` exists (0600) |
+| codeg API | `http://127.0.0.1:3080` reachable with `CODEG_TOKEN` (or `~/codeg/.env`), `acp_list_agents` + `acp_list_custom_agents` OK; agent row `custom:pi-unicom-probe` enabled |
+| installed_version | codeg `acp_list_agents` row has non-empty `installed_version`, **or** the nginx site `code.stickland.top` carries the converged `# codeg-ui-sdk-preflight-patch` custom-agent bypass (remote custom agents normally report `installed_version=null`) |
+| installed cache | `~/.local/share/codeg/acp-binaries` is a readable directory and contains a versioned agent dir with binary |
+| agent spec | `~/.local/state/bridge/custom-agent-pi-unicom-probe.json` exists (0600), valid JSON, exactly one `-backend` whose value is in `{unicom, unicom-win, agent}`, and no `-fallback` |
 | serve log | a fresh `unicom-win` `serve.log` slice is copied to the control plane |
 | transcript | the codeg transcript path for the canary external id |
 
@@ -40,6 +43,8 @@ node deploy/canary/unicom-canary/true-canary.mjs --dispatch \
   --agent custom:pi-unicom-probe \
   --workdir /home/collin/bridge \
   --target-repo /home/collin/bridge \
+  --codeg-api-url http://127.0.0.1:3080 \
+  --nginx-site /etc/nginx/sites-enabled/code.stickland.top \
   --wait-seconds 300 --sample-seconds 5
 ```
 
@@ -51,24 +56,65 @@ The prompt asks the remote turn to run `hostname`, `node --version`,
 
 1. Gate0 OK (not `hcss-ecs-47d5`, `/work`, broker rewrite, disk).
 2. Relay health 200 + `os=windows` at baseline and at the end.
-3. Exactly one unicom backend entry, loopback HTTP, resident.
-4. `codeg-cli --help` rc 0; installed cache and agent spec readable.
-5. Real codeg dispatch rc 0.
-6. Transcript grows by `>0` bytes and contains a structured `turn_end`
+3. Exactly one unicom backend entry, loopback HTTP, resident, required
+   priority/session/exec/max_concurrent/token_file fields, and **top-level**
+   `allowed_roots` exactly `C:\\work` + `C:\\Windows\\Temp` (entry-level
+   roots rejected).
+4. `codeg-cli --help` rc 0; installed cache has a versioned agent dir + binary;
+   agent spec is valid JSON with exactly one unicom `-backend` and no
+   `-fallback`.
+5. codeg API token + `acp_list_agents`/`acp_list_custom_agents` OK; canary agent
+   row exists and is enabled; `installed_version` is non-empty from the API
+   (`installed_version_source=api`) **or** the nginx `sub_filter` patch is
+   converged (`installed_version_source=nginx-patch`). `null` + no patch is
+   `installed-version` BLOCKED.
+6. Real codeg dispatch rc 0.
+7. Transcript grows by `>0` bytes and contains a structured `turn_end`
    (`{"type":"turn_end"}` or `{"k":"turn_end"}`).
-7. Transcript contains hostname, node, git and pi evidence plus the canary
+8. Transcript contains hostname, node, git and pi evidence plus the canary
    marker (or every `--expect REGEX` supplied by the operator).
-8. `serve.log` grows by `>0` and has no `403 Forbidden`,
+9. `serve.log` grows by `>0` and has no `403 Forbidden`,
    `path outside allowed roots`, `decision=fallback`, `backend=colab|kaggle`,
    `ERR unauthorized|deregistered`, or token-like literal.
-9. No forbidden pattern in the transcript.
+10. No forbidden pattern in the transcript.
 
 Any failure prints `TRUE-CANARY-BLOCKED reasons=...` and exits 2. `--check-only`
 preflight is never PASS.
 
 ## 3. Unpin: flip `-backend colab` (codeg spec), not bridge code
 
-The pin lives in the codeg custom-agent spec, not in this repository:
+The pin lives in the codeg custom-agent spec, not in this repository.
+Before any backup/flip, run the **read-only** unpin preflight. It requires all
+of: recorded real `TRUE-CANARY-PASS` evidence (`fixture=1` and preflight-only
+evidence are rejected), explicit approval, production backends preflight OK
+(top-level `allowed_roots`), `sched.json` routing clean of unicom aliases, safe
+token file stat, local pi-remote spec with exactly one `-backend colab`,
+runtime API spec equality (args + binary sha256), enabled codeg agent, and
+`installed_version` from API or converged nginx patch. It never writes files.
+
+```bash
+node deploy/canary/unicom-canary/preflight-unpin.mjs \
+  --backends "$HOME/.config/bridge/backends.json" \
+  --sched "$HOME/.config/bridge/sched.json" \
+  --token-file "$HOME/.config/bridge/unicom.token" \
+  --spec "$HOME/.local/state/bridge/custom-agent-pi-remote.json" \
+  --codeg-api-url http://127.0.0.1:3080 \
+  --nginx-site /etc/nginx/sites-enabled/code.stickland.top \
+  --evidence "/work/unicom-true-canary-<UTC>/evidence.txt" \
+  --approval "<operator approval reference>"
+# rc 0: UNPIN-PREFLIGHT-OK ... ; rc 2: UNPIN-PREFLIGHT-BLOCKED reasons=...
+```
+
+Also run the production backends preflight (same module, no `--fixture`):
+
+```bash
+node deploy/canary/unicom-canary/preflight-backends.mjs \
+  --backends "$HOME/.config/bridge/backends.json" \
+  --sched "$HOME/.config/bridge/sched.json" \
+  --token-file "$HOME/.config/bridge/unicom.token" \
+  --backend-name unicom
+# rc 0: PREFLIGHT-OK ... allowed_roots_scope=top-level
+```
 
 - spec file: `~/.local/state/bridge/custom-agent-pi-remote.json` (0600)
 - API: `POST http://127.0.0.1:3080/api/acp_save_custom_agent`
