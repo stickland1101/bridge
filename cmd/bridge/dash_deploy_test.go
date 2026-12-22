@@ -184,35 +184,49 @@ func TestDashDeployScriptsDoNotInlineCredential(t *testing.T) {
 	}
 }
 
-// compose 的 dash-tasks 服务必须走 entrypoint，不能在 command 里直接写 -auth。
-func TestDashDeployWiresInProcessCollector(t *testing.T) {
-	cases := map[string][]string{
-		dashControlCompose: {
-			"-collect-interval ${BRIDGE_DASH_COLLECT_INTERVAL:-60s}",
-			"-collect-timeout ${BRIDGE_DASH_COLLECT_TIMEOUT:-50s}",
-		},
-		"../../deploy/docker/run-control-docker.sh": {
-			"-collect-interval ${BRIDGE_DASH_COLLECT_INTERVAL:-60s}",
-			"-collect-timeout ${BRIDGE_DASH_COLLECT_TIMEOUT:-50s}",
-		},
-		"../../deploy/systemd/bridge-dash.service": {
-			"-collect-interval 60s", "-collect-timeout 50s",
-		},
-		"../../deploy/dash-keepalive.sh": {
-			`-collect-interval "${BRIDGE_DASH_COLLECT_INTERVAL:-60s}"`,
-			`-collect-timeout "${BRIDGE_DASH_COLLECT_TIMEOUT:-50s}"`,
-		},
+// Production collect-dash is the external per-minute scheduler installed by
+// deploy/collect-dash-cron/deploy-ensure.sh (systemd timer first, cron
+// fallback). Deployment entrypoints must not also enable dash's in-process
+// collector: on a rebuilt host that would run two collectors against the same
+// bridge.db writer lock. -collect-interval stays an explicit manual opt-in
+// (default 0) only.
+func TestDashDeployUsesSingleExternalCollectScheduler(t *testing.T) {
+	entrypoints := []string{
+		dashControlCompose,
+		"../../deploy/docker/run-control-docker.sh",
+		"../../deploy/docker/run-control-compose.sh",
+		"../../deploy/systemd/bridge-dash.service",
+		"../../deploy/dash-keepalive.sh",
+		"../../deploy/docker/containers.spec.json",
 	}
-	for path, wants := range cases {
+	forbidden := []string{
+		"-collect-interval",
+		"-collect-timeout",
+		"BRIDGE_DASH_COLLECT_INTERVAL",
+		"BRIDGE_DASH_COLLECT_TIMEOUT",
+	}
+	for _, path := range entrypoints {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
 		body := string(raw)
-		for _, want := range wants {
-			if !strings.Contains(body, want) {
-				t.Errorf("%s missing %q", path, want)
+		for _, token := range forbidden {
+			if strings.Contains(body, token) {
+				t.Errorf("%s must not enable dash in-process collect (%q); external scheduler is the single collector", path, token)
 			}
+		}
+	}
+	for _, path := range []string{
+		"../../deploy/docker/run-control-compose.sh",
+		"../../deploy/docker/run-control-docker.sh",
+	} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if !strings.Contains(string(raw), "deploy/collect-dash-cron/deploy-ensure.sh") {
+			t.Errorf("%s must wire the external collect-dash scheduler", path)
 		}
 	}
 }

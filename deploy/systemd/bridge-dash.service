@@ -18,7 +18,6 @@ EnvironmentFile=-%h/.config/bridge/dash.env
 # -state 落盘让曲线跨重启；-queue-state 指向既有 heavy-queue（文件不存在时该卡片自动隐藏）。
 ExecStart=%h/.local/bin/bridge dash \
     -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL} -history 90 -procs 12 \
-    -collect-interval 60s -collect-timeout 50s \
     -state %h/.local/state/bridge/dash-history.jsonl \
     -queue-state %h/memmon/queue_state.json \
     -events-file %h/.local/state/bridge/sessions.jsonl -trust-proxy-auth

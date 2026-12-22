@@ -26,7 +26,6 @@ fi
 echo "$(ts) dash down -> start" >>"$LOG"
 ( exec setsid nohup "$BIN" dash \
     -listen 127.0.0.1:8765 -interval "${BRIDGE_DASH_INTERVAL:-10}" -history 90 -procs 12 \
-    -collect-interval "${BRIDGE_DASH_COLLECT_INTERVAL:-60s}" -collect-timeout "${BRIDGE_DASH_COLLECT_TIMEOUT:-50s}" \
     -state "$STATE/dash-history.jsonl" -queue-state= \
     -events-file "$STATE/sessions.jsonl" -trust-proxy-auth \
     >>"$LOG" 2>&1 </dev/null ) 9>&- &

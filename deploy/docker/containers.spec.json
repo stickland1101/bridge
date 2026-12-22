@@ -260,19 +260,21 @@
       ]
     },
     "dash": {
-      "container_hash": "fcb38bb04de7cd4c372b804840b57d25388db106143e610c09e7b019cb68daab",
+      "container_hash": "2179c752273d04906c437bb607190a0c5eca8c96631fdbf9a728476bd4e63295",
       "container_name": "bridge-dash",
       "default_enabled": true,
       "definition": {
         "cap_drop": [
           "ALL"
         ],
-        "command": "dash -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL:-10} -history 90 -procs 12 -collect-interval ${BRIDGE_DASH_COLLECT_INTERVAL:-60s} -collect-timeout ${BRIDGE_DASH_COLLECT_TIMEOUT:-50s} -state /home/bridge/.local/state/bridge/dash-history.jsonl -queue-state= -events-file /home/bridge/.local/state/bridge/sessions.jsonl -logs-file /home/bridge/.config/bridge/logsources.json -placement /home/bridge/.config/bridge/placement.json -sched /home/bridge/.config/bridge/sched.json -config /home/bridge/.config/bridge/backends.json -relay-control /home/bridge/.local/state/bridge/relay-control.json -relay-status /home/bridge/.local/state/bridge/relay-status.json -creds-broker-socket /home/bridge/.local/state/bridge/cred-broker/admin.sock -trust-proxy-auth\n",
+        "command": "dash -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL:-10} -history 90 -procs 12 -state /home/bridge/.local/state/bridge/dash-history.jsonl -queue-state= -events-file /home/bridge/.local/state/bridge/sessions.jsonl -logs-file /home/bridge/.config/bridge/logsources.json -placement /home/bridge/.config/bridge/placement.json -sched /home/bridge/.config/bridge/sched.json -config /home/bridge/.config/bridge/backends.json -relay-control /home/bridge/.local/state/bridge/relay-control.json -relay-status /home/bridge/.local/state/bridge/relay-status.json -creds-broker-socket /home/bridge/.local/state/bridge/cred-broker/admin.sock -trust-proxy-auth\n",
         "entrypoint": [
           "/usr/local/bin/bridge"
         ],
         "environment": {
           "BRIDGE_CONFIG": "/home/bridge/.config/bridge/backends.json",
+          "BRIDGE_DASH_DB_READ_DISABLED": "${BRIDGE_DASH_DB_READ_DISABLED:-0}",
+          "BRIDGE_DASH_DB_READ_ENABLE": "${BRIDGE_DASH_DB_READ_ENABLE:-0}",
           "BRIDGE_OS_RELEASE": "/host-os-release",
           "HOME": "/home/bridge"
         },
@@ -323,6 +325,8 @@
       "env_files": [],
       "environment_keys": [
         "BRIDGE_CONFIG",
+        "BRIDGE_DASH_DB_READ_DISABLED",
+        "BRIDGE_DASH_DB_READ_ENABLE",
         "BRIDGE_OS_RELEASE",
         "HOME"
       ],

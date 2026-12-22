@@ -528,6 +528,90 @@ class CollectDashCronInstallTest(unittest.TestCase):
             self.assertTrue((cron_dir2 / "bridge-collect-dash").exists())
             self.assertFalse((unit_dir2 / "bridge-collect-dash.timer").exists())
 
+    def test_deploy_ensure_cron_rebuild_and_escape_through_sudo(self):
+        wrapper = ROOT / "deploy/collect-dash-cron/deploy-ensure.sh"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log = root / "state/collect-dash.cron.log"
+            unit_dir = root / "systemd/user"
+            cron_dir = root / "cron.d"
+            target = cron_dir / "bridge-collect-dash"
+            # Rebuilt host: user systemd manager is unavailable, so the wrapper
+            # must install the checked-in cron file (no scheduler exists yet).
+            self.fake_systemctl(root, show_env=1)
+            sudo = root / "sudo"
+            # Stand-in for sudo's env_reset: it clears the escape variable
+            # before running the command. Only an explicit `env VAR=...`
+            # passed after sudo can preserve the deploy-time escape.
+            sudo.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "unset BRIDGE_COLLECT_DASH_CRON_DISABLED\n"
+                "exec \"$@\"\n",
+                encoding="utf-8",
+            )
+            sudo.chmod(0o755)
+            env = {**os.environ, **self.path_with(root)}
+            args = ["bash", str(wrapper), "--systemd-dir", str(unit_dir),
+                    "--cron-dir", str(cron_dir), "--log", str(log),
+                    "--sudo", str(sudo)]
+
+            proc = subprocess.run(args, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  env=env, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(target.exists())
+            self.assertEqual(sha256(target), sha256(CRON))
+            self.assertEqual(len(schedule_lines(target)), 1)
+
+            # Idempotent reinstall on the rebuilt host: still one file/line.
+            proc = subprocess.run(args, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  env=env, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(len(schedule_lines(target)), 1)
+
+            # Escape through the same wrapper/sudo path must remove it.
+            disabled_env = {**env, "BRIDGE_COLLECT_DASH_CRON_DISABLED": "1"}
+            for _ in range(2):
+                proc = subprocess.run(args, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True,
+                                      env=disabled_env, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertFalse(target.exists())
+
+            # Unset restores the single managed schedule.
+            proc = subprocess.run(args, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  env=env, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(target.exists())
+
+    def test_deploy_ensure_cron_check_does_not_require_sudo(self):
+        wrapper = ROOT / "deploy/collect-dash-cron/deploy-ensure.sh"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log = root / "state/collect-dash.cron.log"
+            unit_dir = root / "systemd/user"
+            cron_dir = root / "cron.d"
+            self.fake_systemctl(root, show_env=1)
+            self.assertEqual(self.run_installer(
+                "--ensure", "--cron-dir", cron_dir, "--log", log).returncode, 0)
+            bad_sudo = root / "sudo"
+            bad_sudo.write_text(
+                "#!/usr/bin/env bash\necho 'sudo must not be called for --check' >&2\nexit 99\n",
+                encoding="utf-8",
+            )
+            bad_sudo.chmod(0o755)
+            proc = subprocess.run(
+                ["bash", str(wrapper), "--check", "--no-db-check",
+                 "--systemd-dir", str(unit_dir), "--cron-dir", str(cron_dir),
+                 "--log", str(log), "--sudo", str(bad_sudo)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env={**os.environ, **self.path_with(root)}, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("installed:", proc.stdout)
+
     def test_temp_crontab_file_two_installs_disable_and_uninstall(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

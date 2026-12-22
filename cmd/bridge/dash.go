@@ -121,8 +121,8 @@ func cmdDash(args []string) {
 	executorTelemetryDB := fs.String("executor-telemetry-db", bridgedb.WriteConfiguredPath("executor_telemetry"), "执行端内存遥测统一 DB 写入路径（空=关闭；health/JSON 始终权威，写失败不影响探活）")
 	laneLedgerFile := fs.String("lane-ledger-db", "", "lane 账本统一 DB 路径（/api/lane-ledger*；空=>bridge-db 或默认统一 DB）")
 	bridgeDBSocket := fs.String("bridge-db-socket", os.Getenv(stateowner.SocketEnv), "relay 状态单写者 Unix socket（空则读 legacy JSON）")
-	collectInterval := fs.Duration("collect-interval", envDuration("BRIDGE_DASH_COLLECT_INTERVAL", 0), "dash 进程内 collect-dash 间隔（0=关闭；部署入口传 60s；env BRIDGE_DASH_COLLECT_INTERVAL）")
-	collectTimeout := fs.Duration("collect-timeout", envDuration("BRIDGE_DASH_COLLECT_TIMEOUT", 50*time.Second), "dash 进程内 collect-dash 单轮超时（默认 50s；env BRIDGE_DASH_COLLECT_TIMEOUT）")
+	collectInterval := fs.Duration("collect-interval", envDuration("BRIDGE_DASH_COLLECT_INTERVAL", 0), "dash 进程内 collect-dash 间隔（默认 0=关闭；生产调度走 deploy-ensure 外部命令，不得同时启用；仅手动诊断用；env BRIDGE_DASH_COLLECT_INTERVAL）")
+	collectTimeout := fs.Duration("collect-timeout", envDuration("BRIDGE_DASH_COLLECT_TIMEOUT", 50*time.Second), "dash 进程内 collect-dash 单轮超时（仅 -collect-interval>0 时生效；默认 50s；env BRIDGE_DASH_COLLECT_TIMEOUT）")
 	legacySQLiteReads := fs.Bool("legacy-sqlite-reads", false, "兼容读取 live SQLite；即便 mode=ro 也可能触碰 WAL/SHM，不满足纯读验收")
 	relayControl := fs.String("relay-control", relayctl.DefaultControlPath(), "relay 域控制文件（面板写入，relay 读取；空表示关闭启停视图）")
 	relayStatus := fs.String("relay-status", relayctl.DefaultStatusPath(), "relay 域状态文件（relay 写入，面板读取；空表示关闭启停视图）")
@@ -338,8 +338,10 @@ func cmdDash(args []string) {
 	defer cancel()
 	go col.Run(ctx, opts.Interval)
 	if *collectInterval > 0 {
-		// 宿主机手装的每分钟 collect cron 在 cron 重建时会丢；dash 常驻进程
-		// 自己按固定间隔采集，部署入口只要传 -collect-interval 60s 即可。
+		// 生产调度由 deploy/collect-dash-cron/deploy-ensure.sh 安装的外部每分钟
+		// collect-dash -once 提供（systemd timer 优先，cron 回退）。部署入口不得
+		// 传 -collect-interval，否则重建后会同时跑两个采集器抢同一个 DB writer
+		// lock；该 flag 仅保留为手动诊断 opt-in（默认 0）。
 		collectOpts := dashCollectOptions(dashCollectWiring{
 			DBPath:            *bridgeDBFile,
 			Socket:            *bridgeDBSocket,

@@ -124,7 +124,6 @@ $SUDO docker run -d --name bridge-dash \
   --memory "${BRIDGE_DASH_MEM_LIMIT:-0}" --stop-timeout 15 \
   --entrypoint /usr/local/bin/bridge "$IMG" \
   dash -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL:-10} -history 90 -procs 12 \
-    -collect-interval ${BRIDGE_DASH_COLLECT_INTERVAL:-60s} -collect-timeout ${BRIDGE_DASH_COLLECT_TIMEOUT:-50s} \
     -state /home/bridge/.local/state/bridge/dash-history.jsonl \
     -queue-state= \
     -events-file /home/bridge/.local/state/bridge/sessions.jsonl \
