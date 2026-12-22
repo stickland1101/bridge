@@ -269,7 +269,7 @@ rl.on("line", (line) => {
         deny_thread = threading.Thread(target=deny_srv.serve_forever, daemon=True)
         deny_thread.start()
         try:
-            denied_remote = f"http://user:sekret@127.0.0.1:{deny_srv.server_port}/bridge-artifacts.git"
+            denied_remote = f"http://user:fake-credential@127.0.0.1:{deny_srv.server_port}/bridge-artifacts.git"
             r = run("publish", *pub_args, "--artifacts-root", str(deny_work),
                     "--bundle", str(bundle), "--push", "--remote", denied_remote,
                     "--branch", "main")
@@ -279,7 +279,7 @@ rl.on("line", (line) => {
             deny_thread.join(timeout=5)
         assert r.returncode != 0, r.stdout
         assert "credential-scope" in r.stdout, r.stdout
-        assert "sekret" not in r.stdout, f"credential leaked: {r.stdout}"
+        assert "fake-credential" not in r.stdout, f"credential leaked: {r.stdout}"
         head_after = subprocess.run(
             ["git", "-C", str(deny_work), "rev-parse", "HEAD"],
             stdout=subprocess.PIPE, check=True, text=True).stdout.strip()
