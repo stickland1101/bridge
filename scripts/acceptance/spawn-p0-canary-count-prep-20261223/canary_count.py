@@ -2,22 +2,27 @@
 """Fail-first counter for the 20-spawn post-deploy spawn P0 canary.
 
 Reads control-plane evidence read-only (tasks.jsonl + dispatch-decision.log,
-optionally a codeg SQLite conversation DB) and counts the most recent 20
-completed spawn traces started at/after --since.
+optionally a codeg SQLite conversation DB for diagnostics) and inspects the most
+recent N spawn attempts started at/after --since.
 
-Canary PASS requires, in that 20-trace window:
-  * zero cancelled spawns (explicit cancellation/fatal evidence, or codeg DB
-    status=cancelled when supplied), and
+Canary PASS requires, for the last N spawn attempts in start order:
+  * every attempt is finalized (a pending attempt breaks the run), and
+  * zero cancelled spawns (explicit cancellation/fatal evidence only), and
   * zero traces with no non-empty external_id, and
   * zero terminal spawn failures (outcome=fatal/fail).
+
+An optional codeg conversation DB is diagnostic only: external conversation
+status cannot name a spawn attempt, so it neither supplies the sample nor
+classifies a spawn as cancelled.
 
 OA-shaped paths (artifact_failed / checkout_not_ready / agent_probe_failed /
 artifact exit=3) are first-class spawn traces: they are included in the
 denominator and inspected for the same failure conditions.  Candidate-level
 failover before a successful external_id does not, by itself, fail the trace.
 
-Missing source, malformed source, or fewer than N completed post-deploy traces
-is UNKNOWN (never a vacuous PASS).  This script never writes to its inputs.
+Missing source, malformed source, or fewer than N finalized post-deploy
+attempts is UNKNOWN (never a vacuous PASS).  This script never writes to its
+inputs.
 
 Exit codes: 0 PASS, 1 FAIL, 2 UNKNOWN/setup error.
 """
@@ -495,7 +500,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     completed = [t for t in post_traces if t["completed"]]
     pending = [t for t in post_traces if not t["completed"]]
     stale = [t for t in post_traces if t["stale_unfinished"]]
-    window = completed[-args.count :] if len(completed) >= args.count else completed
+    # Consecutive means the last --count spawn attempts in start order.  A
+    # pending attempt is part of the run and breaks it: 20 older completions
+    # must never hide a newer in-flight spawn behind a completed-only window.
+    window = post_traces[-args.count:]
+    window_complete = len(window) >= args.count and all(t["completed"] for t in window)
 
     emit_check(
         checks,
@@ -506,14 +515,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     codeg_info: Optional[Dict[str, Any]] = None
     if args.codeg_db:
         codeg_info = load_codeg_db(args.codeg_db, since_ms, args.count, grace_ms, now_ms)
-    codeg_sample_ok = bool(
-        codeg_info and not codeg_info.get("error") and codeg_info.get("window_rows", 0) >= args.count
-    )
     emit_check(
         checks,
         "canary_sample",
-        "PASS" if (len(completed) >= args.count or codeg_sample_ok) else "UNKNOWN",
-        f"tasks_completed={len(completed)} codeg_terminal={codeg_info.get('window_rows', 0) if codeg_info else '-'} required={args.count} window={len(window)}",
+        "PASS" if window_complete else "UNKNOWN",
+        f"attempt_window={len(window)} completed_in_window={sum(1 for t in window if t['completed'])} required={args.count}",
     )
     emit_check(
         checks,
@@ -554,26 +560,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     if codeg_info is not None:
+        # External conversation status is diagnostic only.  It cannot name a
+        # spawn attempt, so it never supplies the sample and never classifies a
+        # spawn as cancelled (no external cancelled classification).
         if codeg_info.get("error"):
-            emit_check(checks, "codeg_db", "UNKNOWN", redact(codeg_info["error"]))
+            emit_check(checks, "codeg_diagnostic", "INFO", redact(codeg_info["error"]))
         else:
             emit_check(
                 checks,
-                "codeg_sample",
-                "PASS" if codeg_info["window_rows"] >= args.count else "UNKNOWN",
-                f"rows={codeg_info['rows']} terminal_window={codeg_info['window_rows']} required={args.count}",
-            )
-            emit_check(
-                checks,
-                "codeg_zero_cancelled",
-                "PASS" if codeg_info["cancelled"] == 0 else "FAIL",
-                f"cancelled={codeg_info['cancelled']}",
-            )
-            emit_check(
-                checks,
-                "codeg_no_missing_external",
-                "PASS" if codeg_info["missing_external"] == 0 else "FAIL",
-                f"missing={codeg_info['missing_external']}",
+                "codeg_diagnostic",
+                "INFO",
+                f"rows={codeg_info['rows']} terminal_window={codeg_info['window_rows']} "
+                f"cancelled={codeg_info['cancelled']} missing_external={codeg_info['missing_external']} "
+                "gating=no reason=external_conversation_status_not_spawn_evidence",
             )
 
     if any(status == "FAIL" for _, status, _ in checks):
@@ -800,8 +799,9 @@ def run_self_test(keep_tmp: bool = False) -> int:
     lines4.append(f"[dispatch-decision] {iso_from_ms(base + 2100000)} trace=can0001 stage=spawn outcome=fatal error_code=spawn_no_ext backend=colab")
     add_case("cancelled_with_external_fail", rows4, lines4, [], EXIT_FAIL, "FAIL")
 
-    # 5. tasks still has 20 clean rows but codeg DB reports a cancelled lane
-    #    WITH external_id => FAIL (explicit cancelled status is not hidden).
+    # 5. codeg is an external conversation DB, not spawn evidence: a cancelled
+    #    status there must not be classified as a cancelled spawn. The 20 local
+    #    spawn rows stay clean, so the gate is PASS and codeg is diagnostic only.
     rows5 = list(rows)
     lines5 = list(lines)
     codeg_db = os.path.join(tmp, "codeg.db")
@@ -814,7 +814,7 @@ def run_self_test(keep_tmp: bool = False) -> int:
         con.execute("INSERT INTO conversation(status, external_id, created_at) VALUES (?,?,?)", (status, ext, ts))
     con.commit()
     con.close()
-    add_case("codeg_cancelled_external_fail", rows5, lines5, ["--codeg-db", codeg_db], EXIT_FAIL, "FAIL")
+    add_case("codeg_cancelled_external_not_classified", rows5, lines5, ["--codeg-db", codeg_db], EXIT_PASS, "PASS")
 
     # 6. Missing source => UNKNOWN.
     cases.append((
@@ -851,6 +851,16 @@ def run_self_test(keep_tmp: bool = False) -> int:
         "UNKNOWN",
     ))
 
+    # 8. Consecutive means the last --count spawn attempts, not the last
+    #    --count *completed* traces: a newer in-flight spawn breaks the run and
+    #    must not leave a vacuous PASS from 20 older completions.
+    rows8 = list(rows)
+    lines8 = list(lines)
+    pending_start = base + 2400000
+    rows8.append({"phase": "start", "trace": "pend0001", "backend": "colab", "started_at": pending_start})
+    lines8.append(f"[dispatch-decision] {iso_from_ms(pending_start)} trace=pend0001 stage=spawn outcome=select error_code=- backend=colab est_mb=200 reason=ready")
+    add_case("pending_breaks_consecutive", rows8, lines8, ["--stall-seconds", "999999999"], EXIT_UNKNOWN, "UNKNOWN")
+
     for name, args, want_rc, want_verdict in cases:
         rc, out = _run_cli(args)
         ok = rc == want_rc and f"SUMMARY verdict={want_verdict}" in out
@@ -859,7 +869,7 @@ def run_self_test(keep_tmp: bool = False) -> int:
             ok = False
         if name == "oa_missing_external_fail" and "missing_external=1" not in out:
             ok = False
-        if name == "codeg_cancelled_external_fail" and "codeg_zero_cancelled FAIL" not in out:
+        if name == "codeg_cancelled_external_not_classified" and "codeg_zero_cancelled" in out:
             ok = False
         if name == "live_session_not_stale" and ("stale_unfinished PASS" not in out or "source_sessions PASS" not in out):
             ok = False
