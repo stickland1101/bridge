@@ -86,6 +86,10 @@ def fixture(tmp: Path) -> tuple[Path, Path, dict[str, Path], Path]:
             {"id": "artifacts-sidecar", "root": "artifacts", "path": "pi-acp-pkg.cjs.sha256",
              "kind": "sha256-sidecar"},
         ],
+        "runtime_consumers": [
+            {"id": "work-pi-acp-bundle", "root": "runtime",
+             "path": "pi-acp-pkg.cjs", "kind": "bundle-file", "mode": "0755"},
+        ],
         "artifacts_bundle": {"root": "artifacts", "path": "pi-acp-pkg.cjs"},
     }
     manifest_path = repo / "deploy/pi-acp-dist-sync.json"
@@ -95,6 +99,7 @@ def fixture(tmp: Path) -> tuple[Path, Path, dict[str, Path], Path]:
         "bridge": tmp / "bridge",
         "colab": tmp / "colab",
         "artifacts": tmp / "artifacts",
+        "runtime": tmp / "runtime",
     }
     write(roots["bridge"] / "internal/artifact/agents.json",
           json.dumps({"version": 1, "artifacts": [{"name": "pi-acp-pkg", "sha256": OLD}]}))
@@ -109,6 +114,8 @@ def fixture(tmp: Path) -> tuple[Path, Path, dict[str, Path], Path]:
     (roots["artifacts"]).mkdir(parents=True)
     (roots["artifacts"] / "pi-acp-pkg.cjs").write_bytes(b"old bundle")
     write(roots["artifacts"] / "pi-acp-pkg.cjs.sha256", f"{OLD}  pi-acp-pkg.cjs\n")
+    (roots["runtime"]).mkdir(parents=True)
+    (roots["runtime"] / "pi-acp-pkg.cjs").write_bytes(b"old runtime bundle")
     return repo, manifest_path, roots, bundle
 
 
@@ -128,6 +135,7 @@ def main() -> int:
             "--bridge-root", str(roots["bridge"]),
             "--colab-root", str(roots["colab"]),
             "--artifacts-root", str(roots["artifacts"]),
+            "--runtime-root", str(roots["runtime"]),
         ]
         # 2) sync updates bundle+sidecar+all five pins
         r = run("sync", *common, "--bundle", str(bundle))
@@ -137,6 +145,8 @@ def main() -> int:
         assert (roots["artifacts"] / "pi-acp-pkg.cjs.sha256").read_text().split()[0] == want
         assert "PI_ACP_PKG_SHA256" in (roots["colab"] / "harness/modelscope_lease.py").read_text()
         assert want in (roots["colab"] / "harness/modelscope_lease.py").read_text()
+        assert sha((roots["runtime"] / "pi-acp-pkg.cjs").read_bytes()) == want
+        assert (roots["runtime"] / "pi-acp-pkg.cjs").stat().st_mode & 0o777 == 0o755
         ex = json.loads((roots["colab"] / "harness/executor/manifests/artifacts/pi-acp-pkg.json").read_text())
         assert {ex["sha256"], ex["health_check"]["sha256"], ex["artifact"]["sha256"]} == {want}
         # 3) check-consumers passes after sync
@@ -149,6 +159,21 @@ def main() -> int:
         p.write_text(json.dumps(doc))
         r = run("check-consumers", *common)
         assert r.returncode != 0 and "bridge-agents" in r.stdout, r.stdout
+        # 4b) tampered runtime bundle fails closed
+        p = roots["bridge"] / "internal/artifact/agents.json"
+        doc = json.loads(p.read_text())
+        doc["artifacts"][0]["sha256"] = want
+        p.write_text(json.dumps(doc))
+        (roots["runtime"] / "pi-acp-pkg.cjs").write_bytes(b"stale runtime bundle")
+        r = run("check-runtime", "--repo-root", str(repo), "--manifest", str(manifest_path),
+                "--runtime-root", str(roots["runtime"]))
+        assert r.returncode != 0 and "work-pi-acp-bundle" in r.stdout, r.stdout
+        r = run("check-consumers", *common)
+        assert r.returncode != 0 and "work-pi-acp-bundle" in r.stdout, r.stdout
+        (roots["runtime"] / "pi-acp-pkg.cjs").write_bytes(bundle.read_bytes())
+        r = run("check-runtime", "--repo-root", str(repo), "--manifest", str(manifest_path),
+                "--runtime-root", str(roots["runtime"]))
+        assert r.returncode == 0 and "runtime_consumers=1" in r.stdout, r.stdout
         # 5) source dist drift fails source check
         dist = repo / "deploy/docker/pi-acp-mcp-patched-dist.js"
         original_dist = dist.read_text()
@@ -241,7 +266,7 @@ rl.on("line", (line) => {
         assert r.returncode == 0 and "changed=0" in r.stdout, r.stdout
         assert "PASS remote published" in r.stdout, r.stdout
 
-    print("PASS test_pi_acp_dist_sync (10 scenarios)")
+    print("PASS test_pi_acp_dist_sync (11 scenarios)")
     return 0
 
 

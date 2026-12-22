@@ -179,7 +179,7 @@ RUN mkdir -p /opt/bridge/acp-bun /opt/bridge/pi-acp-pkg \
 # pi-acp MCP + silent-length patch: pristine pi-acp@0.0.35 accepts MCP servers
 # in ACP params but never wires them to pi (it stores mcpServers and never
 # reads them), and old dist lacked the stopReason=length -> max_tokens mapping
-# (JS-layer degradation). The pre-built patched dist (sha256 63afc889...,
+# (JS-layer degradation). The pre-built patched dist (sha256 40ca1cef...,
 # canonical in deploy/pi-acp-dist-sync.json) replaces the pristine one: it
 # writes session stdio MCP servers to <cwd>/.pi/mcp.json with "exposure":
 # "direct" and spawns pi with --approve. Build context file is the source-level

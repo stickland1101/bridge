@@ -47,6 +47,13 @@ func TestPiACPDistSyncManifest(t *testing.T) {
 			Path string `json:"path"`
 			Kind string `json:"kind"`
 		} `json:"consumer_pins"`
+		RuntimeConsumers []struct {
+			ID   string `json:"id"`
+			Root string `json:"root"`
+			Path string `json:"path"`
+			Kind string `json:"kind"`
+			Mode string `json:"mode"`
+		} `json:"runtime_consumers"`
 		ArtifactsBundle struct {
 			Root string `json:"root"`
 			Path string `json:"path"`
@@ -60,6 +67,14 @@ func TestPiACPDistSyncManifest(t *testing.T) {
 	}
 	if len(m.ConsumerPins) != 5 {
 		t.Fatalf("consumer_pins = %d, want five-piece set (5)", len(m.ConsumerPins))
+	}
+	if len(m.RuntimeConsumers) != 1 {
+		t.Fatalf("runtime_consumers = %d, want live executor bundle copy (1)", len(m.RuntimeConsumers))
+	}
+	rc := m.RuntimeConsumers[0]
+	if rc.ID != "work-pi-acp-bundle" || rc.Root != "runtime" || rc.Path != "pi-acp-pkg.cjs" ||
+		rc.Kind != "bundle-file" || rc.Mode != "0755" {
+		t.Fatalf("unexpected runtime consumer: %+v", rc)
 	}
 	if m.Bundle.Name != "pi-acp-pkg.cjs" || len(m.Bundle.SHA256) != 64 {
 		t.Fatalf("unexpected bundle entry: %+v", m.Bundle)

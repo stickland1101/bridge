@@ -5,7 +5,8 @@ Canonical source: deploy/docker/pi-acp-mcp-patched-dist.js
 Manifest:        deploy/pi-acp-dist-sync.json (dist sha, bundle sha, 5 consumer pins)
 Bundle build:    scripts/build-pi-acp-pkg.sh (must produce manifest bundle sha)
 Consumers:       Docker runtime (COPY + sha gate), bridge-artifacts bundle+sidecar,
-                 bridge/colab manifest pins (five-pin set).
+                 bridge/colab manifest pins (five-pin set), and the live executor
+                 runtime copy (/work/pi-acp-pkg.cjs, manifest runtime_consumers).
 
 No ad-hoc one-off copy is allowed: `publish` stages/pushes the bundle+sidecar
 and `check-published` fails loudly when the online bundle is stale; `sync`
@@ -140,6 +141,21 @@ def load_manifest(manifest_path: Path) -> dict:
         die("manifest consumer_pins ids must be 5 unique non-empty ids")
     if not m.get("artifacts_bundle"):
         die("manifest artifacts_bundle missing")
+    runtime_consumers = m.get("runtime_consumers") or []
+    runtime_ids = [r.get("id") for r in runtime_consumers]
+    if len(set(runtime_ids)) != len(runtime_ids) or any(not x for x in runtime_ids):
+        die("manifest runtime_consumers ids must be unique non-empty ids")
+    for r in runtime_consumers:
+        if r.get("kind") != "bundle-file":
+            die(f"unsupported runtime_consumers kind: {r.get('kind')!r}")
+        if not r.get("root") or not r.get("path"):
+            die(f"runtime_consumers entry missing root/path: {r}")
+        try:
+            mode = int(str(r.get("mode", "0755")), 8)
+        except ValueError:
+            die(f"runtime_consumers entry has invalid octal mode: {r}")
+        if mode < 0 or mode > 0o7777:
+            die(f"runtime_consumers entry mode out of range: {r}")
     publish = m.get("publish")
     if publish is not None:
         if not publish.get("git_remote") or not publish.get("branch"):
@@ -329,12 +345,21 @@ def write_bytes_atomic(path: Path, data: bytes, mode: int) -> None:
         raise
 
 
-def root_paths(args) -> dict[str, Path]:
+def root_paths(args, manifest: dict | None = None) -> dict[str, Path]:
     repo_root = Path(args.repo_root).resolve() if getattr(args, "repo_root", None) else REPO_ROOT
+    runtime_root = getattr(args, "runtime_root", None) or os.environ.get("PI_ACP_RUNTIME_ROOT")
+    if runtime_root:
+        runtime_path = Path(runtime_root).resolve()
+    elif manifest and manifest.get("runtime_consumers"):
+        runtime_path = Path("/work")
+    else:
+        runtime_path = None
+    bridge_root = getattr(args, "bridge_root", None)
     roots = {
-        "bridge": Path(args.bridge_root).resolve() if args.bridge_root else repo_root,
+        "bridge": Path(bridge_root).resolve() if bridge_root else repo_root,
         "colab": Path(args.colab_root).resolve() if getattr(args, "colab_root", None) else None,
         "artifacts": Path(args.artifacts_root).resolve() if getattr(args, "artifacts_root", None) else None,
+        "runtime": runtime_path,
     }
     return roots
 
@@ -344,6 +369,24 @@ def pin_file(roots: dict[str, Path], pin: dict) -> Path:
     if root is None:
         die(f"missing --{pin['root']}-root for pin {pin['id']}")
     return root / pin["path"]
+
+
+def _runtime_errors(manifest: dict, roots: dict[str, Path]) -> list[str]:
+    want = manifest["bundle"]["sha256"]
+    errors: list[str] = []
+    for rc in manifest.get("runtime_consumers", []):
+        root = roots.get(rc["root"])
+        if root is None:
+            errors.append(f"{rc['id']}: missing --{rc['root']}-root for runtime consumer")
+            continue
+        path = root / rc["path"]
+        if not path.is_file():
+            errors.append(f"{rc['id']}: missing {path}")
+            continue
+        got = sha256_file(path)
+        if got != want:
+            errors.append(f"{rc['id']}: {path} sha={got} != bundle={want}")
+    return errors
 
 
 def check_consumers(repo_root: Path, manifest: dict, roots: dict[str, Path]) -> None:
@@ -374,15 +417,21 @@ def check_consumers(repo_root: Path, manifest: dict, roots: dict[str, Path]) -> 
             got = sha256_file(bp)
             if got != want:
                 errors.append(f"artifacts bundle: {bp} sha={got} != bundle={want}")
+    errors.extend(_runtime_errors(manifest, roots))
     if errors:
         for e in errors:
             print(f"FAIL {e}", file=sys.stderr)
         raise SystemExit(1)
-    print(f"PASS consumers: five_pins=5 bundle_sha256={want}")
+    rc_count = len(manifest.get("runtime_consumers", []))
+    print(f"PASS consumers: five_pins=5 runtime_consumers={rc_count} bundle_sha256={want}")
 
 
 def preflight_sync(manifest: dict, roots: dict[str, Path]) -> None:
-    for root_name in ("bridge", "colab", "artifacts"):
+    root_names = ["bridge", "colab", "artifacts"]
+    for rc in manifest.get("runtime_consumers", []):
+        if rc["root"] not in root_names:
+            root_names.append(rc["root"])
+    for root_name in root_names:
         if roots.get(root_name) is None:
             die(f"sync requires --{root_name}-root")
         if not roots[root_name].is_dir():
@@ -399,6 +448,12 @@ def preflight_sync(manifest: dict, roots: dict[str, Path]) -> None:
     bp = roots[ab["root"]] / ab["path"]
     if bp.exists() and bp.is_dir():
         die(f"artifacts bundle path is a directory: {bp}")
+    for rc in manifest.get("runtime_consumers", []):
+        rp = roots[rc["root"]] / rc["path"]
+        if not rp.parent.is_dir():
+            die(f"missing runtime consumer parent for {rc['id']}: {rp.parent}")
+        if rp.exists() and rp.is_dir():
+            die(f"runtime consumer path is a directory: {rp}")
 
 
 def build_bundle(repo_root: Path, manifest_path: Path, manifest: dict, tmpdir: Path) -> Path:
@@ -609,7 +664,24 @@ def cmd_check_consumers(args) -> int:
     repo_root, manifest_path = resolve_manifest(args)
     manifest = load_manifest(manifest_path)
     check_source(repo_root, manifest)
-    check_consumers(repo_root, manifest, root_paths(args))
+    check_consumers(repo_root, manifest, root_paths(args, manifest))
+    return 0
+
+
+def cmd_check_runtime(args) -> int:
+    repo_root, manifest_path = resolve_manifest(args)
+    manifest = load_manifest(manifest_path)
+    check_source(repo_root, manifest)
+    roots = root_paths(args, manifest)
+    errors = _runtime_errors(manifest, roots)
+    if errors:
+        for e in errors:
+            print(f"FAIL {e}", file=sys.stderr)
+        raise SystemExit(1)
+    print(
+        f"PASS runtime: runtime_consumers={len(manifest.get('runtime_consumers', []))} "
+        f"bundle_sha256={manifest['bundle']['sha256']}"
+    )
     return 0
 
 
@@ -756,7 +828,7 @@ def cmd_sync(args) -> int:
             sidecar_url=args.published_sidecar_url,
             timeout=args.timeout,
         )
-    roots = root_paths(args)
+    roots = root_paths(args, manifest)
     preflight_sync(manifest, roots)
     want = manifest["bundle"]["sha256"]
 
@@ -779,6 +851,11 @@ def cmd_sync(args) -> int:
         if pin["kind"] == "sha256-sidecar":
             continue
         pin_set(pin_file(roots, pin), pin, want)
+    for rc in manifest.get("runtime_consumers", []):
+        target = roots[rc["root"]] / rc["path"]
+        mode = int(str(rc.get("mode", "0755")), 8)
+        if not target.is_file() or sha256_file(target) != want:
+            write_bytes_atomic(target, data, mode)
     check_consumers(repo_root, manifest, roots)
     return 0
 
@@ -800,7 +877,13 @@ def main() -> int:
     p.add_argument("--bridge-root", default=None)
     p.add_argument("--colab-root", default=None)
     p.add_argument("--artifacts-root", default=None)
+    p.add_argument("--runtime-root", default=None, help="runtime bundle root (default: /work or $PI_ACP_RUNTIME_ROOT)")
     p.set_defaults(func=cmd_check_consumers)
+
+    p = sub.add_parser("check-runtime", help="verify manifest runtime_consumers match the bundle pin")
+    add_common(p)
+    p.add_argument("--runtime-root", default=None, help="runtime bundle root (default: /work or $PI_ACP_RUNTIME_ROOT)")
+    p.set_defaults(func=cmd_check_runtime)
 
     p = sub.add_parser("smoke", help="real ACP initialize smoke (package layout + built bundle)")
     add_common(p)
@@ -836,6 +919,7 @@ def main() -> int:
     p.add_argument("--bridge-root", default=None)
     p.add_argument("--colab-root", default=None)
     p.add_argument("--artifacts-root", default=None)
+    p.add_argument("--runtime-root", default=None, help="runtime bundle root (default: /work or $PI_ACP_RUNTIME_ROOT)")
     p.add_argument("--bundle", default=None, help="prebuilt bundle to verify instead of building")
     p.add_argument("--require-published", action="store_true", help="verify the published bundle before changing pins")
     p.add_argument("--published-url", default=None)

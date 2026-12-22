@@ -66,6 +66,15 @@
       "kind": "sha256-sidecar"
     }
   ],
+  "runtime_consumers": [
+    {
+      "id": "work-pi-acp-bundle",
+      "root": "runtime",
+      "path": "pi-acp-pkg.cjs",
+      "kind": "bundle-file",
+      "mode": "0755"
+    }
+  ],
   "artifacts_bundle": {
     "root": "artifacts",
     "path": "pi-acp-pkg.cjs"
