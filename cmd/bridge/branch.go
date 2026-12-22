@@ -65,6 +65,8 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchShadowApplyMain(args[1:], stdout, stderr)
 	case "shadow-r2":
 		return branchShadowR2Main(args[1:], stdout, stderr)
+	case "shadow-cutover":
+		return branchShadowCutoverMain(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -402,7 +404,7 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow|gate|merged-gate|shadow-apply|shadow-r2> [flags]
+	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow|gate|merged-gate|shadow-apply|shadow-r2|shadow-cutover> [flags]
 
 shadow-apply（branch-delete 已合支 shadow 计划应用；默认关；零删除）:
   bridge branch shadow-apply -input GATE_INPUT.json [-db PATH] [-apply] [-json]
@@ -426,6 +428,18 @@ shadow-r2（已合未删清单 shadow 判定：只核祖先与保护名单；零
   BRANCH_DELETE_ENABLED 未开时拒绝并退出 4（不读输入、不跑 git）。
   退出码: 0 清单全部 eligible（仅 shadow）；3 有 hold；4 shadow 开关未开；
            2 参数/输入错误；1 git/读取失败。
+
+shadow-cutover（shadow 切流条件只读清单；默认关；零删除）:
+  bridge branch shadow-cutover -input CUTOVER_INPUT.json [-json]
+  输入复用 GateInput 并追加 merged_not_deleted、可选
+  inventory_merged_not_deleted、可选 shadow_exit_at/max_shadow_exit_hours。
+  只核三项：六门清单完整且全过、已合未删计数与 manifest/inventory 一致、
+  shadow 出口未过期且距现在 <=24h（默认取 manifest.expires_at）。
+  BRANCH_DELETE_TRUE_SWITCH 只记录、不要求；即使全部通过也输出
+  execute=false，本命令绝不 push/delete/force 更新任何 ref。
+  BRANCH_DELETE_ENABLED 未开时拒绝并退出 4（不读输入）。
+  退出码: 0 三项全过（仅 shadow 就绪证明）；3 有任一条件被拦；
+           4 shadow 开关未开；2 参数/输入错误；1 读取失败。
 
 merged-gate（branch-delete 已合支 shadow 判定；不要求真开关，零删除）:
   bridge branch merged-gate -input GATE_INPUT.json [-json]
