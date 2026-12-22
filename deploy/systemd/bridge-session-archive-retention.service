@@ -1,4 +1,6 @@
 [Unit]
+# RETIRED (2026-12-22): destructive --apply removed; unified
+# deploy/disk-retention.py is the sole destructive writer (dry-run preview only).
 Description=bridge ACP transcripts + .pi sessions archive retention (gzip + index)
 Documentation=https://github.com/stickland1101/bridge
 After=local-fs.target
@@ -11,7 +13,7 @@ Type=oneshot
 # 逃生开关（任一）：Environment=BRIDGE_SESSION_ARCHIVE_DISABLED=1
 # 阈值/模式可覆盖：BRIDGE_SESSION_ARCHIVE_DAYS=14 / --mode delete（慎用）；
 # 非法值会告警并回退默认，<7 天强制抬到 7 天。
-ExecStart=/usr/bin/python3 %h/bridge/deploy/session-archive-retention.py --apply
+ExecStart=/usr/bin/python3 %h/bridge/deploy/session-archive-retention.py
 Nice=10
 IOSchedulingClass=idle
 NoNewPrivileges=yes

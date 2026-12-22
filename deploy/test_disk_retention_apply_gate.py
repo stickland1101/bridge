@@ -160,6 +160,10 @@ class ApplyGateContractTest(unittest.TestCase):
             self.assertEqual(summary.get("escape"), "on")
             self.assertTrue(summary.get("halted"))
             self.assertEqual(summary.get("reclaimed_bytes"), 0)
+            self.assertFalse((tmp / "heartbeat.json").exists(),
+                             "escape switch must not write heartbeat")
+            self.assertFalse((tmp / "lock").exists())
+            self.assertFalse((tmp / "state.json").exists())
 
     def test_legacy_scheduled_apply_writers_are_retired(self):
         for path in LEGACY_CRONS:

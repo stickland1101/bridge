@@ -43,14 +43,17 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
             check=False,
         )
 
-    def test_source_is_single_dry_run_schedule_line(self):
+    def test_source_is_single_apply_schedule_line_with_dry_run_preview(self):
         lines = schedule_lines(CRON)
         self.assertEqual(len(lines), 1)
         line = lines[0]
-        self.assertNotIn("--apply", line)
+        self.assertIn("--apply", line)
+        self.assertIn("--apply-ack keeper-reviewed-dryrun", line)
+        self.assertIn("--heartbeat", line)
         self.assertIn("/home/collin/bridge/deploy/disk-retention.py", line)
         self.assertIn("/home/collin/.local/state/bridge/disk-retention.log", line)
-        # The commented --apply line stays opt-in only.
+        # The commented dry-run preview line stays available for rollback /
+        # installer default.
         self.assertIn("# */15 * * * * collin", CRON.read_text(encoding="utf-8"))
 
     def test_dry_run_is_write_free_and_previews_enable(self):
@@ -80,8 +83,10 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
                 proc = self.run_installer(
                     "--enable", "--cron-dir", cron_dir, "--log", log)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(sha256(target), sha256(CRON))
-            self.assertEqual(len(schedule_lines(target)), 1)
+            self.assertNotEqual(sha256(target), sha256(CRON))
+            lines = schedule_lines(target)
+            self.assertEqual(len(lines), 1)
+            self.assertNotIn("--apply", lines[0])
             self.assertTrue(log.exists())
 
             proc = self.run_installer(
@@ -113,7 +118,7 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
             proc = self.run_installer(
                 "--enable", "--cron-dir", root, "--log", root / "state/log")
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(sha256(target), sha256(CRON))
+            self.assertNotEqual(sha256(target), sha256(CRON))
             self.assertEqual(len(schedule_lines(target)), 1)
             self.assertNotIn("--apply", schedule_lines(target)[0])
 
@@ -179,8 +184,13 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
                 proc = self.run_installer(
                     "--enable", "--systemd-dir", unit_dir)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(sha256(unit_dir / SYSTEMD_SERVICE.name),
-                             sha256(SYSTEMD_SERVICE))
+            self.assertNotEqual(sha256(unit_dir / SYSTEMD_SERVICE.name),
+                                sha256(SYSTEMD_SERVICE))
+            active_exec = [l for l in (unit_dir / SYSTEMD_SERVICE.name)
+                           .read_text(encoding="utf-8").splitlines()
+                           if l.startswith("ExecStart=")]
+            self.assertEqual(len(active_exec), 1, active_exec)
+            self.assertNotIn("--apply", active_exec[0])
             self.assertEqual(sha256(unit_dir / SYSTEMD_TIMER.name),
                              sha256(SYSTEMD_TIMER))
 
@@ -323,8 +333,9 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 sums.append(sha256(cron_file))
             self.assertEqual(sums[0], sums[1])
-            self.assertEqual(sha256(cron_file), sha256(CRON))
+            self.assertNotEqual(sha256(cron_file), sha256(CRON))
             self.assertEqual(len(schedule_lines(cron_file)), 1)
+            self.assertNotIn("--apply", schedule_lines(cron_file)[0])
 
             proc = self.run_installer(
                 "--enable", "--dry-run", "--cron-file", cron_file, "--log", log)

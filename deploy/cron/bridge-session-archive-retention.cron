@@ -1,5 +1,7 @@
 # /etc/cron.d/bridge-session-archive-retention
 #
+# RETIRED (2026-12-22): legacy archive --apply writer removed; unified
+# deploy/disk-retention.py is the sole destructive writer.
 # ACP 转录 + .pi 会话归档保留的 cron 替代接线（systemd timer 见
 # deploy/systemd/bridge-session-archive-retention.timer，二选一即可）。
 # 默认 archive：>14 天且已结算 .jsonl 原子 gzip + 写索引；最近 7 天不动。
@@ -11,4 +13,4 @@ SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""
 
-41 4 * * * collin /usr/bin/python3 /home/collin/bridge/deploy/session-archive-retention.py --apply >> /home/collin/.local/state/bridge/session-archive-retention.log 2>&1
+# RETIRED destructive schedule: 41 4 * * * collin /usr/bin/python3 /home/collin/bridge/deploy/session-archive-retention.py --apply >> /home/collin/.local/state/bridge/session-archive-retention.log 2>&1

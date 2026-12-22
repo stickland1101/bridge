@@ -75,7 +75,7 @@ class GovernorTest(unittest.TestCase):
                          (9.5, 8.5))
         self.assertTrue(cfg["warnings"])
 
-    def test_below_run_triggers_archive_once_then_cooldown(self):
+    def test_below_run_delegates_archive_once_then_cooldown(self):
         old = os.path.join(self.tr, "agent", "conv-old.jsonl")
         transcript(old)
         age(old, 20)
@@ -84,18 +84,21 @@ class GovernorTest(unittest.TestCase):
             "--alert-cooldown-seconds", "3600")
         self.assertEqual(rc, 0, text)
         self.assertIn("level=run", text)
-        self.assertIn("retention triggered=true ran=true skipped=- rc=0",
-                      text)
-        self.assertFalse(os.path.exists(old))
-        self.assertTrue(os.path.exists(old + ".gz"))
-        self.assertTrue(os.path.exists(self.idx))
+        self.assertIn("retention triggered=true ran=false "
+                      "skipped=delegated-to-disk-retention rc=none", text)
+        # Single-writer convergence: governor never archives/deletes directly.
+        self.assertTrue(os.path.exists(old))
+        self.assertFalse(os.path.exists(old + ".gz"))
+        self.assertFalse(os.path.exists(self.idx))
         self.assertIn("alert triggered=false", text)
         self.assertFalse(os.path.exists(self.lane_root))
         with open(self.state, "r", encoding="utf-8") as fh:
             state1 = json.load(fh)
         self.assertEqual(state1["last_status"]["level"], "run")
-        self.assertTrue(state1["last_status"]["retention_ran"])
-        # second immediate run: cooldown, no archive child, no alert
+        self.assertFalse(state1["last_status"]["retention_ran"])
+        self.assertEqual(state1["last_status"]["retention_skipped_reason"],
+                         "delegated-to-disk-retention")
+        # second immediate run: cooldown, still no child, no alert
         recent = os.path.join(self.tr, "agent", "conv-old2.jsonl")
         transcript(recent)
         age(recent, 20)
@@ -104,6 +107,7 @@ class GovernorTest(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         self.assertIn("skipped=cooldown", text)
         self.assertTrue(os.path.exists(recent))
+        self.assertTrue(os.path.exists(old))
 
     def test_below_alert_writes_lane_inbox_and_throttles(self):
         old = os.path.join(self.tr, "agent", "conv-crit.jsonl")
@@ -115,7 +119,7 @@ class GovernorTest(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         self.assertIn("level=critical", text)
         self.assertIn("alert triggered=true written=true", text)
-        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(old))
         lane_dir = os.path.join(self.lane_root, MOD.LANE_ID)
         events = [n for n in os.listdir(lane_dir) if n.endswith(".json")]
         self.assertEqual(len(events), 1)
@@ -177,7 +181,7 @@ class GovernorTest(unittest.TestCase):
         self.assertTrue(os.path.exists(self.state))
 
 
-    def test_below_run_cleans_tmp_binaries_with_protections(self):
+    def test_below_run_delegates_tmp_binaries_without_deleting(self):
         tmp_root = os.path.join(self.tmp, "host-tmp")
         os.makedirs(tmp_root)
         deploy_state = os.path.join(self.tmp, "bridge-deploy-state.json")
@@ -205,22 +209,22 @@ class GovernorTest(unittest.TestCase):
             "--tmp-artifacts-keep", "2",
             "--tmp-artifacts-deploy-state", deploy_state)
         self.assertEqual(rc, 0, text)
-        self.assertIn("tmp-artifacts triggered=true ran=true skipped=- rc=0",
-                      text)
-        self.assertIn("tmp-artifact-retention mode=apply", text)
-        self.assertIn("deleted=1", text)
+        self.assertIn("tmp-artifacts triggered=true ran=false "
+                      "skipped=delegated-to-disk-retention rc=none", text)
+        # Alert/delegated only: nothing under /tmp is deleted here.
         self.assertTrue(os.path.exists(protected_old))
-        self.assertFalse(os.path.exists(candidate))
+        self.assertTrue(os.path.exists(candidate))
         self.assertTrue(os.path.exists(keep1))
         self.assertTrue(os.path.exists(keep2))
         self.assertTrue(os.path.exists(unknown))
         with open(self.state, "r", encoding="utf-8") as fh:
             st = json.load(fh)["last_status"]
-        self.assertTrue(st["tmp_retention_ran"])
-        self.assertEqual(st["tmp_retention_rc"], 0)
-        self.assertIn("tmp-artifact-retention", st["tmp_retention_stdout_tail"])
+        self.assertFalse(st["tmp_retention_ran"])
+        self.assertIsNone(st["tmp_retention_rc"])
+        self.assertEqual(st["tmp_retention_skipped_reason"],
+                         "delegated-to-disk-retention")
 
-        # Cooldown skips both archive and tmp cleanup.
+        # Cooldown skips both delegated branches.
         candidate2 = put("acp-remote-eeeeeee", 31)
         rc, text = self.run_main(
             "--disk-free-gib", "9.0", "--cooldown-seconds", "3600",
@@ -233,14 +237,14 @@ class GovernorTest(unittest.TestCase):
                       text)
         self.assertTrue(os.path.exists(candidate2))
 
-    def test_tmp_cleanup_failure_returns_3(self):
+    def test_tmp_root_missing_is_inert_and_returns_0(self):
         rc, text = self.run_main(
             "--disk-free-gib", "9.0", "--cooldown-seconds", "3600",
             "--tmp-artifacts-root",
             os.path.join(self.tmp, "missing-tmp-root"))
-        self.assertEqual(rc, 3, text)
-        self.assertIn("tmp-artifacts triggered=true ran=true skipped=- rc=2",
-                      text)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("tmp-artifacts triggered=true ran=false "
+                      "skipped=delegated-to-disk-retention rc=none", text)
         self.assertTrue(os.path.exists(self.state))
 
     def test_recovery_done_event_closes_critical(self):

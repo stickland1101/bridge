@@ -21,7 +21,8 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	docker-smoke docker-smoke-lane docker-smoke-control-cred \
 	lint vuln dist specs sec-check test-lane-notify test-lane-image test-control-image test-transcript-retention \
 	test-session-backups-retention test-session-archive-retention test-disk-watermark-governor test-image-retention \
-	test-disk-retention test-disk-retention-cron \
+	test-disk-retention test-disk-retention-cron test-disk-retention-wiring \
+	test-disk-retention-apply-gate \
 	disk-retention-cron-install disk-retention-cron-check \
 	disk-retention-cron-apply-install disk-retention-cron-apply-check \
 	test-mcp-relay-override test-provider-status-retention test-disk-memory-governance \
@@ -100,6 +101,10 @@ test-disk-retention:
 # 统一保留 cron 安装器：默认 dry-run、幂等/原子覆盖、漂移检查、部署脚本接线。
 test-disk-retention-cron:
 	python3 deploy/test_disk_retention_cron_install.py
+
+# apply gate 合同：shadow expiry 单一真相、apply 接线可达、旧双写手退役。
+test-disk-retention-apply-gate:
+	python3 deploy/test_disk_retention_apply_gate.py
 
 # 冷启接线：从 systemd/cron 定义取出真实入口并各跑一轮（隔离状态，dry-run）。
 test-disk-retention-wiring:

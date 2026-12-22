@@ -138,7 +138,7 @@
     "schema": "bridge-disk-retention-shadow/v1",
     "records_path": "~/.local/state/bridge/disk-retention-shadow.json",
     "owner": "keeper/main-session (hcss-ecs-47d5 control-plane owner)",
-    "exit_date": "2026-12-29",
-    "cutover_condition": "keeper has reviewed the shadow records (would_delete list + would_reclaim_bytes) and critical alert for at least 7 days, stopped legacy retention timers, then sets BRIDGE_DISK_RETENTION_APPLY_ACK=keeper-reviewed-dryrun (or runs install.sh --enable --apply --apply-ack) and install.sh --check --apply --apply-ack --require-fresh passes on the control host"
+    "exit_date": "2026-12-28",
+    "cutover_condition": "before 2026-12-28: keeper reviews the shadow records (would_delete list + would_reclaim_bytes) and critical alert, confirms legacy archive/backups/watermark schedules are stopped, then deploys via install.sh --enable --apply --apply-ack keeper-reviewed-dryrun (or sets BRIDGE_DISK_RETENTION_APPLY_ACK=keeper-reviewed-dryrun so the deploy scripts install the apply line); install.sh --check --apply --apply-ack --require-fresh must pass on the control host; within ≤24h after first apply, verify summary.reclaimed_bytes/actions and run a second idempotence round, and if any apply-failed/error/mismatch appears halt with BRIDGE_DISK_RETENTION_DISABLED=1 and roll back to dry-run within ≤24h; hard exit 2026-12-28: no open-ended shadow — remove cron/units or re-register with new evidence"
   }
 }

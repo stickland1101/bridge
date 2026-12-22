@@ -20,10 +20,10 @@ retention 平行的实现，而是把仓内已验证的归档、备份、水位�
 | bridge-db | `path=~/.local/state/bridge/bridge.db`、`bridge_bin_env=BRIDGE_BIN`、`lane_events{max_age_days=30,max_rows=200000}`、`lane_inbox{max_age_days=30,max_rows=200000}`、`wal_checkpoint_mode=TRUNCATE` | 不在 Python 内直接删库：复用 `bridge db prune-lane-events` / `prune-lane-inbox`（age first + newest-row cap 双限，仅显式维护路径删除、dry-run 走 `OpenSnapshotReadOnly`：复制 DB/WAL/SHM 到私有临时目录并以 `mode=ro` 回放 WAL 的一致快照，源树只读不写，避免 `immutable=1` 忽略 WAL 导致清单小于 apply 范围）与 `bridge db checkpoint-wal`（dry-run 仅 `stat -wal` 零打开，apply 后返回 `wal_bytes_after`；`-wal-mode` 非法值即使 DB 缺失也 fail-closed rc≠0）；候选字节为 ESTIMATE，受单轮 cap 截断 |
 | 安全轨 | 默认 dry-run；`escape_env=BRIDGE_DISK_RETENTION_DISABLED`；`max_reclaim_bytes_per_round=2GiB`；flock 锁 | 逃生开关命中时输出 `event=escape` + `summary.escape=on/halted=true`，零写入；锁被占输出 `summary.skipped=lock-held` 并零写入返回 0 |
 | 水位告警 | `alerts.enabled=true`、`tiers=[critical]`、`cooldown_seconds=3600`、`lane_inbox_root=~/.local/state/bridge/lane-inbox`、`lane_id=disk-watermark-alerts` | 复用 `deploy/disk-watermark-governor.py:write_lane_alert` 的 v1 lane-inbox 格式（不写第二套）；critical 时写 `kind=blocked`、`marker=DISK-WATERMARK-CRITICAL-ALERT`、`source=disk-retention` 事件，冷却期内不重复写；写失败只在 summary 记 `alert_error`，不影响保留动作 |
-| apply 门 | `apply_gate.enabled=true`、`ack=keeper-reviewed-dryrun`、`ack_env=BRIDGE_DISK_RETENTION_APPLY_ACK` | `--apply` 必须同时给 `--apply-ack keeper-reviewed-dryrun` 或该 env；缺失/不匹配时 `event=apply_gate state=blocked`、summary `mode=dry-run/apply_gate=blocked/reclaimed_bytes=0`、rc=2，且在创建锁之前返回，保证零写入 |
+| apply 门 | `apply_gate.enabled=true`、`ack=keeper-reviewed-dryrun`、`ack_env=BRIDGE_DISK_RETENTION_APPLY_ACK` | `--apply` 必须同时给 `--apply-ack keeper-reviewed-dryrun` 或该 env；缺失/不匹配时 `event=apply_gate state=blocked`、summary `mode=dry-run/apply_gate=blocked/reclaimed_bytes=0`、rc=2，且在创建锁之前返回、不写 heartbeat/state/lock，保证全零写入；部署脚本默认取 policy ack，显式置空 env 才只装 dry-run 预览 |
 | 保护名单 | `protection.codeg_data_paths`（`~/.local/.codeg`、`~/.codeg`、`~/.config/codeg`、`~/.local/state/codeg`）+ `protection.rollback_images`（线上 + 最新 2 回滚，由 `deploy/image-retention.py` 负责） | 任何命中的候选强制转 `skip`（`protected-path:*`）并计入 `limit_hits.protected_paths`；回滚镜像语义不在本工具内重写 |
 | 旧镜像 | 仅点名，不在本工具范围 | 由既有 `deploy/image-retention.py` 负责；部署成功链由 `deploy/deploy-cleanup.py` 复用其规划/删除，保 live+2 回滚镜像 |
-| shadow 出口 | `shadow.exit_date=2026-12-29`、`owner=keeper/main-session (hcss-ecs-47d5 control-plane owner)`、`cutover_condition` | dry-run 默认写 `disk-retention-shadow.json` 的 would-delete 清单+金额；到期前 keeper 审阅并切 `--apply`，不允许只 shadow 不退出 |
+| shadow 出口 | `shadow.exit_date=2026-12-28`（与 registry hard expiry 一致，不延长）、`owner=keeper/main-session (hcss-ecs-47d5 control-plane owner)`、`cutover_condition` | dry-run 默认写 `disk-retention-shadow.json` 的 would-delete 清单+金额；到期前 keeper 审阅并切 `--apply`；首轮 apply 后 ≤24h 内完成结果核验/第二轮幂等验证，出现异常 ≤24h 内用逃生开关停机并回滚 dry-run，2026-12-28 硬退出，不允许只 shadow 不退出 |
 | 部署链清理 | `deploy/deploy-cleanup.py` + `deploy/deploy_agent.py` PASS 路径 | 仅 `--status PASS` 且 `--apply` 才删旧镜像/旧 DB snapshot（保最新 1 份+当前 run）/`-bak-` 容器；FAILED/ROLLED_BACK/UNKNOWN 零删除，清理失败不回滚成功部署 |
 
 阈值是策略配置，不是事故期估算值；事故证据（2026-12-21 控制面剩余约 5.3G、
@@ -107,31 +107,51 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
 存在对应 `action=archive` 记录、且当前 gzip 能完整解压并匹配 `bytes_in`；单轮 cap
 按计划顺序截断，剩余条目以 `round-cap` 跳过；所有删除前复验 inode/realpath/符号链接。
 
-## 4. 定时接线与迁移序（替代手装 cron，不双跑）
+## 4. 定时接线与迁移序（统一单 writer，不双跑）
 
-交付的定时接线默认 **dry-run**：
+仓库交付的定时接线是**单一破坏性 writer**（`deploy/disk-retention.py`）的活跃 apply 行；
+安装器/CLI 默认仍是安全 dry-run：
 
-- systemd：`deploy/systemd/bridge-disk-retention.service`（ExecStart 无 `--apply`）+
-  `bridge-disk-retention.timer`（每 15 分钟）；
-- cron：`deploy/cron/bridge-disk-retention.cron`（`/etc/cron.d` 形式，活跃行为 dry-run，
-  `--apply` 行注释保留）。两者二选一，不要同时安装。
-- 安装器/部署接线：`deploy/disk-retention-cron/install.sh` 幂等管理单目标
-  `/etc/cron.d/bridge-disk-retention`（`--enable` / `--dry-run` / `--status` / `--check` /
-  `--disable` / `--uninstall`，`--cron-file` 可测临时目标）。同一安装器加
-  `--systemd-dir DIR` 时改为管理 owner 单元 `bridge-disk-retention.service` +
-  `.timer`（同样的 enable/check/status/disable 语义，原子覆盖、零重复）。
-  `--enable --apply --apply-ack <policy ack>` 安装**唯一一条** apply 调度行（默认仍是
-  dry-run；缺 ack 或 ack 与 `apply_gate.ack` 不一致时 rc=2 零写入）。`--check` 必须带上
-  与目标一致的 `--apply`/`--apply-ack`（默认按 dry-run 校验，看到 apply 行即 `unsafe`），
-  要求受管文件与期望内容逐字节一致，并在临时缺失根上用 `--disk-free-bytes 0` 实跑一轮
-  dry-run smoke 校验 `mode=dry-run/tier=critical/rc=0`、metadata 字段，以及水位告警确实
-  写成 `alert_triggered=true/alert_written=true`（告警写隔离的临时 lane-inbox，不碰生产）。
+- systemd：`deploy/systemd/bridge-disk-retention.service` 的活跃 `ExecStart=` 带
+  `--heartbeat ... --apply --apply-ack keeper-reviewed-dryrun`，注释行保留 dry-run 预览；
+  配 `bridge-disk-retention.timer`（每 15 分钟）。`install.sh --enable --systemd-dir DIR`
+  默认渲染 dry-run 预览行（`--apply` 行保持注释），只有显式 `--apply --apply-ack <policy ack>`
+  才渲染活跃 apply 行。
+- cron：`deploy/cron/bridge-disk-retention.cron`（`/etc/cron.d` 形式）活跃行为 apply（带
+  ack 门 + per-run heartbeat），注释行保留 dry-run 预览；`install.sh --enable` 默认切换为
+  dry-run 行。cron 与 systemd 二选一，不要同时安装。
+- 安装器 `deploy/disk-retention-cron/install.sh` 幂等管理单一目标（`/etc/cron.d/bridge-disk-retention`，
+  或 `--systemd-dir DIR` 管理 service+timer；`--enable` / `--dry-run` / `--status` / `--check` /
+  `--disable` / `--uninstall`，`--cron-file` 可测临时目标）。`--enable --apply --apply-ack <policy ack>`
+  缺 ack 或 ack 与 `apply_gate.ack` 不一致时 rc=2 零写入；重复 enable 原子覆盖，永不产生重复
+  调度行或隐式 apply。`--check` 必须带上与目标一致的 `--apply`/`--apply-ack`（默认按 dry-run
+  校验，看到活跃 apply 行即 `unsafe`），要求受管文件与期望内容逐字节一致，并在临时缺失根上
+  用 `--disk-free-bytes 0` 实跑一轮 dry-run smoke 校验 `mode=dry-run/tier=critical/rc=0`、
+  metadata 字段，以及水位告警确实写成 `alert_triggered=true/alert_written=true`（告警写隔离
+  的临时 lane-inbox，不碰生产）。
+- **旧双写手收敛**：`deploy/retention-converge.sh` 幂等停用旧
+  `bridge-session-archive-retention.timer`、`bridge-session-backups-retention.timer`、
+  `bridge-disk-watermark-governor.timer`、`bridge-transcript-retention.timer`，移除对应
+  `/etc/cron.d/bridge-{session-archive-retention,session-backups-retention,disk-watermark-governor,transcript-retention,transcript-archive}`，
+  并把用户/root crontab 里的 `session-backups-retention.py` 行注释为 `# legacy-retired:`。
+  两个部署脚本在安装统一接线前的步骤 `1b` 先执行该脚本，失败即中止部署（拒绝遗留双写手）。
+  旧 archive/backups/watermark/transcript 仓内调度文件已退役：archive/backups/transcript
+  cron 的活跃 `--apply` 行删除并标 `RETIRED`，archive/backups systemd service 去掉 `--apply`
+  （仅 dry-run 预览），watermark governor 降级为 alert-only/delegated（不再执行任何
+  `--apply` 子进程，退出码只有 0/2）。
+- **部署脚本接线**：`deploy/docker/run-control-compose.sh` 与
+  `deploy/docker/run-control-docker.sh` 先调用 `deploy/retention-converge.sh`，再读取 policy
+  `apply_gate.ack`：shell env `BRIDGE_DISK_RETENTION_APPLY_ACK` 优先于 control.env 同名键，
+  未设时默认用 policy ack 安装单条 `--apply --apply-ack ...` 调度（并记录 ack 来源）；只有
+  显式设置 `BRIDGE_DISK_RETENTION_APPLY_ACK=` 空值才只安装 dry-run 预览。安装后的 `--check`
+  失败会**中止部署**（不再只告警）；heartbeat 已存在时追加 `--require-fresh`。collect-dash
+  cron 同理已由 `deploy/collect-dash-cron/install.sh` 与两个部署脚本固化，两个安装器都只原子
+  覆盖各自受管目标，不叠加调度行。
 - **运行证据/新鲜度**：每次运行（含 dry-run）都把
   `mode/tier/watermark/reclaimed_bytes/alert_written` 原子写入
-  `~/.local/state/bridge/disk-retention-heartbeat.json`。`--check --require-fresh`
-  （`--max-heartbeat-age-minutes`，默认 45）在 heartbeat 缺失（从未真跑）或过旧
-  （已停跑）时 rc=1；`--status` 打印 heartbeat 年龄与日志尾部。这样“已安装但从未运行”
-  不再显示为 OK。
+  `~/.local/state/bridge/disk-retention-heartbeat.json`；被 apply gate 拒绝的调用不写。
+  `--check --require-fresh`（`--max-heartbeat-age-minutes`，默认 45）在 heartbeat 缺失
+  （从未真跑）或过旧（已停跑）时 rc=1；`--status` 打印 heartbeat 年龄与日志尾部。
 - **告警消费方**：`internal/diskalert` 只读消费 `disk-watermark-alerts` lane-inbox
   事件（单真相源，不写第二套），并按 `external_id` 聚合：一个 writer 的 done 不会
   掩盖另一个仍 blocked 的 writer。`bridge snapshot` / dash `GET /api/keeper/snapshot`
@@ -142,39 +162,38 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
   读取该回退通道并与 lane 对账：lane 更新的观测优先，只有显式 fallback 证据才在
   lane 缺证据时生效。缺失或不可读证据为 `unknown` 且数值字段省略（绝不报 0）；
   超过 30 分钟的观测标 `stale` 但仍保留 `critical`，由 keeper 判读。
-- `deploy/docker/run-control-compose.sh` 与 `deploy/docker/run-control-docker.sh` 均调用
-  `install.sh --enable`；只有显式设置 `BRIDGE_DISK_RETENTION_APPLY_ACK` 才同时安装
-  `--apply`，且 ack 必须与 policy 一致。安装后的 `--check` 失败现在会**中止部署**（不再
-  只告警）；heartbeat 已存在时追加 `--require-fresh`。
-  collect-dash cron 同理已由 `deploy/collect-dash-cron/install.sh` 与两个部署脚本固化，
-  两个安装器都只原子覆盖各自受管目标，不叠加调度行。
 
 迁移序（避免旧调度器与新工具双跑/互相抢删）：
 
-1. **先停旧调度**（只停会压缩/删除这三类数据的旧任务）：
-   - 宿主机 `~/bin/session-backups-retention.py` 手装 cron（每 30 分钟）删/注释；
-   - 旧 `bridge-session-archive-retention.timer`、`bridge-session-backups-retention.timer`、
-     `bridge-disk-watermark-governor.timer`、`bridge-transcript-retention.timer` 及对应的
-     `deploy/cron/bridge-*.cron` 中旧 archive/backups/watermark/transcript 条目
-     `systemctl disable --now` / 移除 `/etc/cron.d/` 文件；
-   - 若 `bridge-disk-memory-governance` 仍会压缩同目录转录，也先停用以免与新工具竞争；
-     镜像保留 `bridge-image-retention`、telemetry 60MB 封顶、DB prune 可保持原样。
+1. **停旧调度**：部署脚本自动执行 `deploy/retention-converge.sh`（幂等）；也可在控制面先
+   手工跑一次并核对输出 `legacy retention schedules retired; deploy/disk-retention.py is the
+   sole destructive writer`。若宿主机仍有 `~/bin/session-backups-retention.py` 手装 cron，也
+   一并删/注释；若 `bridge-disk-memory-governance` 仍会压缩同目录转录，先停用以免与新工具
+   竞争；镜像保留 `bridge-image-retention`、telemetry 60MB 封顶可保持原样。
 2. **确认旧任务无残留**：`systemctl list-timers | grep -E 'session-archive|session-backups|disk-watermark|transcript-retention'`
-   为空；`crontab -l` / `/etc/cron.d` 无 `session-backups-retention.py`。旧任务残留时不要启用新
+   为空；`crontab -l` / `/etc/cron.d` 无未注释的 `session-backups-retention.py`，且
+   `/etc/cron.d` 无旧 archive/backups/watermark/transcript 文件。旧任务残留时不要启用新
    `--apply`。
-3. **安装新接线（dry-run）**：systemd 安装上述 service+timer（`daemon-reload && enable --now
-   bridge-disk-retention.timer`）或安装 cron 文件；手动跑一轮确认输出 JSON lines，检查
-   `summary.tier`、候选/跳过原因与 `reclaimed_bytes`（此时树零变更）。
+3. **安装新接线（默认 dry-run 预览）**：
+   `sudo bash deploy/disk-retention-cron/install.sh --enable`（cron）或加
+   `--systemd-dir ~/.config/systemd/user`（systemd，二选一），配合
+   `systemctl --user daemon-reload && systemctl --user enable --now bridge-disk-retention.timer`；
+   手动/部署跑一轮确认输出 JSON lines，检查 `summary.tier`、候选/跳过原因与
+   `reclaimed_bytes`（此时树零变更）。部署脚本默认直接安装 apply 接线（policy ack）；若需
+   先看 dry-run，显式 `BRIDGE_DISK_RETENTION_APPLY_ACK=`。
 4. **首次生产启用（由主会话/keeper 执行）**：先审核 dry-run 清单与 critical 告警事件；
    确认后用安装器**替换为单条 apply 调度**（不是手工启第二行）：
    `sudo bash deploy/disk-retention-cron/install.sh --enable --apply --apply-ack keeper-reviewed-dryrun`
-   （或部署时设 `BRIDGE_DISK_RETENTION_APPLY_ACK=keeper-reviewed-dryrun`；systemd 用户
-   单元用 drop-in，见 service 注释）。随后
+   （或部署时设 `BRIDGE_DISK_RETENTION_APPLY_ACK=keeper-reviewed-dryrun`，或不设由部署脚本
+   采用 policy ack；systemd 用户单元用 `--systemd-dir` 加同样参数）。随后
    `sudo bash deploy/disk-retention-cron/install.sh --check --apply --apply-ack keeper-reviewed-dryrun --require-fresh`
-   应 rc=0；观察首轮 `summary.reclaimed_bytes` / `actions` 与日志无 `apply-failed`；
-   再跑一轮验证接近幂等（无新候选时 `reclaimed_bytes=0`）。
-5. **回滚**：设置 `BRIDGE_DISK_RETENTION_DISABLED=1` 或撤掉 `--apply` 即全停（`escape=on`、
-   `halted=true`、零写入）；如需回到旧调度，先停新 timer/cron 再恢复旧任务，避免双跑。
+   应 rc=0。
+5. **≤24h 出口与回滚**：首轮 apply 后 ≤24h 内核对 `summary.reclaimed_bytes` / `actions` 与
+   日志无 `apply-failed`/错误/不一致，并跑第二轮验证接近幂等（无新候选时
+   `reclaimed_bytes=0`）；出现任何异常立即设 `BRIDGE_DISK_RETENTION_DISABLED=1`（或
+   `--disabled`）全停零写入（`escape=on`、`halted=true`），并在 ≤24h 内回滚到 dry-run
+   （`install.sh --enable` 不带 `--apply`）。2026-12-28 为 hard expiry：届时必须已完成
+   切流或删除 cron/units，禁止开放式 shadow。
 
 ## 5. 生产启用序列与预期回收估算方法
 
@@ -229,14 +248,22 @@ keeper 在 `hcss-ecs-47d5` 控制面执行，生产启用前必须以现场 dry-
   部署清理 `DeploymentCleanupTest` 覆盖 PASS 真删与 FAILED/ROLLED_BACK/UNKNOWN 零删除。
 - `make test-disk-retention-wiring`（或 `python3 deploy/test_disk_retention_wiring.py`）：
   从 `bridge-disk-retention.service` 的 `ExecStart` 与 cron 活跃行取出真实入口，断言两者
-  指向同一工具且均无 `--apply`，然后在隔离 HOME/state 下分别真正执行一轮：rc=0、
-  `mode=dry-run`、`tier=critical`、`reclaimed_bytes=0`、告警事件恰好 1 个。
+  指向同一工具且都带 `--apply --apply-ack keeper-reviewed-dryrun --heartbeat`；测试把
+  apply 参数剥离后作为 dry-run 隔离启动一轮（rc=0、`mode=dry-run`、`tier=critical`、
+  `reclaimed_bytes=0`、告警事件恰好 1 个），并对两个真实 apply 入口用电开关
+  `BRIDGE_DISK_RETENTION_DISABLED=1` 真启动证明 `escape=on/halted=true` 且零写入。
 - `make test-disk-retention-cron`（或 `python3 deploy/test_disk_retention_cron_install.py`）：
-  校验 cron 源仅 1 条 dry-run 调度行、`--enable` 幂等/原子覆盖陈旧或 `--apply` 行、
-  `--dry-run` 零写入、`--check` 校验源一致+dry-run smoke（含告警落盘）、
-  `--disable/--uninstall` 只删受管目标、部署脚本与 Makefile 接线；并覆盖
-  `--systemd-dir` 的零写入预览、双次幂等安装、drift/`--apply` 拒绝、status/disable，
-  以及 lifecycle registry 的 shadow 登记。
+  校验 cron 源仅 1 条 apply 调度行（带 ack 门 + heartbeat，另有注释 dry-run 预览行）、
+  `--enable` 默认渲染 dry-run 并幂等/原子覆盖陈旧/重复/`--apply` 行、`--dry-run` 零写入、
+  `--check` 校验期望内容+dry-run smoke（含告警落盘）、`--disable/--uninstall` 只删受管目标、
+  部署脚本与 Makefile 接线；并覆盖 `--systemd-dir` 的零写入预览、双次幂等安装（活跃
+  `ExecStart` 无 `--apply`）、drift/`--apply` 拒绝、status/disable，以及 lifecycle registry
+  的 shadow 登记。
+- `make test-disk-retention-apply-gate`（或 `python3 deploy/test_disk_retention_apply_gate.py`）：
+  红先行合同夹具：policy shadow `exit_date=2026-12-28` 与 registry hard expiry 一致且
+  cutover 含 `≤24h` 出口、checkout cron/systemd 与部署脚本 apply 接线可达、CLI/安装器默认
+  dry-run + 缺 ack rc=2 零写入、逃生开关零写入、旧 archive/backups/transcript 定时
+  `--apply` 退役、watermark governor 不直接 archive/tmp 删除（delegated）。
 - 关联 PASS_TO_PASS 回归：`make test-session-backups-retention`、
   `make test-session-archive-retention`、`make test-disk-watermark-governor`、
   `make test-transcript-retention`、`make test-disk-memory-governance`、
@@ -247,8 +274,9 @@ keeper 在 `hcss-ecs-47d5` 控制面执行，生产启用前必须以现场 dry-
 
 1. 生产控制面 `hcss-ecs-47d5` 的真实 dry-run 审核与首次 `--apply` 启用仍须主会话/keeper
    执行；本仓只固化代码、安装器、部署接线与隔离 smoke，不把执行器侧通过当成控制面已生效。
-2. 旧手装 `~/bin/session-backups-retention.py` cron 与旧 archive/backups/watermark/transcript
-   timer/cron 的停用属于控制面操作，仓库不代为删除/停用；启用新 `--apply` 前必须现场确认无残留。
+2. `deploy/retention-converge.sh` 已固化旧 archive/backups/watermark/transcript timer/cron 与
+   crontab 行的停用并由部署脚本步骤 `1b` 强制执行，但实际控制面停用仍需在部署时现场执行并
+   核对无残留；旧手装 `~/bin/session-backups-retention.py` cron 若不在上述路径也须现场清理。
 3. `collect-dash` 手装 cron 已由 `deploy/collect-dash-cron/install.sh` 与两个部署脚本固化，
    控制面实际文件需现场 `install.sh --check` 核对（本执行器无 /etc/cron.d 宿主视图）。
 4. 周期镜像保留仍由既有 `deploy/image-retention.py` 负责（部署成功链已通过

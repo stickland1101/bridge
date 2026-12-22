@@ -92,6 +92,11 @@ for pf in mcp-relay.pid mcp-tunnel.pid claude-transcript-sync.pid; do
 done
 pkill -f '[c]laude-transcript-sync' 2>/dev/null || true
 pkill -f '[c]odeg-mcp-relay' 2>/dev/null || true
+log "=== 1b. 停旧 retention 双写手（统一 disk-retention 为唯一破坏性 writer）==="
+bash deploy/retention-converge.sh || {
+  log "ERROR: 旧 retention 调度收敛失败； refusing to leave dual writers" >&2
+  exit 1
+}
 sleep 3
 for p in 18990 18995 18771 8765 8767 18881 19002; do
   if ss -tln 2>/dev/null | grep -q ":$p "; then log "  WARN port $p still in use"; else log "  port $p free"; fi
@@ -112,20 +117,32 @@ crontab -l | grep -E "keepalive" || log "  no keepalive cron left (colab harness
 log "=== 2b. collect-dash cron（幂等安装）==="
 $SUDO bash deploy/collect-dash-cron/install.sh --ensure --log "$STATE/collect-dash.cron.log"
 
-# 统一磁盘保留默认 dry-run（只报告不删）；策略单一真相源为
-# deploy/disk-retention-policy.json。重复执行只原子覆盖同一 /etc/cron.d 目标。
-# 只有显式给出 BRIDGE_DISK_RETENTION_APPLY_ACK 才安装 --apply 行；ack 必须与
-# policy apply_gate.ack 一致，否则安装器 rc=2 零写入。
+# 统一磁盘保留：默认按 policy apply_gate.ack 启用 --apply 接线（显式 ack 门 +
+# per-run heartbeat + escape switch）；仅当显式设置 BRIDGE_DISK_RETENTION_APPLY_ACK=""
+# 时才只安装 dry-run 预览。shell env 优先于 control.env 同名键，未设则用 policy ack。
+# ack 必须与 policy 一致，否则安装器 rc=2 零写入；重复执行原子覆盖同一目标。
+RETENTION_POLICY_ACK=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("apply_gate",{}).get("ack",""))' deploy/disk-retention-policy.json)
+RETENTION_ACK=""
+if [ -n "${BRIDGE_DISK_RETENTION_APPLY_ACK+x}" ]; then
+  RETENTION_ACK="$BRIDGE_DISK_RETENTION_APPLY_ACK"
+  RETENTION_ACK_SOURCE=env
+elif grep -qE '^[[:space:]]*BRIDGE_DISK_RETENTION_APPLY_ACK=' "$ENV_FILE"; then
+  RETENTION_ACK=$(sed -n 's/^[[:space:]]*BRIDGE_DISK_RETENTION_APPLY_ACK=//p' "$ENV_FILE" | tail -1)
+  RETENTION_ACK_SOURCE=control.env
+else
+  RETENTION_ACK="$RETENTION_POLICY_ACK"
+  RETENTION_ACK_SOURCE=policy
+fi
 RETENTION_MODE_ARGS=()
 RETENTION_MODE=dry-run
-if [ -n "${BRIDGE_DISK_RETENTION_APPLY_ACK:-}" ]; then
-  RETENTION_MODE_ARGS=(--apply --apply-ack "$BRIDGE_DISK_RETENTION_APPLY_ACK")
+if [ -n "$RETENTION_ACK" ]; then
+  RETENTION_MODE_ARGS=(--apply --apply-ack "$RETENTION_ACK")
   RETENTION_MODE=apply
 fi
 if [ "$RETENTION_MODE" = dry-run ]; then
-  log "  NOTE: BRIDGE_DISK_RETENTION_APPLY_ACK 未设置：只安装 dry-run 调度（会写 quiet shadow records，不删除任何文件）；审核后按 docs/disk-retention.md 切 --apply"
+  log "  NOTE: BRIDGE_DISK_RETENTION_APPLY_ACK 显式置空（$RETENTION_ACK_SOURCE）：只安装 dry-run 调度（写 quiet shadow records，不删除任何文件）"
 fi
-log "=== 2c. disk-retention cron（幂等安装，模式 $RETENTION_MODE）==="
+log "=== 2c. disk-retention cron（幂等安装，模式 $RETENTION_MODE，ack 来源 $RETENTION_ACK_SOURCE）==="
 $SUDO bash deploy/disk-retention-cron/install.sh --enable \
   ${RETENTION_MODE_ARGS[@]+"${RETENTION_MODE_ARGS[@]}"} \
   --log "$STATE/disk-retention.log"

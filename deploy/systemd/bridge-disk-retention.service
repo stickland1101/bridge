@@ -1,19 +1,18 @@
 [Unit]
-Description=bridge unified tiered disk retention (dry-run by default; policy deploy/disk-retention-policy.json)
+Description=bridge unified tiered disk retention (single destructive writer; policy deploy/disk-retention-policy.json)
 Documentation=https://github.com/stickland1101/bridge
 After=local-fs.target
 
 [Service]
 Type=oneshot
-# 默认 dry-run 清单：不压缩、不删除任何文件。
-# keeper 审核 dry-run JSON 日志后，用 systemd drop-in 增加 --apply 启用：
-#   systemctl edit bridge-disk-retention.service
-#   [Service]
-#   ExecStart=
-#   ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py --heartbeat %h/.local/state/bridge/disk-retention-heartbeat.json --shadow-records %h/.local/state/bridge/disk-retention-shadow.json --apply --apply-ack keeper-reviewed-dryrun
-# （--apply 还须通过 policy apply_gate 确认；缺确认时 rc=2 零写入。）
-# 迁移顺序/不双跑要求见 docs/disk-retention.md。
-ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py --heartbeat %h/.local/state/bridge/disk-retention-heartbeat.json --shadow-records %h/.local/state/bridge/disk-retention-shadow.json
+# 活跃 apply 行：唯一破坏性 writer；--apply 必须带 policy apply_gate.ack
+# （缺/错 ack 时工具 rc=2 零写入）。installer 默认 dry-run 会切换到下面的注释行。
+# 生产启用：install.sh --enable --apply --apply-ack keeper-reviewed-dryrun --systemd-dir ...
+# dry-run 预览/回滚：install.sh --enable --systemd-dir DIR（不带 --apply）
+# 旧 archive/backups/watermark/transcript --apply 调度已退役，部署脚本先执行
+# deploy/retention-converge.sh 停旧双写手。切流条件/≤24h 出口见 docs/disk-retention.md。
+ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py --heartbeat %h/.local/state/bridge/disk-retention-heartbeat.json --apply --apply-ack keeper-reviewed-dryrun
+# ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-retention.py --heartbeat %h/.local/state/bridge/disk-retention-heartbeat.json --shadow-records %h/.local/state/bridge/disk-retention-shadow.json
 Nice=10
 IOSchedulingClass=idle
 NoNewPrivileges=yes

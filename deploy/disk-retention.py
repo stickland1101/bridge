@@ -1338,7 +1338,7 @@ def _write_shadow_records(path, policy, tier, now, plans, mode="dry-run"):
         "would_delete": would,
         "would_delete_count": len(would),
         "would_reclaim_bytes": int(total),
-        "exit_date": shadow.get("exit_date", "2026-12-29"),
+        "exit_date": shadow.get("exit_date", ""),
         "cutover_condition": shadow.get("cutover_condition", ""),
         "owner": shadow.get("owner", "keeper/main-session"),
         "policy_source": shadow.get("records_path", path),
@@ -1690,7 +1690,8 @@ def main(argv=None, out=print):
         else:
             _emit(out, "config_missing" if perr == "missing" else "config_error",
                   config=perr, path=policy_path)
-        _emit_summary(out, s, args.heartbeat)
+        # Escape is fully inert: no heartbeat/state write.
+        _emit_summary(out, s, None)
         return 0 if perr == "missing" else 2
 
     roots = _resolve_roots(policy, args)
@@ -1724,7 +1725,8 @@ def main(argv=None, out=print):
         _emit(out, "escape", action="halt", escape="on",
               reason="escape-switch", tier=tier,
               actions_log=s["actions_log"])
-        _emit_summary(out, s, args.heartbeat)
+        # Escape is fully inert: no lock, no heartbeat/state/alert write.
+        _emit_summary(out, s, None)
         return 0
 
     # Apply gate: --apply is inert until the policy acknowledgement is given.
@@ -1742,7 +1744,8 @@ def main(argv=None, out=print):
         _emit(out, "apply_gate", state="blocked",
               reason=gate_info.get("apply_gate_reason"),
               env=gate_info.get("apply_gate_source"))
-        _emit_summary(out, s, args.heartbeat)
+        # Blocked apply is inert: no lock, no state/heartbeat write.
+        _emit_summary(out, s, None)
         return 2
 
     # Concurrency lock: lock-held yields without touching roots.

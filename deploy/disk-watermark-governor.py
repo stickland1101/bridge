@@ -1,12 +1,15 @@
 #!/usr/bin/python3
-"""Disk watermark governor: auto archive round <9.5 GiB, alert <8.5 GiB.
+"""Disk watermark governor: alert and delegate <8.5 GiB / <9.5 GiB.
+
+Single-writer convergence (2026-12-22): this governor no longer launches
+legacy session-archive-retention.py --apply or tmp-build-artifact-retention.py
+--apply children. deploy/disk-retention.py is the sole destructive retention
+owner; this process only observes free space, records delegated state and
+writes lane-inbox alert/recovery events.
 
 Triggers (strictly less-than, CLI > env > defaults):
-  * free < 9.5 GiB  -> run deploy/session-archive-retention.py --apply once,
-    protected by a per-state cooldown (default 3600s) to avoid hammering;
-    when --tmp-artifacts-root is configured, also run
-    deploy/tmp-build-artifact-retention.py --apply for hash-suffixed deploy
-    binaries in that flat root (same cooldown; dry-run remains no-op);
+  * free < 9.5 GiB  -> record delegated-to-disk-retention status once per
+    cooldown (default 3600s); zero child processes, zero deletions;
   * free < 8.5 GiB  -> write a lane-inbox style alert event to
     <lane-inbox-root>/disk-watermark-alerts/<seq>-blocked-<ts>.json
     (same v1 format as lane_notify), throttled by alert cooldown; the JSON
@@ -15,13 +18,14 @@ Triggers (strictly less-than, CLI > env > defaults):
   * disk free unknown / probe error -> no action, no alert (fail-safe).
 
 Escape switch: BRIDGE_DISK_GOVERNOR_DISABLED=1|true|yes|on or --disabled
-stops everything (no archive, no alert, no state writes; exit 0). The
-archive child also honors BRIDGE_SESSION_ARCHIVE_DISABLED.
+stops everything (no delegated state, no alert, no state writes; exit 0).
 
 Testing/injection: --disk-free-bytes N or --disk-free-gib X.X overrides
-statvfs for deterministic smoke runs.
+statvfs for deterministic smoke runs. Legacy --archive-script /
+--tmp-artifacts-* flags are still accepted for CLI compatibility but are
+inert: no child is executed.
 
-Exit codes: 0 ok/disabled/skipped/unknown, 2 bad args, 3 archive child failed.
+Exit codes: 0 ok/disabled/skipped/unknown, 2 bad args.
 """
 import argparse
 import datetime as dt
@@ -30,7 +34,6 @@ import json
 import os
 import re
 import socket
-import subprocess
 import sys
 import time
 
@@ -476,49 +479,11 @@ def main(argv=None, out=print):
             if args.tmp_artifacts_root:
                 tmp_retention_skipped = "cooldown"
         else:
-            retention_skipped = ""
-            retention_ran = True
-            cmd = [sys.executable, args.archive_script, "--apply"]
-            if args.transcripts_root:
-                cmd += ["--transcripts-root", args.transcripts_root]
-            if args.pi_root:
-                cmd += ["--pi-root", args.pi_root]
-            if args.archive_index:
-                cmd += ["--index", args.archive_index]
-            if args.archive_settle_seconds is not None:
-                cmd += ["--settle-seconds", str(args.archive_settle_seconds)]
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True,
-                                      timeout=300, check=False)
-                retention_rc = proc.returncode
-                retention_stdout_tail = (proc.stdout or "")[-4000:]
-                retention_stderr_tail = (proc.stderr or "")[-4000:]
-            except Exception as exc:
-                retention_rc = 126
-                retention_stderr_tail = str(exc)
+            # Single-writer convergence: never launch legacy destructive
+            # children here; unified disk-retention applies policy/caps/gates.
+            retention_skipped = "delegated-to-disk-retention"
             if args.tmp_artifacts_root:
-                tmp_retention_skipped = ""
-                tmp_retention_ran = True
-                tmp_cmd = [sys.executable, args.tmp_artifacts_script,
-                           "--root", args.tmp_artifacts_root, "--apply"]
-                if args.tmp_artifacts_min_age_hours is not None:
-                    tmp_cmd += ["--min-age-hours",
-                                str(args.tmp_artifacts_min_age_hours)]
-                if args.tmp_artifacts_keep is not None:
-                    tmp_cmd += ["--keep", str(args.tmp_artifacts_keep)]
-                if args.tmp_artifacts_deploy_state:
-                    tmp_cmd += ["--deploy-state",
-                                args.tmp_artifacts_deploy_state]
-                try:
-                    tmp_proc = subprocess.run(
-                        tmp_cmd, capture_output=True, text=True,
-                        timeout=120, check=False)
-                    tmp_retention_rc = tmp_proc.returncode
-                    tmp_retention_stdout_tail = (tmp_proc.stdout or "")[-4000:]
-                    tmp_retention_stderr_tail = (tmp_proc.stderr or "")[-4000:]
-                except Exception as exc:
-                    tmp_retention_rc = 126
-                    tmp_retention_stderr_tail = str(exc)
+                tmp_retention_skipped = "delegated-to-disk-retention"
             state["last_run_at"] = now
 
     alert_written = False
@@ -716,9 +681,6 @@ def main(argv=None, out=print):
            str(status["alert_fallback"]).lower(), args.state,
            str(tmp_retention_ran).lower(),
            "none" if tmp_retention_rc is None else tmp_retention_rc))
-    if ((retention_ran and retention_rc not in (0, None))
-            or (tmp_retention_ran and tmp_retention_rc not in (0, None))):
-        return 3
     return 0
 
 

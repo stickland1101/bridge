@@ -1,15 +1,14 @@
 [Unit]
-Description=bridge disk watermark governor (auto archive <9.5 GiB, lane alert <8.5 GiB)
+Description=bridge disk watermark governor (alert-only; reclamation delegated to disk-retention)
 Documentation=https://github.com/stickland1101/bridge
 After=local-fs.target
 
 [Service]
 Type=oneshot
-# 磁盘水位触发：可用 <9.5 GiB 自动跑一轮 session-archive-retention.py --apply
-# 并清理 /tmp 中哈希后缀的可再生部署二进制（--tmp-artifacts-root /tmp），
-# 带冷却，默认 3600s；<8.5 GiB 向 lane-inbox 写 blocked 告警事件并更新
-# status JSON（inbox 写失败回退 status-file 通道）。阈值/冷却可经
-# EnvironmentFile 或 Environment=BRIDGE_DISK_GOVERNOR_* 覆盖。
+# 磁盘水位告警：<9.5 GiB 记录 delegated 状态（不再调用旧 archive/tmp --apply
+# 子模块；回收由统一 disk-retention 负责），带冷却默认 3600s；<8.5 GiB 向
+# lane-inbox 写 blocked 告警事件并更新 status JSON（inbox 写失败回退
+# status-file 通道）。阈值/冷却可经 EnvironmentFile/Environment 覆盖。
 # 逃生开关：Environment=BRIDGE_DISK_GOVERNOR_DISABLED=1（零写入退出）。
 ExecStart=/usr/bin/python3 %h/bridge/deploy/disk-watermark-governor.py --tmp-artifacts-root /tmp
 Nice=10

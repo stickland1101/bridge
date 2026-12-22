@@ -39,6 +39,23 @@ def service_argv():
     raise AssertionError("no ExecStart in %s" % SERVICE)
 
 
+def dry_run_argv(argv):
+    """Strip apply gate flags so the same entrypoint runs as dry-run preview."""
+    out = []
+    skip = False
+    for arg in argv:
+        if skip:
+            skip = False
+            continue
+        if arg == "--apply-ack":
+            skip = True
+            continue
+        if arg.startswith("--apply-ack=") or arg == "--apply":
+            continue
+        out.append(arg)
+    return out
+
+
 def cron_argv(path=CRON):
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
@@ -98,13 +115,15 @@ class DiskRetentionWiringTest(unittest.TestCase):
         self.assertEqual(doc.get("marker"), "DISK-WATERMARK-CRITICAL-ALERT")
         return proc, s
 
-    def test_owner_and_cron_entrypoints_are_the_same_dry_run_tool(self):
+    def test_owner_and_cron_entrypoints_are_the_same_apply_tool(self):
         svc = service_argv()
         cron = cron_argv()
         for argv in (svc, cron):
             self.assertEqual(Path(argv[1]).resolve(), TOOL.resolve(), argv)
-            self.assertNotIn("--apply", argv)
-            self.assertNotIn("--apply-ack", argv)
+            self.assertIn("--apply", argv)
+            ack_idx = argv.index("--apply-ack")
+            self.assertEqual(argv[ack_idx + 1], APPLY_ACK)
+            self.assertIn("--heartbeat", argv)
         self.assertEqual(Path(svc[0]).name, "python3")
         self.assertIn("Unit=bridge-disk-retention.service",
                       TIMER.read_text(encoding="utf-8"))
@@ -112,11 +131,52 @@ class DiskRetentionWiringTest(unittest.TestCase):
     def test_each_entrypoint_really_starts_in_isolated_state(self):
         for label, argv in (("systemd", service_argv()), ("cron", cron_argv())):
             with self.subTest(label), tempfile.TemporaryDirectory() as td:
-                proc, s = self.run_entrypoint(argv, Path(td))
+                proc, s = self.run_entrypoint(dry_run_argv(argv), Path(td))
                 self.assertEqual(s.get("alert_lane_id"),
                                  "disk-watermark-alerts")
                 self.assertEqual(s.get("alert_skipped"), "")
                 self.assertEqual(proc.returncode, 0)
+
+    def test_apply_entrypoints_escape_switch_halts_zero_writes(self):
+        ack = APPLY_ACK
+        for label, argv in (("systemd", service_argv()), ("cron", cron_argv())):
+            with self.subTest(label), tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                home = tmp / "home"
+                home.mkdir()
+                env = dict(os.environ)
+                env.update({"HOME": str(home), "TMPDIR": str(tmp / "tmpdir"),
+                            "BRIDGE_DISK_RETENTION_DISABLED": "1"})
+                (tmp / "tmpdir").mkdir()
+                args = [a.replace("%h", str(home)).replace("/home/collin", str(home))
+                        for a in argv] + [
+                    "--root", str(tmp / "missing-tree"),
+                    "--index", str(tmp / "index.jsonl"),
+                    "--lock", str(tmp / "lock"),
+                    "--state", str(tmp / "state.json"),
+                    "--disk-free-bytes", "0",
+                    "--lane-inbox-root", str(tmp / "lane-inbox"),
+                ]
+                proc = subprocess.run(args, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True,
+                                      env=env, check=False)
+                events = [json.loads(l) for l in proc.stdout.splitlines()
+                          if l.startswith("{")]
+                summaries = [e for e in events if e.get("event") == "summary"]
+                self.assertTrue(summaries, proc.stdout + proc.stderr)
+                s = summaries[-1]
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(s.get("mode"), "dry-run")
+                self.assertEqual(s.get("escape"), "on")
+                self.assertTrue(s.get("halted"), s)
+                self.assertEqual(s.get("reclaimed_bytes"), 0)
+                self.assertFalse((tmp / "missing-tree").exists())
+                self.assertFalse((tmp / "lock").exists())
+                self.assertFalse((tmp / "state.json").exists())
+                self.assertFalse((tmp / "lane-inbox").exists())
+                self.assertFalse(
+                    (home / ".local/state/bridge/disk-retention-heartbeat.json").exists(),
+                    "escape switch must not write heartbeat")
 
 
     def test_installed_apply_owner_reclaims_synthetic_tree_and_records_watermark(self):

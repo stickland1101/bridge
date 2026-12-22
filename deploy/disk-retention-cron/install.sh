@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Idempotent installer for the unified disk-retention cron wiring
-# (deploy/cron/bridge-disk-retention.cron, dry-run by default).
+# Idempotent installer for the unified disk-retention cron/systemd wiring
+# (checked-in source carries the active apply schedule; installer/CLI default
+# remains safe dry-run and swaps in the commented dry-run preview line).
 #
 # Usage:
 #   sudo bash deploy/disk-retention-cron/install.sh --enable
@@ -29,10 +30,11 @@
 # enable, read-only check (rejects an active --apply), status and disable.
 #
 # Only the single managed target is touched (<cron-dir>/bridge-disk-retention,
-# or --cron-file FILE). Re-running --enable atomically overwrites that target
-# with the checked-in dry-run content, so there is never a duplicate schedule
-# line or implicit --apply activation. --dry-run makes no filesystem changes.
-# --check is read-only: target must match the checked-in source (still dry-run)
+# --cron-file FILE, or --systemd-dir owner units). Re-running --enable without
+# --apply atomically renders the dry-run preview line (no --apply), so there is
+# never a duplicate schedule line or implicit --apply activation. --dry-run
+# makes no filesystem changes. --check is read-only: target must match the
+# expected rendering (dry-run by default; --apply --apply-ack for apply mode)
 # and, unless --no-smoke is given, runs the policy tool against a temp missing
 # root with injected disk-full bytes to prove rc=0 dry-run reporting + metadata.
 set -euo pipefail
@@ -146,6 +148,18 @@ def schedule(line):
     return "=" not in stripped.split(None, 1)[0]
 
 
+def commented_schedule(line):
+    m = re.match(r"^\s*#\s*(.*)$", line)
+    if not m:
+        return ""
+    cand = m.group(1).strip()
+    fields = cand.split()
+    # 5 schedule fields + user + command; avoid matching prose comments.
+    if len(fields) < 7 or "=" in fields[0]:
+        return ""
+    return cand
+
+
 active = [i for i, line in enumerate(lines) if schedule(line)]
 if len(active) != 1:
     print("cron 源必须恰好 1 条活跃调度行，实际 %d" % len(active),
@@ -153,27 +167,45 @@ if len(active) != 1:
     sys.exit(1)
 target = active[0]
 line = lines[target]
+if mode not in ("dry-run", "apply"):
+    sys.exit(2)
+
+
+def find_commented(want_apply):
+    out = []
+    for j, value in enumerate(lines):
+        if j == target:
+            continue
+        cand = commented_schedule(value)
+        if not cand or "disk-retention.py" not in cand:
+            continue
+        if ("--apply" in cand) == want_apply:
+            out.append((j, cand))
+    return out
+
+
 if mode == "dry-run":
     if "--apply" in line:
-        print("cron 源活跃行已含 --apply；dry-run 模式拒绝", file=sys.stderr)
-        sys.exit(1)
+        cand = find_commented(False)
+        if not cand:
+            print("cron 源没有可回退的 dry-run 行", file=sys.stderr)
+            sys.exit(1)
+        lines[target] = "# " + line
+        target, line = cand[0]
+        lines[target] = line
 elif mode == "apply":
     if "--apply" not in line:
-        cand = [j for j, value in enumerate(lines)
-                if value.lstrip().startswith("#") and "--apply" in value
-                and "disk-retention.py" in value]
+        cand = find_commented(True)
         if not cand:
             print("cron 源没有可启用的 --apply 行", file=sys.stderr)
             sys.exit(1)
         lines[target] = "# " + line
-        target = cand[0]
-        line = lines[target].lstrip()[1:].lstrip()
+        target, line = cand[0]
+        lines[target] = line
     line = re.sub(r"--apply-ack\s+\S+", "--apply-ack " + ack, line)
     if "--apply-ack" not in line:
         line = line.replace("--apply", "--apply --apply-ack " + ack, 1)
     lines[target] = line
-else:
-    sys.exit(2)
 sys.stdout.write("\n".join(lines) + "\n")
 PY
 }
@@ -331,28 +363,76 @@ systemd_src() { echo "$HERE/../systemd/$1"; }
 systemd_render_service() {
   local mode=$1 ack=$2 src
   src=$(systemd_src bridge-disk-retention.service)
-  if [ "$mode" = apply ]; then
-    awk -v ack="$ack" '
-      /^ExecStart=/ {
-        if ($0 !~ /--apply/) $0 = $0 " --apply --apply-ack " ack
-        else sub(/--apply-ack [^ ]+/, "--apply-ack " ack)
-      }
-      { print }
-    ' "$src"
-  else
-    cat "$src"
-  fi
+  python3 - "$src" "$mode" "$ack" <<'PY'
+import re
+import sys
+
+src, mode, ack = sys.argv[1:4]
+lines = open(src, encoding="utf-8").read().splitlines()
+active = [i for i, line in enumerate(lines) if line.startswith("ExecStart=")]
+if len(active) != 1:
+    print("systemd 源必须恰好 1 条 ExecStart=", file=sys.stderr)
+    sys.exit(1)
+if mode not in ("dry-run", "apply"):
+    sys.exit(2)
+target = active[0]
+line = lines[target]
+
+
+def commented_exec():
+    out = []
+    for j, value in enumerate(lines):
+        if j == target:
+            continue
+        m = re.match(r"^\s*#\s*ExecStart=(.*)$", value)
+        if m:
+            out.append((j, "ExecStart=" + m.group(1).strip()))
+    return out
+
+
+if mode == "dry-run":
+    if "--apply" in line:
+        cand = [x for x in commented_exec() if "--apply" not in x[1]]
+        if not cand:
+            print("systemd 源没有可回退的 dry-run ExecStart", file=sys.stderr)
+            sys.exit(1)
+        lines[target] = "# " + line
+        target, line = cand[0]
+        lines[target] = line
+elif mode == "apply":
+    if "--apply" not in line:
+        cand = [x for x in commented_exec() if "--apply" in x[1]
+                and "disk-retention.py" in x[1]]
+        if not cand:
+            print("systemd 源没有可启用的 --apply ExecStart",
+                  file=sys.stderr)
+            sys.exit(1)
+        lines[target] = "# " + line
+        target, line = cand[0]
+        lines[target] = line
+    line = re.sub(r"--apply-ack\s+\S+", "--apply-ack " + ack, line)
+    if "--apply-ack" not in line:
+        line = line.replace("--apply", "--apply --apply-ack " + ack, 1)
+    lines[target] = line
+sys.stdout.write("\n".join(lines) + "\n")
+PY
 }
 
 systemd_enable() {
-  local u src dst state tmp content
+  local u src dst state tmp content mode ack
+  mode=dry-run
+  [ "$APPLY" = 1 ] && mode=apply
+  if [ "$mode" = apply ]; then
+    require_apply_ack
+  fi
+  ack=${APPLY_ACK:-$(policy_ack)}
   for u in $SYSTEMD_UNITS; do
     src=$(systemd_src "$u")
     dst="$SYSTEMD_DIR/$u"
     [ -r "$src" ] || { echo "找不到 systemd 源文件: $src" >&2; exit 1; }
     content=$(cat "$src")
-    if [ "$u" = bridge-disk-retention.service ] && [ "$APPLY" = 1 ]; then
-      content=$(systemd_render_service apply "$APPLY_ACK")
+    if [ "$u" = bridge-disk-retention.service ]; then
+      content=$(systemd_render_service "$mode" "$ack") || exit 1
     fi
     if [ "$DRY_RUN" = 1 ]; then
       if [ -f "$dst" ]; then
@@ -360,7 +440,7 @@ systemd_enable() {
       else
         state=create
       fi
-      echo "[dry-run] would $state: $dst"
+      echo "[dry-run] would $state: $dst（模式 $mode）"
       continue
     fi
     install -d -m 0755 "$SYSTEMD_DIR"
@@ -407,20 +487,25 @@ systemd_disable() {
 }
 
 systemd_status() {
-  local u src dst expected
+  local u src dst expected mode line ack
   for u in $SYSTEMD_UNITS; do
     src=$(systemd_src "$u")
     dst="$SYSTEMD_DIR/$u"
     expected=$src
-    if [ "$u" = bridge-disk-retention.service ] \
-        && grep -qE '^ExecStart=.*--apply' "$dst" 2>/dev/null; then
-      expected=$(systemd_render_service apply "$(sed -n 's/.*--apply-ack \([^ ]*\).*/\1/p' "$dst" | tail -1)")
+    if [ "$u" = bridge-disk-retention.service ] && [ -f "$dst" ]; then
+      line=$(grep -E '^ExecStart=' "$dst" | tail -1 || true)
+      mode=dry-run
+      case "$line" in *--apply*) mode=apply ;; esac
+      ack=$(printf '%s\n' "$line" | sed -n 's/.*--apply-ack[ =]\([^ ]*\).*/\1/p')
+      expected=$(systemd_render_service "$mode" "$ack" 2>/dev/null) || expected=""
     fi
     if [ -f "$dst" ]; then
-      if [ "$expected" = "$src" ] && cmp -s "$src" "$dst"; then
-        echo "installed: $dst（与仓库源一致）"
-      elif [ "$expected" != "$src" ] && [ "$(cat "$dst")" = "$expected" ]; then
-        echo "installed: $dst（apply 模式）"
+      if [ -n "$expected" ] && [ "$(cat "$dst")" = "$expected" ]; then
+        if [ "$u" = bridge-disk-retention.service ]; then
+          echo "installed: $dst（${mode} 模式，与期望一致）"
+        else
+          echo "installed: $dst（与期望一致）"
+        fi
       else
         echo "drift: $dst（重跑 --enable 覆盖）"
       fi

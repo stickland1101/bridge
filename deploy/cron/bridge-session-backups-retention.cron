@@ -1,5 +1,7 @@
 # /etc/cron.d/bridge-session-backups-retention
 #
+# RETIRED (2026-12-22): destructive --apply schedule removed; unified
+# deploy/disk-retention.py is the sole destructive writer.
 # Session-backup snapshot retention for the control plane (writer lives in
 # colab-lab/harness/session_backup_cron.sh, default root
 # ~/.local/state/colab-lab/session-backups). systemd alternative:
@@ -30,4 +32,4 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""
 
 # Offset 7 minutes after the writer's */30 schedule to avoid overlapping.
-7,37 * * * * root /usr/bin/python3 /home/collin/bridge/deploy/session-backups-retention.py --root /home/collin/.local/state/colab-lab/session-backups --apply >> /var/log/bridge-session-backups-retention.log 2>&1
+# RETIRED destructive schedule: 7,37 * * * * root /usr/bin/python3 /home/collin/bridge/deploy/session-backups-retention.py --root /home/collin/.local/state/colab-lab/session-backups --apply >> /var/log/bridge-session-backups-retention.log 2>&1
