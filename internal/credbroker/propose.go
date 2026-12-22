@@ -1,6 +1,7 @@
 package credbroker
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -229,13 +230,23 @@ func (p *ProposeBranchDelete) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return ahead, behind, nil
 	}
 
+	events := map[string]branchdelete.EventState{}
+	if reader, ok := p.store.(interface {
+		LatestEvents(context.Context, string) (map[string]branchdelete.EventState, error)
+	}); ok {
+		events, err = reader.LatestEvents(ctx, repoRef)
+		if err != nil {
+			p.deny(w, &Denial{Code: CodeUpstreamError, Scope: targetRef, Hint: "branch event history unavailable; refusing to judge recreates blindly"}, "latest-events")
+			return
+		}
+	}
 	manifest := branchdelete.BuildManifest(branchdelete.Options{
 		Repo:       repoRef,
 		TargetRef:  targetRef,
 		TargetHead: targetHead,
 		Remote:     "origin",
 		Now:        p.now().UTC(),
-		Events:     map[string]branchdelete.EventState{},
+		Events:     events,
 		Compare:    compare,
 	}, inputs)
 	manifest.KillSwitch = true

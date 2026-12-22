@@ -104,6 +104,27 @@ func (s *SQLStore) SaveManifest(ctx context.Context, m Manifest) error {
 			createdMS, expiresMS, string(raw)); err != nil {
 			return fmt.Errorf("manifest store: insert %s %s: %w", m.ManifestID, c.Branch, err)
 		}
+		// The proposal is itself a broker observation. It is written in the
+		// same transaction so a manifest never exists without its event.
+		ev := BranchEvent{
+			Repo: m.Repo, Branch: c.Branch, Ref: c.Ref, Head: c.ExpectedHead,
+			Kind: KindPropose, Source: SourceBroker,
+			ExternalID: m.ManifestID + ":" + c.Branch,
+			ObservedAt: created,
+			PayloadJSON: marshalPayload(map[string]any{
+				"manifest_id": m.ManifestID, "execute": false, "tier": c.Tier,
+			}),
+		}
+		ev.IdempotencyKey = EventKey(ev)
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO branch_events
+			 (repo, branch, ref, head, kind, source, external_id, idempotency_key,
+			  observed_at_ms, payload_json, created_at_ms)
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			ev.Repo, ev.Branch, ev.Ref, ev.Head, ev.Kind, ev.Source, ev.ExternalID,
+			ev.IdempotencyKey, ev.ObservedAt.UnixMilli(), ev.PayloadJSON, now.UnixMilli()); err != nil {
+			return fmt.Errorf("manifest store: propose event %s %s: %w", m.ManifestID, c.Branch, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("manifest store: commit: %w", err)

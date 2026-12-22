@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/stickland1101/bridge/internal/branchcleanup"
+	"github.com/stickland1101/bridge/internal/branchdelete"
+	"github.com/stickland1101/bridge/internal/bridgedb"
 )
 
 // cmdBranch implements the merge branch toolchain:
@@ -38,6 +42,10 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchCleanupMain(args[1:], stdout, stderr)
 	case "precheck":
 		return branchPrecheckMain(args[1:], stdout, stderr)
+	case "event":
+		return branchEventMain(args[1:], stdout, stderr)
+	case "poll":
+		return branchPollMain(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -166,6 +174,155 @@ func branchPrecheckMain(args []string, stdout, stderr io.Writer) int {
 	return res.ExitCode()
 }
 
+// openBranchDeleteStore opens the unified DB for branch_events. An explicit
+// -db wins; otherwise BRIDGE_DB must point at the database. No schema is
+// created outside bridgedb migrations.
+func openBranchDeleteStore(dbPath string) (*branchdelete.SQLStore, func(), error) {
+	dbPath = strings.TrimSpace(dbPath)
+	if dbPath == "" {
+		dbPath = strings.TrimSpace(os.Getenv("BRIDGE_DB"))
+	}
+	if dbPath == "" {
+		return nil, nil, fmt.Errorf("branch events need -db PATH or BRIDGE_DB")
+	}
+	store, err := bridgedb.Open(context.Background(), bridgedb.Options{Path: dbPath, Role: "branch-delete"})
+	if err != nil {
+		return nil, nil, err
+	}
+	return branchdelete.NewSQLStore(store.SQL()), func() { _ = store.Close() }, nil
+}
+
+func branchEventMain(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("branch event", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dbPath := fs.String("db", "", "unified bridge.db path (default BRIDGE_DB)")
+	repo := fs.String("repo", "", "repository identity, e.g. owner/repo.git")
+	branch := fs.String("branch", "", "branch name or refs/heads/...")
+	head := fs.String("head", "", "observed head object id")
+	kind := fs.String("kind", "", "create|delete|recreate|propose")
+	source := fs.String("source", "", "webhook|poll|broker")
+	externalID := fs.String("external-id", "", "provider delivery id for exactly-once retries")
+	observed := fs.String("observed-at", "", "RFC3339 observation time (default now)")
+	payload := fs.String("payload", "", "small JSON payload to retain")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 || strings.TrimSpace(*repo) == "" || strings.TrimSpace(*branch) == "" {
+		fmt.Fprintln(stderr, "branch event requires -repo REPO -branch BRANCH [-kind ...]")
+		branchUsage(stderr)
+		return 2
+	}
+	if strings.TrimSpace(*kind) == "" || strings.TrimSpace(*source) == "" {
+		fmt.Fprintln(stderr, "branch event requires -kind and -source")
+		return 2
+	}
+	when := time.Now().UTC()
+	if *observed != "" {
+		parsed, err := time.Parse(time.RFC3339, *observed)
+		if err != nil {
+			fmt.Fprintf(stderr, "branch event: bad -observed-at: %v\n", err)
+			return 2
+		}
+		when = parsed.UTC()
+	}
+	store, closeStore, err := openBranchDeleteStore(*dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "branch event: %v\n", err)
+		return 1
+	}
+	defer closeStore()
+	rec, err := store.RecordEvent(context.Background(), branchdelete.BranchEvent{
+		Repo: *repo, Branch: *branch, Head: *head, Kind: *kind, Source: *source,
+		ExternalID: *externalID, ObservedAt: when, PayloadJSON: *payload,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "branch event: %v\n", err)
+		return 1
+	}
+	if *jsonOut {
+		writeJSON(stdout, rec)
+	} else {
+		fmt.Fprintf(stdout, "inserted: %v\nkind: %s\nbranch: %s\nhead: %s\ninvalidated_manifests: %d\n",
+			rec.Inserted, rec.Event.Kind, rec.Event.Branch, rec.Event.Head, rec.InvalidatedManifests)
+	}
+	return 0
+}
+
+func branchPollMain(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("branch poll", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dbPath := fs.String("db", "", "unified bridge.db path (default BRIDGE_DB)")
+	dir := fs.String("dir", ".", "git checkout directory")
+	remote := fs.String("remote", "origin", "git remote name (never a hard-coded github URL)")
+	repo := fs.String("repo", "", "repository identity (default: remote URL)")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+	repoName := strings.TrimSpace(*repo)
+	if repoName == "" {
+		out, err := exec.Command("git", "-C", *dir, "remote", "get-url", *remote).Output()
+		if err != nil {
+			fmt.Fprintf(stderr, "branch poll: cannot resolve -repo from remote %s: %v\n", *remote, err)
+			return 1
+		}
+		repoName = strings.TrimSpace(string(out))
+	}
+	out, err := exec.Command("git", "-C", *dir, "ls-remote", "--heads", *remote).Output()
+	if err != nil {
+		fmt.Fprintf(stderr, "branch poll: ls-remote failed (UNKNOWN, not empty): %v\n", err)
+		return 1
+	}
+	live := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 {
+			live[f[1]] = f[0]
+		}
+	}
+	store, closeStore, err := openBranchDeleteStore(*dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "branch poll: %v\n", err)
+		return 1
+	}
+	defer closeStore()
+	ctx := context.Background()
+	latest, err := store.LatestEvents(ctx, repoName)
+	if err != nil {
+		fmt.Fprintf(stderr, "branch poll: %v\n", err)
+		return 1
+	}
+	events := branchdelete.DiffLiveHeads(repoName, live, latest, time.Now().UTC())
+	inserted := 0
+	var invalidated int64
+	for _, ev := range events {
+		rec, err := store.RecordEvent(ctx, ev)
+		if err != nil {
+			fmt.Fprintf(stderr, "branch poll: record %s: %v\n", ev.Branch, err)
+			return 1
+		}
+		if rec.Inserted {
+			inserted++
+		}
+		invalidated += rec.InvalidatedManifests
+	}
+	if *jsonOut {
+		writeJSON(stdout, map[string]any{
+			"repo": repoName, "live_branches": len(live), "diff_events": len(events),
+			"inserted": inserted, "invalidated_manifests": invalidated,
+		})
+	} else {
+		fmt.Fprintf(stdout, "repo: %s\nlive_branches: %d\ndiff_events: %d\ninserted: %d\ninvalidated_manifests: %d\n",
+			repoName, len(live), len(events), inserted, invalidated)
+	}
+	return 0
+}
+
 func printBranchPrecheck(w io.Writer, res branchcleanup.PrecheckResult) {
 	fmt.Fprintf(w, "status: %s\n", res.Status)
 	fmt.Fprintf(w, "remote: %s\n", res.Remote)
@@ -221,7 +378,7 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck> [flags]
+	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|event|poll> [flags]
 
 precheck（派发 merge lane 前，只读 ls-remote 核源支是否存在）:
   bridge branch precheck -dir DIR -source BRANCH[,BRANCH...]
@@ -248,6 +405,17 @@ flags:
   -merged-into REF     合入目标（默认 refs/heads/beta，可写 beta / origin/beta）
   -keep PATTERNS       额外保护分支（逗号分隔的名字/glob）
   -json                输出 JSON
+
+event（把 webhook/poll/broker 观测写入统一 DB 的 branch_events）:
+  bridge branch event -repo REPO -branch BRANCH -kind create|delete|recreate|propose
+                       -source webhook|poll|broker [-head SHA] [-external-id ID]
+                       [-observed-at RFC3339] [-payload JSON] [-db PATH] [-json]
+  幂等键由 (repo, branch, kind, head, source, external-id) 决定；同名 delete 后再
+  create 归一为 recreate，并把该支旧 shadow manifest 置为 invalid。
+
+poll（一次 ls-remote 快照 -> diff -> branch_events）:
+  bridge branch poll [-dir DIR] [-remote origin] [-repo REPO] [-db PATH] [-json]
+  只读 ls-remote；ls-remote 失败按 UNKNOWN 退出 1，绝不当作“所有支已删除”。
 
 退出码:
   0  已删除或本来就不存在，ls-remote 复核通过
