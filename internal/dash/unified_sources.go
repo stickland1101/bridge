@@ -1,7 +1,7 @@
 package dash
 
 // Unified DB readers for dash data sources (components, leases, sessions,
-// events, lane_queue). Reads are explicit (BridgeDBPath + BRIDGE_DB_READ),
+// events, lane_queue, branch_metrics). Reads are explicit (BridgeDBPath + BRIDGE_DB_READ),
 // passive-SQLite safe, and treat missing/never-observed data as no_data rather
 // than a synthetic zero.
 
