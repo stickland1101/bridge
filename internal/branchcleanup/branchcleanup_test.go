@@ -302,6 +302,158 @@ func TestCleanupDeleteFailureOtherThanDeniedIsBlocking(t *testing.T) {
 	}
 }
 
+func TestCleanupRetriesTransientHTTP502OnceAfterTipCheck(t *testing.T) {
+	oldBackoff := transientRetryBackoff
+	transientRetryBackoff = 0
+	t.Cleanup(func() { transientRetryBackoff = oldBackoff })
+
+	r := &fakeRunner{t: t, steps: []fakeStep{
+		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
+		ok(""),
+		step(CmdResult{ExitCode: 128, Stderr: "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\nsend-pack: unexpected disconnect while reading sideband packet\n"}),
+		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok("deleted after retry"),
+		ok(""),
+	}}
+	res, err := Cleanup(context.Background(), Options{
+		Dir: "/work/repo", SourceBranch: "fix/topic", IntegrationRef: "beta", Runner: r,
+	})
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if res.Status != StatusDeleted || !res.OK || !res.Deleted || !res.VerifiedAbsent {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if len(r.calls) != 7 {
+		t.Fatalf("calls = %d, want 7: %+v", len(r.calls), r.calls)
+	}
+	if got := strings.Join(r.calls[3].args, " "); got != "push origin --delete refs/heads/fix/topic" {
+		t.Fatalf("first delete call = %q", got)
+	}
+	if got := strings.Join(r.calls[5].args, " "); got != "push origin --delete refs/heads/fix/topic" {
+		t.Fatalf("retry delete call = %q", got)
+	}
+	for _, c := range []fakeCall{r.calls[3], r.calls[5]} {
+		for _, a := range c.args {
+			if a == "--force" || a == "-f" || strings.HasPrefix(a, "+") {
+				t.Fatalf("transient retry must never force: %v", c.args)
+			}
+		}
+	}
+}
+
+func TestCleanupTransient502ButRemoteAbsentIsVerifiedDeleted(t *testing.T) {
+	oldBackoff := transientRetryBackoff
+	transientRetryBackoff = 0
+	t.Cleanup(func() { transientRetryBackoff = oldBackoff })
+
+	r := &fakeRunner{t: t, steps: []fakeStep{
+		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
+		ok(""),
+		step(CmdResult{ExitCode: 128, Stderr: "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502"}),
+		ok(""),
+	}}
+	res, err := Cleanup(context.Background(), Options{
+		Dir: "/work/repo", SourceBranch: "fix/topic", IntegrationRef: "beta", Runner: r,
+	})
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if res.Status != StatusDeleted || !res.OK || !res.Deleted || !res.VerifiedAbsent {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if len(r.calls) != 5 {
+		t.Fatalf("calls = %d, want 5 (no retry after remote is already absent): %+v", len(r.calls), r.calls)
+	}
+}
+
+func TestCleanupRetriesTransientHTTP502OnlyOnce(t *testing.T) {
+	oldBackoff := transientRetryBackoff
+	transientRetryBackoff = 0
+	t.Cleanup(func() { transientRetryBackoff = oldBackoff })
+
+	transientFail := step(CmdResult{ExitCode: 128, Stderr: "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502"})
+	r := &fakeRunner{t: t, steps: []fakeStep{
+		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
+		ok(""),
+		transientFail,
+		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		transientFail,
+		ok(lsLine(oidA, "refs/heads/fix/topic")),
+	}}
+	res, err := Cleanup(context.Background(), Options{
+		Dir: "/work/repo", SourceBranch: "fix/topic", IntegrationRef: "beta", Runner: r,
+	})
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if res.Status != StatusDeleteFailed || res.ExitCode() != ExitError {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if len(r.calls) != 7 {
+		t.Fatalf("calls = %d, want 7 (one retry only): %+v", len(r.calls), r.calls)
+	}
+}
+
+func TestCleanupTransientRetryStopsWhenTipChanged(t *testing.T) {
+	oldBackoff := transientRetryBackoff
+	transientRetryBackoff = 0
+	t.Cleanup(func() { transientRetryBackoff = oldBackoff })
+
+	r := &fakeRunner{t: t, steps: []fakeStep{
+		ok(lsLine(oidA, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/beta")),
+		ok(""),
+		step(CmdResult{ExitCode: 128, Stderr: "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502"}),
+		ok(lsLine(oidB, "refs/heads/fix/topic")),
+		ok(lsLine(oidB, "refs/heads/fix/topic")),
+	}}
+	res, err := Cleanup(context.Background(), Options{
+		Dir: "/work/repo", SourceBranch: "fix/topic", IntegrationRef: "beta", Runner: r,
+	})
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if res.Status != StatusDeleteFailed || res.ExitCode() != ExitError {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if len(r.calls) != 6 {
+		t.Fatalf("calls = %d, want 6 (no retry when post tip changed): %+v", len(r.calls), r.calls)
+	}
+	if got := strings.Join(r.calls[4].args, " "); !strings.HasPrefix(got, "ls-remote ") {
+		t.Fatalf("call 4 = %q, expected post-failure ls-remote, not delete retry", got)
+	}
+}
+
+func TestCleanupTransientFailureClassification(t *testing.T) {
+	for _, s := range []string{
+		"error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502",
+		"error: RPC failed; HTTP 520 curl 22 The requested URL returned error: 520",
+		"fatal: unable to access 'https://example/repo.git': The requested URL returned error: 522",
+		"fatal: unable to access 'https://example/repo.git': The requested URL returned error: 524",
+		"fatal: unable to access 'https://example/repo.git': The requested URL returned error: 429",
+		"error: RPC failed; curl 56 Recv failure: Connection reset by peer",
+		"send-pack: unexpected disconnect while reading sideband packet",
+	} {
+		if !isTransientDeleteFailure("", s, "") {
+			t.Errorf("expected transient classification for %q", s)
+		}
+	}
+	for _, s := range []string{
+		"fatal: unable to access 'https://example/repo.git': The requested URL returned error: 403",
+		"error: RPC failed; HTTP 400 curl 22 The requested URL returned error: 400\nsend-pack: unexpected disconnect while reading sideband packet",
+		"remote: protected-ref refs/heads/main",
+		"fatal: protocol error: bad line length character",
+	} {
+		if isTransientDeleteFailure("", s, "") {
+			t.Errorf("unexpected transient classification for %q", s)
+		}
+	}
+}
+
 func TestCleanupVerificationSeesBranchStillPresent(t *testing.T) {
 	r := &fakeRunner{t: t, steps: []fakeStep{
 		ok(lsLine(oidA, "refs/heads/fix/topic")),

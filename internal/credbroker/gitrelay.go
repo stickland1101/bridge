@@ -179,6 +179,16 @@ func (g *GitRelay) handleReceivePack(w http.ResponseWriter, r *http.Request, rt 
 		g.deny(w, cap, d, r)
 		return
 	}
+	// git remote-curl sends a flush-only pkt-line ("0000") as probe_rpc
+	// before the real receive-pack POST when the pack exceeds
+	// http.postBuffer (default 1 MiB), and shallow pushes can send the same
+	// flush-only probe first. It is not a ref command list: acknowledge it
+	// with an empty 200 result without forwarding or auditing a fake push.
+	if bytes.Equal(body, []byte("0000")) {
+		w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	cmds, packOff, d := parsePushCommands(body)
 	if d != nil {
 		d.Entry, d.Op = rt.entryName, OpPush

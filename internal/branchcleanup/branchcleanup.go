@@ -21,11 +21,22 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
 	DefaultRemote         = "origin"
 	DefaultIntegrationRef = "refs/heads/beta"
+)
+
+// transientRetryBackoff is the single bounded delay before retrying a delete
+// push whose failure is clearly transient (5xx/52x ingress or a dropped
+// sideband connection). Tests set it to zero.
+var transientRetryBackoff = time.Second
+
+var (
+	transientHTTPStatusRe = regexp.MustCompile(`(?i)(?:\bhttp(?:/\d(?:\.\d)?)?\s+|returned error:\s*|status(?: code)?\s*[:=]?\s*)(?:5\d\d|429)\b`)
+	permanentHTTPStatusRe = regexp.MustCompile(`(?i)(?:\bhttp(?:/\d(?:\.\d)?)?\s+|returned error:\s*|status(?: code)?\s*[:=]?\s*)4(?:0\d|1\d|2[0-8]|[3-9]\d)\b`)
 )
 
 // Cleanup statuses. They are written to JSON and are stable CLI output.
@@ -299,6 +310,38 @@ func Cleanup(ctx context.Context, opts Options) (Result, error) {
 	// Delete the remote ref. Explicit --delete, no --force and no :refspec.
 	del := runner.Run(ctx, opts.Dir, "push", opts.Remote, "--delete", sourceRef)
 	if del.ExitCode != 0 {
+		status, _ := classifyDeleteFailure(del.Stdout, del.Stderr, del.Err)
+		if status == StatusDeleteFailed && isTransientDeleteFailure(del.Stdout, del.Stderr, del.Err) {
+			// Broker/ingress 5xx or a dropped sideband connection can lose
+			// the response after the delete landed, or fail before it
+			// reached the ref. Re-read the live tip before one bounded retry:
+			// absent means the delete succeeded; a changed tip means someone
+			// else moved the branch and retrying would be unsafe.
+			post := runner.Run(ctx, opts.Dir, "ls-remote", "--heads", opts.Remote, sourceRef)
+			if post.ExitCode == 0 {
+				res.PostDeleteTip = parseLSRemoteTip(post.Stdout, sourceRef)
+				if res.PostDeleteTip == "" {
+					res.Status = StatusDeleted
+					res.OK = true
+					res.Deleted = true
+					res.VerifiedAbsent = true
+					res.DeleteOutput = sanitizeOutput(joinOutput(del))
+					res.ReportMarker = "BRANCH-DELETE-VERIFIED " + sourceRef
+					res.ReportAction = "record deletion and empty ls-remote verification in the merge report"
+					return res, nil
+				}
+				if res.PostDeleteTip == preTip {
+					if transientRetryBackoff > 0 && ctx.Err() == nil {
+						time.Sleep(transientRetryBackoff)
+					}
+					if ctx.Err() == nil {
+						del = runner.Run(ctx, opts.Dir, "push", opts.Remote, "--delete", sourceRef)
+					}
+				}
+			}
+		}
+	}
+	if del.ExitCode != 0 {
 		status, denial := classifyDeleteFailure(del.Stdout, del.Stderr, del.Err)
 		res.Status = status
 		res.DenialCode = denial
@@ -449,6 +492,36 @@ func parseLSRemoteTip(stdout, ref string) string {
 		}
 	}
 	return ""
+}
+
+// isTransientDeleteFailure classifies broker/ingress failures where the delete
+// may not have reached the ref (HTTP 5xx/52x, dropped sideband connection).
+// Callers must still re-check the remote tip before retrying and never retry a
+// permanent policy denial (403/protected-ref/delete-denied).
+func isTransientDeleteFailure(stdout, stderr, startErr string) bool {
+	s := strings.ToLower(strings.Join([]string{stdout, stderr, startErr}, "\n"))
+	// A deterministic 4xx (400/403) must never be retried even when git also
+	// prints a generic sideband disconnect after the HTTP error.
+	if permanentHTTPStatusRe.MatchString(s) {
+		return false
+	}
+	if transientHTTPStatusRe.MatchString(s) {
+		return true
+	}
+	for _, needle := range []string{
+		"send-pack: unexpected disconnect",
+		"rpc failed; curl 18",
+		"rpc failed; curl 28",
+		"rpc failed; curl 52",
+		"rpc failed; curl 55",
+		"rpc failed; curl 56",
+		"rpc failed; curl 92",
+	} {
+		if strings.Contains(s, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func classifyDeleteFailure(stdout, stderr, startErr string) (status, denial string) {

@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math/rand"
+	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
@@ -393,6 +396,53 @@ func (e *e2e) lastDeny() *Event {
 		}
 	}
 	return nil
+}
+
+func TestE2EReceivePackFlushProbeIsAcceptedWithoutAudit(t *testing.T) {
+	e := newE2E(t, defaultE2EGrants())
+	req, err := http.NewRequest(http.MethodPost, e.url+"/git-receive-pack", strings.NewReader("0000"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+e.token)
+	req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("flush-only receive-pack probe: status=%d body=%s", resp.StatusCode, body)
+	}
+	if evs := e.events(); len(evs) != 0 {
+		t.Fatalf("flush-only probe must not be audited as a push: %+v", evs)
+	}
+}
+
+func TestE2EPushAboveDefaultPostBuffer(t *testing.T) {
+	e := newE2E(t, defaultE2EGrants())
+	work := e.clone("work")
+	e.mustRun(work, "checkout", "-q", "-b", "fix/large-probe")
+	// Incompressible payload > default http.postBuffer (1 MiB). Git's
+	// remote-curl sends a body "0000" probe before the real receive-pack POST.
+	large := make([]byte, 2<<20)
+	if _, err := rand.New(rand.NewSource(7945)).Read(large); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "large.bin"), large, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.mustRun(work, "add", "large.bin")
+	e.mustRun(work, "commit", "-q", "-m", "large push probe")
+	want := strings.TrimSpace(mustStdout(t, work, e, "rev-parse", "HEAD"))
+	args := append(authArgs(e.token), "push", "-q", "origin", "HEAD:refs/heads/fix/large-probe")
+	if out, err := e.run(work, args...); err != nil {
+		t.Fatalf("large push above default http.postBuffer failed: %v\n%s", err, out)
+	}
+	if got := e.bareRev("refs/heads/fix/large-probe"); got != want {
+		t.Fatalf("upstream ref %s != local %s", got, want)
+	}
 }
 
 func TestE2ECloneFetchPushPartial(t *testing.T) {
