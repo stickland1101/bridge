@@ -208,7 +208,7 @@ func Reconcile(ctx context.Context, store *bridgedb.Store, opts Options) (Result
 			continue
 		}
 		res.Written++
-		res.Metrics = append(res.Metrics, MetricsFromRow(row))
+		res.Metrics = append(res.Metrics, Refresh(MetricsFromRow(row), now, opts.MaxAge))
 		if obs.Err != "" {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: ls-remote: %s", spec.Name, obs.Err))
 		}
