@@ -36,6 +36,12 @@ DEFAULT_MIN_DROP_PCT = 90.0
 DEFAULT_REBOUND_TOL_PCT = 10.0
 DEFAULT_REBOUND_ABS = 0.5
 SECRET_ENV_RE = re.compile(r"(TOKEN|SECRET|KEY|PASS)", re.I)
+EVIDENCE_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+EVIDENCE_BASELINES = {
+    "rate-limited": {"baseline_mib_per_min": BASELINE_LIMITED, "target_mib_per_min": 9.6},
+    "unlimited": {"baseline_mib_per_min": BASELINE_PRE_LIMIT, "target_mib_per_min": 48.3},
+}
+EVIDENCE_CAP_MIB_PER_MIN = 96.0
 
 
 def sanitize(text: object) -> str:
@@ -886,6 +892,168 @@ def verify_snapshots(args) -> tuple[int, list[tuple[str, str, str]], str]:
     return rc, checks, result
 
 
+# ---------------------------------------------------------------------------
+# Canary traffic evidence log (control-plane eth0 60 s pairs)
+# ---------------------------------------------------------------------------
+
+def parse_eth0_evidence(text: str) -> tuple[list[tuple[datetime, int, int]], list[str]]:
+    """Parse timestamp/rx/tx triples from the documented eth0 capture log."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    samples: list[tuple[datetime, int, int]] = []
+    problems: list[str] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if not EVIDENCE_TS_RE.match(ln):
+            problems.append(f"line {i + 1}: malformed timestamp")
+            break
+        try:
+            ts = datetime.fromisoformat(ln.replace("Z", "+00:00"))
+        except ValueError:
+            problems.append(f"line {i + 1}: invalid timestamp")
+            break
+        if i + 2 >= len(lines):
+            problems.append(f"line {i + 1}: incomplete sample (need timestamp, rx, tx)")
+            break
+        try:
+            rx = int(lines[i + 1])
+            tx = int(lines[i + 2])
+        except ValueError:
+            problems.append(f"line {i + 2}: non-integer byte counter")
+            break
+        if rx < 0 or tx < 0:
+            problems.append(f"line {i + 2}: negative byte counter")
+            break
+        samples.append((ts, rx, tx))
+        i += 3
+    return samples, problems
+
+
+def median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
+def evaluate_traffic_evidence(
+    text: str,
+    baseline: str = "rate-limited",
+    min_samples: int = 10,
+    min_pass: int = 8,
+) -> dict:
+    base = EVIDENCE_BASELINES[baseline]
+    samples, problems = parse_eth0_evidence(text)
+    rows: list[dict] = []
+    for (t0, rx0, tx0), (t1, rx1, tx1) in zip(samples, samples[1:]):
+        dt = (t1 - t0).total_seconds()
+        if dt <= 0:
+            problems.append("non-increasing sample timestamp")
+            break
+        if rx1 < rx0 or tx1 < tx0:
+            problems.append("byte counter reset")
+            break
+        rows.append({
+            "ts": t1.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "dt_s": dt,
+            "rx_mib_per_min": (rx1 - rx0) / MIB * 60.0 / dt,
+            "tx_mib_per_min": (tx1 - tx0) / MIB * 60.0 / dt,
+            "rx_raw": rx1,
+            "tx_raw": tx1,
+        })
+    rx = [r["rx_mib_per_min"] for r in rows]
+    tx = [r["tx_mib_per_min"] for r in rows]
+    base_doc = {
+        "schema": "cred-traffic-evidence/v1",
+        "status": "UNKNOWN",
+        "baseline": baseline,
+        "baseline_mib_per_min": base["baseline_mib_per_min"],
+        "target_mib_per_min": base["target_mib_per_min"],
+        "cap_mib_per_min": EVIDENCE_CAP_MIB_PER_MIN,
+        "required_samples": min_samples,
+        "required_pass": min_pass,
+        "samples": len(rows),
+        "pass_samples": sum(1 for v in rx if v <= base["target_mib_per_min"] + 1e-9),
+        "mean_rx_mib_per_min": round(sum(rx) / len(rx), 4) if rx else None,
+        "median_rx_mib_per_min": round(median(rx), 4) if rx else None,
+        "mean_tx_mib_per_min": round(sum(tx) / len(tx), 4) if tx else None,
+        "median_tx_mib_per_min": round(median(tx), 4) if tx else None,
+        "problems": problems,
+        "rows": rows,
+    }
+    if problems:
+        base_doc["reason"] = "untrustworthy evidence: " + "; ".join(problems[:3])
+        return base_doc
+    if len(rows) < min_samples:
+        base_doc["reason"] = f"need at least {min_samples} samples, got {len(rows)}"
+        return base_doc
+    low = [v for v in rx if v <= base["target_mib_per_min"] + 1e-9]
+    remaining_ok = all(v < EVIDENCE_CAP_MIB_PER_MIN for v in rx if v > base["target_mib_per_min"] + 1e-9)
+    passed = len(low) >= min_pass and remaining_ok
+    base_doc["status"] = "PASS" if passed else "FAIL"
+    base_doc["reason"] = (
+        f"samples<=target {len(low)}/{len(rows)} (need {min_pass}), "
+        f"remainder<{EVIDENCE_CAP_MIB_PER_MIN:g} {remaining_ok}"
+    )
+    return base_doc
+
+
+def run_evidence(args, log_path: str | None) -> int:
+    if not log_path:
+        doc = {
+            "schema": "cred-traffic-evidence/v1", "status": "UNKNOWN",
+            "reason": "missing evidence log path", "problems": ["missing log path"],
+        }
+        if args.json:
+            print(sanitize(json.dumps(redact_obj(doc), sort_keys=True)))
+        else:
+            print("STATUS=UNKNOWN reason=missing evidence log path")
+            print("EVIDENCE_RC=2")
+        return 2
+    try:
+        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        doc = {
+            "schema": "cred-traffic-evidence/v1", "status": "UNKNOWN",
+            "reason": f"cannot read evidence: {type(exc).__name__}",
+            "problems": [f"cannot read evidence: {type(exc).__name__}"],
+        }
+        if args.json:
+            print(sanitize(json.dumps(redact_obj(doc), sort_keys=True)))
+        else:
+            print(f"STATUS=UNKNOWN reason=cannot read evidence: {type(exc).__name__}")
+            print("EVIDENCE_RC=2")
+        return 2
+    doc = evaluate_traffic_evidence(text, args.baseline, args.min_samples, args.min_pass)
+    rc = {"PASS": 0, "FAIL": 1, "UNKNOWN": 2}[doc["status"]]
+    if args.json:
+        print(sanitize(json.dumps(redact_obj(doc), sort_keys=True)))
+        return rc
+    print(f"STATUS={doc['status']} reason={doc['reason']}")
+    print(
+        f"baseline={doc['baseline']} baseline_mib_per_min={doc['baseline_mib_per_min']:.1f} "
+        f"target_mib_per_min={doc['target_mib_per_min']:.2f} cap_mib_per_min={doc['cap_mib_per_min']:.1f} "
+        f"samples={doc['samples']} pass_samples={doc['pass_samples']} "
+        f"required_samples={doc['required_samples']} required_pass={doc['required_pass']}"
+    )
+    for row in doc["rows"]:
+        print(
+            f"sample ts={row['ts']} dt_s={row['dt_s']:.1f} "
+            f"rx_mib_per_min={row['rx_mib_per_min']:.4f} tx_mib_per_min={row['tx_mib_per_min']:.4f}"
+        )
+    print(
+        f"mean_rx={doc['mean_rx_mib_per_min']} median_rx={doc['median_rx_mib_per_min']} "
+        f"mean_tx={doc['mean_tx_mib_per_min']} median_tx={doc['median_tx_mib_per_min']}"
+    )
+    for problem in doc["problems"]:
+        print(f"problem: {problem}")
+    print(f"EVIDENCE_RC={rc}")
+    return rc
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -928,6 +1096,14 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--min-drop-pct", type=float, default=DEFAULT_MIN_DROP_PCT)
     v.add_argument("--rebound-tolerance-pct", type=float, default=DEFAULT_REBOUND_TOL_PCT)
     v.add_argument("--rebound-abs", type=float, default=DEFAULT_REBOUND_ABS)
+
+    e = sub.add_parser("evidence", help="evaluate a 60 s eth0 rx/tx traffic evidence log")
+    e.add_argument("log_pos", nargs="?", help="sample log path (timestamp, rx_bytes, tx_bytes triples)")
+    e.add_argument("--log", dest="evidence_log", help="sample log path")
+    e.add_argument("--baseline", choices=sorted(EVIDENCE_BASELINES), default="rate-limited")
+    e.add_argument("--min-samples", type=int, default=10)
+    e.add_argument("--min-pass", type=int, default=8)
+    e.add_argument("--json", action="store_true")
     return p
 
 
@@ -937,6 +1113,8 @@ def main(argv: list[str] | None = None) -> int:
         rc, _snap, summary = capture_snapshot(args)
         print(sanitize(summary))
         return rc
+    if args.cmd == "evidence":
+        return run_evidence(args, args.evidence_log or args.log_pos)
     rc, checks, result = verify_snapshots(args)
     for cid, status, detail in checks:
         print(sanitize(f"CHECK {cid}={status} {detail}"))

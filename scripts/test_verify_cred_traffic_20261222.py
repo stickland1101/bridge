@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -64,6 +65,20 @@ def write_nft(path: Path, present: bool) -> None:
             ]
         }
     path.write_text(json.dumps(obj), encoding="utf-8")
+
+
+def make_evidence_log(rates: list[float], step: int = 60) -> str:
+    lines: list[str] = []
+    t0 = datetime(2026, 12, 23, 0, 0, 0, tzinfo=timezone.utc)
+    rx = tx = 0
+    lines.extend([t0.strftime("%Y-%m-%dT%H:%M:%SZ"), str(rx), str(tx)])
+    for i, rate in enumerate(rates):
+        delta = int(round(rate * MIB * step / 60.0))
+        rx += delta
+        tx += max(1, delta // 100)
+        ts = (t0 + timedelta(seconds=step * (i + 1))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        lines.extend([ts, str(rx), str(tx)])
+    return "\n".join(lines) + "\n"
 
 
 def write_cred_db(path: Path, *, with_bytes: bool, bytes_in: int = 0, rows: int = 1) -> None:
@@ -327,6 +342,66 @@ class TrafficVerifyFailFirstTest(unittest.TestCase):
         self.assertNotIn(SECRET, cp.stdout + cp.stderr)
         self.assertNotIn(SECRET, snapshot)
         self.assertNotIn("cbt_", snapshot)
+
+
+class TrafficEvidenceFailFirstTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="cred-traffic-evidence-")
+        self.dir = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+
+    def _run_evidence(self, text: str | None, *extra: str) -> subprocess.CompletedProcess[str]:
+        path = self.dir / "eth0.log"
+        if text is not None:
+            path.write_text(text, encoding="utf-8")
+        args = [sys.executable, str(SCRIPT), "evidence", "--log", str(path), *extra]
+        return subprocess.run(args, text=True, capture_output=True, timeout=30)
+
+    def _expect(self, text: str | None, status: str, rc: int, *extra: str) -> str:
+        cp = self._run_evidence(text, *extra)
+        self.assertEqual(cp.returncode, rc, msg=f"stdout={cp.stdout!r} stderr={cp.stderr!r}")
+        self.assertIn(f"STATUS={status}", cp.stdout)
+        self.assertIn(f"EVIDENCE_RC={rc}", cp.stdout)
+        if status == "UNKNOWN":
+            self.assertNotIn("STATUS=PASS", cp.stdout)
+        return cp.stdout
+
+    def test_missing_file_is_unknown(self) -> None:
+        cp = subprocess.run(
+            [sys.executable, str(SCRIPT), "evidence", "--log", str(self.dir / "absent.log")],
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
+        self.assertIn("STATUS=UNKNOWN", cp.stdout)
+        self.assertNotIn("STATUS=PASS", cp.stdout)
+
+    def test_short_and_malformed_are_unknown(self) -> None:
+        self._expect(make_evidence_log([5.0] * 5), "UNKNOWN", 2)
+        self._expect("2026-12-23T00:00:00Z\nnotanint\n1\n", "UNKNOWN", 2)
+        good = make_evidence_log([5.0] * 10)
+        self._expect(good + "garbage\n", "UNKNOWN", 2)
+        reset = good.splitlines()
+        reset[-2] = str(max(0, int(reset[-2]) - 10 * MIB))
+        self._expect("\n".join(reset) + "\n", "UNKNOWN", 2)
+
+    def test_rate_limited_threshold_and_remainder_cap(self) -> None:
+        self._expect(make_evidence_log([5.0] * 7 + [90.0] * 3), "FAIL", 1)
+        self._expect(make_evidence_log([5.0] * 8 + [50.0] * 2), "PASS", 0)
+        self._expect(make_evidence_log([5.0] * 8 + [96.0] * 2), "FAIL", 1)
+        out = self._expect(make_evidence_log([5.0] * 10, step=120), "PASS", 0)
+        self.assertIn("dt_s=120.0", out)
+
+    def test_unlimited_baseline_and_json(self) -> None:
+        self._expect(make_evidence_log([40.0] * 8 + [90.0] * 2), "FAIL", 1)
+        self._expect(
+            make_evidence_log([40.0] * 8 + [90.0] * 2), "PASS", 0,
+            "--baseline", "unlimited",
+        )
+        cp = self._run_evidence(make_evidence_log([5.0] * 10), "--json")
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        obj = json.loads(cp.stdout)
+        self.assertEqual(obj["status"], "PASS")
+        self.assertEqual(obj["baseline"], "rate-limited")
 
 
 if __name__ == "__main__":

@@ -43,6 +43,11 @@ const (
 	defaultGitHubAPIBase   = "https://api.github.com"
 	defaultTokenCacheGuard = 30 * time.Second
 	githubJWTMaxLifetime   = 180 * time.Second
+	// GitHub App installation tokens expire after 1h. Allow 5m of transport
+	// and clock skew so a legitimate upstream response is not rejected, while
+	// anything beyond that fails closed instead of being cached or returned.
+	githubInstallationTokenMaxLifetime = time.Hour
+	githubInstallationTokenMaxSkew     = 5 * time.Minute
 )
 
 // defaultDirectFetchRepoIDs maps the five repos selected on the GitHub App
@@ -577,9 +582,13 @@ func (d *DirectFetch) mintInstallationToken(ctx context.Context, jwt string, rep
 	if err := json.Unmarshal(body, &parsed); err != nil || strings.TrimSpace(parsed.Token) == "" {
 		return "", time.Time{}, errors.New("direct fetch upstream returned no token")
 	}
+	now := d.now()
 	exp, err := time.Parse(time.RFC3339, strings.TrimSpace(parsed.ExpiresAt))
-	if err != nil || !exp.After(d.now()) {
+	if err != nil || !exp.After(now) {
 		return "", time.Time{}, errors.New("direct fetch upstream returned invalid expiry")
+	}
+	if exp.After(now.Add(githubInstallationTokenMaxLifetime + githubInstallationTokenMaxSkew)) {
+		return "", time.Time{}, errors.New("direct fetch upstream returned expiry beyond 1h")
 	}
 	return parsed.Token, exp, nil
 }

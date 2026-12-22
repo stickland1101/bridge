@@ -7,7 +7,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-T=$(mktemp -d /tmp/cred-direct-smoke.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/cred-direct-smoke.XXXXXX")
 trap 'kill ${BROKER_PID:-} ${FAKE_PID:-} 2>/dev/null || true; rm -rf "$T"' EXIT
 go build -o "$T/cred-broker" ./cmd/cred-broker
 go build -o "$T/cred-key" ./cmd/cred-key

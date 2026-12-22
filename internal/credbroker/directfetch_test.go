@@ -293,6 +293,34 @@ func TestDirectFetchMintNarrowingJWTClaimsCacheAndRevoke(t *testing.T) {
 	_ = cap
 }
 
+func TestDirectFetchRejectsInstallationTokenOverOneHour(t *testing.T) {
+	gh, kf, srv, _, _ := newDirectFetchFixture(t)
+	gh.expiresIn = time.Hour + 10*time.Minute
+	data := httptest.NewServer(srv.DataHandler())
+	defer data.Close()
+	tok, _ := issueDirectFetch(t, srv.Store, "stickland1101/bridge", []string{OpFetch}, "tr-direct-ttl")
+	code, body, raw := postDirectFetch(t, data.URL, tok, `{"repo":"stickland1101/bridge"}`)
+	if code != http.StatusBadGateway || !strings.Contains(raw, string(CodeUpstreamError)) {
+		t.Fatalf("over-1h expiry mint = %d %s, want 502 upstream-error", code, raw)
+	}
+	if _, leaked := body["token"]; leaked || strings.Contains(raw, "ghs_fake_direct_") {
+		t.Fatalf("over-1h expiry response leaked token: %s", raw)
+	}
+	if len(gh.mints) != 1 {
+		t.Fatalf("over-1h expiry upstream mints = %d, want 1 attempted mint", len(gh.mints))
+	}
+	auditRaw, _ := os.ReadFile(kf.auditPath)
+	for _, line := range strings.Split(strings.TrimSpace(string(auditRaw)), "\n") {
+		var ev Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			continue
+		}
+		if ev.Event == "direct-fetch.mint" && ev.Decision == "allow" {
+			t.Fatalf("over-1h token was audited as an allowed mint: %s", line)
+		}
+	}
+}
+
 func TestDirectFetchBatchRevokeSettlesTokens(t *testing.T) {
 	gh, _, srv, _, _ := newDirectFetchFixture(t)
 	data := httptest.NewServer(srv.DataHandler())
