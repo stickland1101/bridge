@@ -57,6 +57,8 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchReconcileMain(args[1:], stdout, stderr)
 	case "shadow":
 		return branchShadowMain(args[1:], stdout, stderr)
+	case "gate":
+		return branchGateMain(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -394,7 +396,16 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow> [flags]
+	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow|gate> [flags]
+
+gate（branch-delete 真开关六门只读评估，默认关；零删除）:
+  bridge branch gate -input GATE_INPUT.json [-json]
+  默认 BRANCH_DELETE_TRUE_SWITCH 未开时拒绝并退出 4（不读输入）。
+  开启后只读评估 shadow 对账/祖先核/protected 清单/403 清单/回滚/审计真行
+  六门；任一缺失或不一致即 fail-closed。即使六门全过也输出 execute=false，
+  本命令绝不 push/delete/force 更新任何 ref。
+  退出码: 0 六门全过（仅资格证明）；3 有门被拦；4 真开关未开（默认）；
+           2 参数/输入错误；1 读取失败。
 
 shadow（branch-delete 提案 shadow，默认关；零删除）:
   bridge branch shadow -dir DIR -db PATH [-remote origin] [-repo REPO]
