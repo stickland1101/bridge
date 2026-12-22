@@ -523,6 +523,10 @@ func TestValidateModelRejectsBannedAndAcceptsSubq(t *testing.T) {
 	valid := []Binding{
 		{Provider: "gptload", Model: "deepseek-v4.1-flash", Thinking: "xhigh", ReserveTokens: 16384},
 		{Provider: "gptload", Model: "deepseek-v4.1-flash-subq", Thinking: "max", ReserveTokens: 868928},
+		// A bare 1214 version token is not the dead deepseek family: wanai
+		// must not be false-killed by substring matching.
+		{Provider: "wanai", Model: "wanai-1214", Thinking: "xhigh", ReserveTokens: 16384},
+		{Provider: "wanai", Model: "wanai/deepseek-v4.1-flash", Thinking: "xhigh", ReserveTokens: 16384},
 	}
 	for _, b := range valid {
 		if err := ValidateModel(b); err != nil {

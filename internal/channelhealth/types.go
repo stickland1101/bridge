@@ -8,7 +8,11 @@
 // the JSON status/decision APIs through `bridge channel-health`.
 package channelhealth
 
-import "time"
+import (
+	"time"
+
+	"github.com/stickland1101/bridge/internal/errclass"
+)
 
 // TaskClass is the task-level routing class consumed by Decide.
 type TaskClass string
@@ -29,6 +33,7 @@ const (
 	ClassUpstreamDown Classification = "upstream_down"
 	ClassTimeout      Classification = "timeout"
 	ClassMalformed    Classification = "malformed"
+	ClassBadRequest   Classification = "bad_request"
 	ClassNoData       Classification = "no_data"
 	ClassForbidden    Classification = "forbidden"
 )
@@ -45,8 +50,9 @@ const (
 
 const (
 	// ForbiddenModel must never enter the failover chain (code-level refusal,
-	// including when it appears in configuration).
-	ForbiddenModel = "deepseek-v4.1-flash-1214"
+	// including when it appears in configuration). The full family name lives
+	// in errclass so bare version substrings cannot false-kill other models.
+	ForbiddenModel = errclass.DeadModel1214
 
 	// StableModelID is the stable fallback variable channel. Its binding is
 	// owned by the user and is never rewritten by failover.

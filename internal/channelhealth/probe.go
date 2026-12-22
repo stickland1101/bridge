@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/stickland1101/bridge/internal/errclass"
 )
 
 // ProbeOptions injects clock, credential lookup and HTTP plumbing for tests.
@@ -262,9 +264,36 @@ func ProbeAll(cfg *Config, statePath string, opts ProbeOptions) (ProbeReport, er
 				result.ConsecutiveFailures = 0
 				result.ObservedPass = true
 				result.Quota = 1
+			} else if !outcome.CountsBreaker() {
+				// 400-class request error: record it but never increment or open
+				// the breaker, and keep the channel's observation state.
+				*cst = ChannelState{
+					ID:                  ch.ID,
+					State:               cst.State,
+					Classification:      outcome.Classification,
+					ConsecutiveFailures: cst.ConsecutiveFailures,
+					LastProbeAtMS:       nowMs,
+					LastOKAtMS:          cst.LastOKAtMS,
+					CooldownUntilMS:     cst.CooldownUntilMS,
+					LastError:           outcome.Code,
+					ConfigHash:          hash,
+					ObservedPass:        cst.ObservedPass,
+					Quota:               cst.Quota,
+					LastTransitionAtMS:  cst.LastTransitionAtMS,
+					LastEventPath:       cst.LastEventPath,
+				}
+				result.State = cst.State
+				result.CooldownUntilMS = cst.CooldownUntilMS
+				result.CooldownUntil = msToISO(cst.CooldownUntilMS)
+				result.ConsecutiveFailures = cst.ConsecutiveFailures
+				result.ObservedPass = cst.ObservedPass
+				result.Quota = cst.Quota
 			} else {
 				failures := cst.ConsecutiveFailures + 1
-				threshold := failureThreshold(outcome.Classification)
+				threshold := outcome.ErrClass.TransferAfter
+				if threshold <= 0 {
+					threshold = failureThreshold(outcome.Classification)
+				}
 				if outcome.Classification != ClassAuthDisabled && failures < threshold && fromState != CircuitHalfOpen {
 					// Single transient: only count; stay closed, no transfer.
 					*cst = ChannelState{
@@ -386,10 +415,14 @@ func RequiresObservation(ch Channel) bool {
 // 401/402-class auth failures need one confirmation; 429/503 and other transient
 // failures need two consecutive probes; a success clears the count.
 func failureThreshold(c Classification) int {
-	if c == ClassAuthDisabled {
+	switch c {
+	case ClassAuthDisabled:
 		return 1
+	case ClassBadRequest:
+		return 0 // never trips the breaker
+	default:
+		return 2
 	}
-	return 2
 }
 
 // ProbeOutcome is the internal normalized result of the chat+tool probe pair.
@@ -400,17 +433,50 @@ type ProbeOutcome struct {
 	Stage          string
 	DurationMS     int64
 	Requests       int
+	ErrClass       errclass.Info
+}
+
+// CountsBreaker reports whether this outcome increments the breaker counter.
+// Legacy outcomes built without ErrClass keep the old counting behavior.
+func (o ProbeOutcome) CountsBreaker() bool {
+	if o.ErrClass.Class == "" {
+		return true
+	}
+	return o.ErrClass.CountBreaker
+}
+
+func classificationFromErrClass(c errclass.Class) Classification {
+	switch c {
+	case errclass.ClassOK:
+		return ClassOK
+	case errclass.ClassAuth:
+		return ClassAuthDisabled
+	case errclass.ClassRateLimit:
+		return ClassRateLimited
+	case errclass.ClassUpstream:
+		return ClassUpstreamDown
+	case errclass.ClassTimeout:
+		return ClassTimeout
+	case errclass.ClassBadRequest:
+		return ClassBadRequest
+	case errclass.ClassNoData:
+		return ClassNoData
+	case errclass.ClassForbidden:
+		return ClassForbidden
+	default:
+		return ClassMalformed
+	}
 }
 
 func runProbe(ctx context.Context, rc ResolvedChannel, timeout time.Duration, client *http.Client) ProbeOutcome {
 	start := time.Now()
-	chat := doProbeRequest(ctx, rc, false, timeout, client)
+	chat := doProbeRequestBounded(ctx, rc, false, timeout, client)
 	chat.DurationMS = time.Since(start).Milliseconds()
 	if chat.Classification != ClassOK {
 		return chat
 	}
 	startTool := time.Now()
-	tool := doProbeRequest(ctx, rc, true, timeout, client)
+	tool := doProbeRequestBounded(ctx, rc, true, timeout, client)
 	tool.DurationMS = time.Since(startTool).Milliseconds()
 	tool.Requests = chat.Requests + tool.Requests
 	if tool.Classification != ClassOK {
@@ -418,6 +484,25 @@ func runProbe(ctx context.Context, rc ResolvedChannel, timeout time.Duration, cl
 	}
 	tool.DurationMS = time.Since(start).Milliseconds()
 	return tool
+}
+
+// doProbeRequestBounded retries only the classes that carry a bounded retry
+// budget (504 gateway timeout), never auth/rate-limit/net-timeout classes.
+func doProbeRequestBounded(ctx context.Context, rc ResolvedChannel, tool bool, timeout time.Duration, client *http.Client) ProbeOutcome {
+	out := doProbeRequest(ctx, rc, tool, timeout, client)
+	max := out.ErrClass.MaxAttempts
+	if max < 1 {
+		max = 1
+	}
+	attempts := 1
+	for out.HTTPStatus == http.StatusGatewayTimeout && attempts < max {
+		next := doProbeRequest(ctx, rc, tool, timeout, client)
+		attempts++
+		next.Requests += out.Requests
+		next.DurationMS += out.DurationMS
+		out = next
+	}
+	return out
 }
 
 func endpointURL(base string) (string, error) {
@@ -488,22 +573,25 @@ func doProbeRequest(parent context.Context, rc ResolvedChannel, tool bool, timeo
 	out := ProbeOutcome{Stage: stage}
 	ep, err := endpointURL(rc.BaseURL)
 	if err != nil {
-		out.Classification = ClassMalformed
-		out.Code = "invalid_base_url"
+		out.ErrClass = errclass.Malformed("invalid_base_url")
+		out.Classification = classificationFromErrClass(out.ErrClass.Class)
+		out.Code = out.ErrClass.Code
 		return out
 	}
 	payload, err := buildRequestBody(rc.Model, tool)
 	if err != nil {
-		out.Classification = ClassMalformed
-		out.Code = "request_encode_error"
+		out.ErrClass = errclass.Malformed("request_encode_error")
+		out.Classification = classificationFromErrClass(out.ErrClass.Class)
+		out.Code = out.ErrClass.Code
 		return out
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(payload))
 	if err != nil {
-		out.Classification = ClassMalformed
-		out.Code = "request_build_error"
+		out.ErrClass = errclass.Malformed("request_build_error")
+		out.Classification = classificationFromErrClass(out.ErrClass.Class)
+		out.Code = out.ErrClass.Code
 		return out
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -519,74 +607,47 @@ func doProbeRequest(parent context.Context, rc ResolvedChannel, tool bool, timeo
 	out.Requests = 1
 	resp, err := client.Do(req)
 	if err != nil {
-		if isTimeoutErr(err) {
-			out.Classification = ClassTimeout
-			out.Code = "timeout"
-		} else {
-			out.Classification = ClassUpstreamDown
-			out.Code = "network_error"
-		}
+		out.ErrClass = errclass.Transport(isTimeoutErr(err))
+		out.Classification = classificationFromErrClass(out.ErrClass.Class)
+		out.Code = out.ErrClass.Code
 		return out
 	}
 	defer resp.Body.Close()
 	out.HTTPStatus = resp.StatusCode
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if readErr != nil {
+		out.ErrClass = errclass.Transport(isTimeoutErr(readErr))
+		out.Classification = classificationFromErrClass(out.ErrClass.Class)
+		out.Code = out.ErrClass.Code
 		if isTimeoutErr(readErr) {
-			out.Classification = ClassTimeout
 			out.Code = "timeout_read"
 		} else {
-			out.Classification = ClassUpstreamDown
 			out.Code = "response_read_error"
 		}
 		return out
 	}
-	code := extractErrorCode(body)
-	lowerBody := strings.ToLower(string(body))
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
-		resp.StatusCode == http.StatusPaymentRequired ||
-		strings.Contains(lowerBody, "api_key_disabled") || strings.Contains(lowerBody, "payment_required") {
-		out.Classification = ClassAuthDisabled
-		if code == "" {
-			if resp.StatusCode == http.StatusPaymentRequired {
-				code = "PAYMENT_REQUIRED"
-			} else {
-				code = fmt.Sprintf("http_%d", resp.StatusCode)
-			}
-		}
-		out.Code = code
-		return out
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		out.Classification = ClassRateLimited
-		if code == "" {
-			code = "http_429"
-		}
-		out.Code = code
-		return out
-	}
-	if resp.StatusCode >= 500 {
-		out.Classification = ClassUpstreamDown
-		if code == "" {
-			code = fmt.Sprintf("http_%d", resp.StatusCode)
-		}
-		out.Code = code
-		return out
-	}
+	info := errclass.HTTP(resp.StatusCode, string(body))
+	out.ErrClass = info
 	if resp.StatusCode != http.StatusOK {
-		out.Classification = ClassMalformed
-		out.Code = fmt.Sprintf("http_%d", resp.StatusCode)
+		out.Classification = classificationFromErrClass(info.Class)
+		code := extractErrorCode(body)
+		if code == "" {
+			code = info.Code
+		}
+		out.Code = code
 		return out
 	}
 	if tool {
 		if ok, code := validateToolResponse(body); !ok {
-			out.Classification = ClassMalformed
+			out.ErrClass = errclass.Malformed(code)
+			out.Classification = classificationFromErrClass(out.ErrClass.Class)
 			out.Code = code
 			return out
 		}
 	} else {
 		if ok, code := validateChatResponse(body); !ok {
-			out.Classification = ClassMalformed
+			out.ErrClass = errclass.Malformed(code)
+			out.Classification = classificationFromErrClass(out.ErrClass.Class)
 			out.Code = code
 			return out
 		}

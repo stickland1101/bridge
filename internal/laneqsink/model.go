@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/stickland1101/bridge/internal/errclass"
 )
 
 // Binding is the complete model identity switched as one unit: provider,
@@ -76,8 +78,8 @@ func ValidateModel(b Binding) error {
 	p := normModelPart(b.Provider)
 	m := normModelPart(b.Model)
 	joined := p + "/" + m
-	if strings.Contains(joined, "1214") {
-		return fmt.Errorf("%w: dead model alias in %s/%s", ErrBannedModel, b.Provider, b.Model)
+	if token, ok := errclass.MatchDeadModel1214(joined); ok {
+		return fmt.Errorf("%w: dead model family %s in %s/%s", ErrBannedModel, token, b.Provider, b.Model)
 	}
 	if strings.Contains(joined, "apimoor") {
 		return fmt.Errorf("%w: apimoor model form", ErrBannedModel)
@@ -91,9 +93,6 @@ func ValidateModel(b Binding) error {
 	if p == "gpt" || strings.HasPrefix(p, "gpt-") || strings.HasPrefix(m, "gpt-") ||
 		strings.HasPrefix(m, "openai/") {
 		return fmt.Errorf("%w: dead gpt model form in %s/%s", ErrBannedModel, b.Provider, b.Model)
-	}
-	if strings.Contains(m, "deepseek") && strings.Contains(m, "flash-1214") {
-		return fmt.Errorf("%w: dead deepseek flash model", ErrBannedModel)
 	}
 	return nil
 }
@@ -161,7 +160,7 @@ func ResolveModel(raw string, bindings map[string]Binding) (Binding, error) {
 		raw = "STABLE_MODEL"
 	}
 	normRaw := strings.ReplaceAll(strings.ToLower(raw), "_", "-")
-	if strings.Contains(normRaw, "1214") || strings.Contains(normRaw, "apimoor") ||
+	if _, ok := errclass.MatchDeadModel1214(normRaw); ok || strings.Contains(normRaw, "apimoor") ||
 		strings.Contains(normRaw, "codex") {
 		return Binding{}, fmt.Errorf("%w: forbidden model form %q", ErrBannedModel, raw)
 	}

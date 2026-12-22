@@ -51,7 +51,7 @@ func TestV2DefaultStableModelBindingChainAndUsageOrder(t *testing.T) {
 	if stable.Paid != true {
 		t.Fatalf("STABLE_MODEL should retain its paid stable fallback binding: %+v", stable)
 	}
-	wantChain := []string{"subq", "TEMP_MODEL", "openrouter/free", "gemini-lite", "hy", "claude", "minimax"}
+	wantChain := []string{"subq", "TEMP_MODEL", "gemini-lite", "hy", "claude", "minimax"}
 	for _, class := range []TaskClass{TaskP0, TaskNormal, TaskVolume} {
 		if got := cfg.Chains[string(class)]; !reflect.DeepEqual(got, wantChain) {
 			t.Fatalf("%s chain = %v, want %v", class, got, wantChain)

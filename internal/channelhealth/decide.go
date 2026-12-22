@@ -89,7 +89,7 @@ func paidOrStable(ch Channel) bool {
 // Decide applies the finalized channel-health failover rules for class:
 //   - subq is the main/primary channel for p0, normal and volume.
 //   - Transfer chain order: subq > TEMP_MODEL (only after observation PASS and
-//     quota > 0) > openrouter/free > gemini-lite family > hy family > claude
+//     quota > 0) > gemini-lite family > hy family > claude
 //     family > minimax.
 //   - STABLE_MODEL is the stable fallback variable for P0/normal when the
 //     chain is exhausted; its binding is never rewritten by failover. Volume

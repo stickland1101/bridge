@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/stickland1101/bridge/internal/errclass"
 )
 
 // Channel is one configurable model channel. Secret material is never stored
@@ -56,11 +58,11 @@ func hasPrefixFold(s, p string) bool {
 }
 
 // DefaultFailoverChain returns a fresh copy of the finalized transfer order:
-// subq > TEMP_MODEL (after observation PASS) > openrouter/free >
+// subq > TEMP_MODEL (after observation PASS) >
 // gemini-lite family > hy family > claude family > minimax.
 func DefaultFailoverChain() []string {
 	return []string{
-		"subq", TempModelID, "openrouter/free",
+		"subq", TempModelID,
 		"gemini-lite", "hy", "claude", "minimax",
 	}
 }
@@ -377,8 +379,8 @@ func forbiddenToken(s string) (string, bool) {
 		return "", false
 	}
 	lower := strings.ToLower(raw)
-	if strings.Contains(lower, ForbiddenModel) {
-		return ForbiddenModel, true
+	if token, ok := errclass.MatchDeadModel1214(raw); ok {
+		return token, true
 	}
 	if strings.Contains(lower, "apimoor") {
 		return "apimoor", true
