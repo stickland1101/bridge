@@ -5,12 +5,14 @@
 // verify with ls-remote that the ref is gone. The merge proof is checked
 // against the live integration tip advertised by ls-remote (fetching missing
 // objects when needed), never a stale local branch ref. Protected branches
-// (main, master, beta, backup*, *-backup*, live*) are never deleted. A broker
-// refusal (delete-denied / protected-ref) is fail-closed — source namespace,
-// protection, unmerged source or missing live integration tip — and is a
-// reportable pending cleanup, not a reason to force-push or weaken policy.
-// Hard failures (delete failed, verification still sees the ref) are blocking
-// and must be reported through lane_notify.
+// (main, master, beta, crawl*, backup*, *-backup*, live*, in-flight*) are never
+// deleted. A broker refusal (delete-denied / protected-ref) is fail-closed —
+// source namespace, protection, unmerged source or missing live integration
+// tip — and is a reportable pending cleanup, not a reason to force-push or
+// weaken policy. Hard failures (delete failed, verification still sees the
+// ref) are blocking and must be reported through lane_notify. Non-success
+// cleanup outcomes are recorded in an append-only JSONL ledger when -record is
+// supplied so stale source branches cannot be silently dropped.
 package branchcleanup
 
 import (
@@ -49,11 +51,18 @@ const (
 )
 
 // defaultKeepPatterns are short branch names/globs that must never be deleted.
-// backup/live cover both the slash namespace and dash-prefixed history.
+// backup/live/crawl cover both the slash namespace and dash-prefixed history.
+// in-flight covers the literal protected namespace and common lane marker
+// spellings; active lane branches should also be passed via -keep so the
+// operator's in-flight list is explicit.
 var defaultKeepPatterns = []string{
 	"main",
 	"master",
 	"beta",
+	"crawl",
+	"crawl/*",
+	"crawl-*",
+	"crawl_*",
 	"backup",
 	"backup/*",
 	"backup-*",
@@ -67,6 +76,26 @@ var defaultKeepPatterns = []string{
 	"live/*",
 	"live-*",
 	"live_*",
+	"in-flight",
+	"in-flight/*",
+	"in-flight-*",
+	"in-flight_*",
+	"inflight",
+	"inflight/*",
+	"inflight-*",
+	"inflight_*",
+	"*/in-flight",
+	"*/in-flight/*",
+	"*/in-flight-*",
+	"*/in-flight_*",
+	"*/inflight",
+	"*/inflight/*",
+	"*/inflight-*",
+	"*/inflight_*",
+	"*/*in-flight*",
+	"*/*/*in-flight*",
+	"*/*inflight*",
+	"*/*/*inflight*",
 }
 
 // CmdResult is one git invocation result. ExitCode is -1 when git could not
@@ -145,6 +174,7 @@ type Result struct {
 	DeleteOutput   string `json:"delete_output,omitempty"`
 	ReportMarker   string `json:"report_marker,omitempty"`
 	ReportAction   string `json:"report_action,omitempty"`
+	RecordPath     string `json:"record_path,omitempty"`
 }
 
 // ExitCode maps a result to the CLI exit contract.
@@ -206,7 +236,7 @@ func Cleanup(ctx context.Context, opts Options) (Result, error) {
 		res.Status = StatusSkippedProtected
 		res.Protected = true
 		res.ReportMarker = "BRANCH-DELETE-PROTECTED " + sourceRef
-		res.ReportAction = "protected branch (main/master/beta/backup/live or -keep); do not delete"
+		res.ReportAction = "protected branch (main/master/beta/crawl/backup/live/in-flight or -keep); do not delete"
 		return res, nil
 	}
 

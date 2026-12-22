@@ -1,4 +1,4 @@
-# 合入后删源分支协议（2026-12-16，2026-12-18 修订）
+# 合入后删源分支协议（2026-12-16，2026-12-22 修订）
 
 状态：实现于 `internal/branchcleanup` + `bridge branch cleanup`，供所有
 merge lane（beta / 集成分支合入）在合入提交推送成功后调用。本协议只处理
@@ -13,18 +13,30 @@ merge lane（beta / 集成分支合入）在合入提交推送成功后调用。
 bridge branch cleanup \
   -dir <merge-checkout> \
   -remote origin \
-  -source <source-branch> \
+  -source <source-branch>[,<source-branch-2>...] \
   -merged-into beta \
+  -record <cleanup-accounting.jsonl> \
+  -dispatch-id <dispatch-id> -lane-id <lane-id> \
   -json
 ```
 
+一次合并多个源分支时必须把所有源支都传给同一条 `-source`（可重复或逗号
+分隔）；不能只删其中一支而把其余源支留在远端。多支输出为 `results[]` 批
+对象，退出码按 `1 > 4 > 2 > 0` 聚合（有硬失败即 1，否则有 pending 即 4，
+否则有拒绝即 2）。若有人绕过本工具直接 `git push --delete`，broker 403 不会
+被分类、重视为 pending，且容易漏删，这是历史上「删除不干净」的直接原因。
+
 等价的手工步骤（工具内部顺序，任一步失败都不得跳过后续复核）：
 
-1. **保护分支检查**：`main` / `master` / `beta`、`backup` / `backup/*` /
-   `backup-*` / `backup_*` / `*-backup` / `*-backup-*` / `*-backup.*`、
-   `live` / `live/*` / `live-*` / `live_*`，以及 `-keep` 追加的名字/glob，
-   还有 `-merged-into` 目标本身，永不删除；命中时直接拒绝（exit 2），不调用
-   git。
+1. **保护分支检查**：`main` / `master` / `beta`、`crawl` / `crawl/*` /
+   `crawl-*` / `crawl_*`、`backup` / `backup/*` / `backup-*` / `backup_*` /
+   `*-backup` / `*-backup-*` / `*-backup.*`、`live` / `live/*` / `live-*` /
+   `live_*`、`in-flight` / `inflight` 及其 `/*`/`-*`/`_*` 与
+   `*/*in-flight*` 变体，以及 `-keep` 追加的名字/glob，还有 `-merged-into`
+   目标本身，永不删除；命中时直接拒绝（exit 2），不调用 git。受保护清单与
+   credbroker `protectedDeletePatterns` 保持一致。活跃在飞 lane 分支如果不含
+   `in-flight` 字样，调用方必须用 `-keep` 显式列出；本工具只删显式 `-source`
+   中的分支，不做全量扫支，因此不会误删未列出的在飞分支。
 2. **预检**：`git ls-remote --heads <remote> refs/heads/<source>`；输出为空
    表示分支已不存在，记为 `already-absent`（exit 0，无需删除）。
 3. **合入证明（实时远端）**：把源分支 tip 与 `-merged-into` 归一化成远端
@@ -36,6 +48,13 @@ bridge branch cleanup \
    执行一次 `git fetch --no-tags <remote> refs/heads/<target>
    refs/heads/<source>`（只取对象、不改本地分支）后重试祖先检查；未合入
    （exit 1）拒绝删除（exit 2），fetch/检查基础设施失败显式报 `error`。
+   **祖先核的流程约束**：源支与目标冲突时，必须先在目标上 merge 源支
+   （`--no-ff`）并在 merge commit 中解决冲突，使源支 tip 保持为 beta 的
+   祖先；不要把源支 rebase 到 beta 后只合入 rebased 副本，否则原始源支不再是
+   beta 的祖先，broker 祖先门会继续 403，`bridge branch cleanup` 会以
+   `skipped-not-merged` 拒绝删除并登记 `branch-delete-refused`。此时不得绕过
+   祖先门强删，而应保留源支为已合入的等价证明交控制面人工复核，或在后续
+   合入中用 merge commit 把原始源支 tip 接入 beta。
 4. **删除**：`git push <remote> --delete refs/heads/<source>`；绝不使用
    `--force` / `-f` / `+refspec`。
 5. **复核**：删除命令成功后再跑一次
@@ -50,7 +69,7 @@ bridge branch cleanup \
 | `deleted` | 0 | 删除成功且 `ls-remote` 复核为空 | 在结算报告记录分支、删除命令、复核输出（空） |
 | `already-absent` | 0 | 预检 `ls-remote` 已不存在 | 在结算报告记录复核输出（空） |
 | `skipped-protected` | 2 | 受保护分支或源=合入目标 | 不删除；报告说明拒绝原因 |
-| `skipped-not-merged` | 2 | `merge-base --is-ancestor` 未通过 | 先合入；不得删除 |
+| `skipped-not-merged` | 2 | `merge-base --is-ancestor` 未通过（含 rebase 合入后原始源支非祖先） | 先合入/恢复 merge 祖先关系；不得强删；`-record` 登记 `branch-delete-refused` |
 | `pending-delete-denied` | 4 | 删除被拒：源namespace不符/受保护/未合入beta/无法证明（`delete-denied` / `protected-ref` / HTTP 403 / `delete-disabled`） | **不 force、不绕过策略**；按下面「删除被拒处置/上报路径」处理 |
 | `delete-failed` | 1 | 非权限类删除失败（协议/网络/钩子等） | 立即 `lane_notify blocked`（marker `BRANCH-DELETE-FAILED ...`），不得标 done |
 | `verify-failed` | 1 | 删除后 `ls-remote` 仍显示该分支，或复核命令失败 | 立即 `lane_notify blocked`（marker `BRANCH-DELETE-FAILED ... code=verify-failed`），不得标 done |
@@ -61,7 +80,36 @@ bridge branch cleanup \
 `verified_absent`、`denial_code`、`delete_output`、`report_marker`、
 `report_action`；CLI 基础设施错误也保留 `status` / `ok` / `error` 与同一组
 结果字段（不会丢弃 marker），人类可读输出同样打印 marker/action/删除输出。
-失败输出中的 URL userinfo 与 token 形状已脱敏。
+失败输出中的 URL userinfo 与 token 形状已脱敏。`-record PATH` 会把非成功
+清理结果追加到 JSONL 账本（`record_path` 回显在结果里），见下一节。
+
+## 失败登记（JSONL，2026-12-22）
+
+「合入即删」与「失败登记」是同一个闭环：只要本次合入的源支没有被证明删除
+（`delete-denied`/403、未合入/非祖先、删除失败、删除后仍存在、检查基础设
+施失败），merge lane 就不得把结果静默丢掉或只写一句口头说明，必须在调用
+`bridge branch cleanup` 时传 `-record`，由工具追加一行 JSONL：
+
+```sh
+bridge branch cleanup -dir <checkout> -source fix/a,fix/b -merged-into beta \
+  -record reports/cleanup-ledger.jsonl -dispatch-id <id> -lane-id <id> -json
+```
+
+记录类型（`kind`）：
+
+| 状态 | kind | exit_code | 说明 |
+|---|---|---:|---|
+| `pending-delete-denied` | `branch-delete-pending` | 4 | broker 拒绝，分支保留；含 `denial_code`、`post_delete_tip`、脱敏删除输出 |
+| `skipped-not-merged` | `branch-delete-refused` | 2 | 源支不是实时目标祖先（含 rebase 合入），拒绝删除 |
+| `delete-failed` / `verify-failed` / `error` | `branch-delete-failed` | 1 | 硬失败或复核失败，必须 `lane_notify blocked` |
+
+每条记录含 `at`、`dispatch_id`、`lane_id`、`remote`、`source_ref`、
+`integration_ref`、`integration_tip`、`pre_delete_tip`、`post_delete_tip`、
+`status`、`denial_code`、`exit_code`、`report_marker`、`reason`、
+`delete_output`（已脱敏）。成功删除、本来不存在、受保护拒绝不记账，账本只
+保留未解决清理债；控制面按 `denial_code`/`source_ref` 复核后重跑删支或从
+`post_delete_tip` 证明祖先关系后清理，清理成功后该条留作历史证据（不删行）。
+账本追加使用 `O_APPEND`，并发 lane 不会写坏 JSON 行。
 
 ## 删除被拒（pending-delete-denied）时的处置/上报路径
 
@@ -71,7 +119,7 @@ cred broker 的常规 lane capability（lease/dispatch 发放）不含 Delete gr
 live `beta` tip的祖先（capability的ref_allow/受保护ref校验照常）。显式
 Delete grant 不会放宽此边界。此时 `delete-denied` 只剩 fail-closed 的情形：
 源namespace不符、受保护ref（`main`/`master`/`beta` 及与 branchcleanup 对齐的
-`backup*`/`*-backup*`/`live*` 模式）、未合入 beta 或合入无法证明（protected
+`crawl*`/`backup*`/`*-backup*`/`live*`/`in-flight*` 模式）、未合入 beta 或合入无法证明（protected
 ref在部分路径返回 `protected-ref`，HTTP层表现为403）。这不是 merge 失败，
 处置如下：
 
@@ -91,7 +139,7 @@ ref在部分路径返回 `protected-ref`，HTTP层表现为403）。这不是 me
    清理确认前不写 done；否则 merge 本身可结算，但 pending 条目必须保留在报告中。
 4. **控制面清理交接**：supervisor/控制面用具备删除权限的凭据（或 admin 流程）
    先复核源分支 tip 已是合入目标的祖先，再执行删除并用 `ls-remote --heads`
-   复核不存在；受保护分支（`main`/`master`/`beta`/`backup*`/`live*`）一律排除。
+   复核不存在；受保护分支（`main`/`master`/`beta`/`crawl*`/`backup*`/`live*`/`in-flight*`）一律排除。
    本 lane 不直接操作控制面本地分支，只在结算报告列出待清理清单建议。
 
 ## merge 结算报告模板（必填节）
@@ -159,9 +207,16 @@ CGO_ENABLED=0 go build ./cmd/bridge
 ```
 
 单测覆盖：成功删除 + `ls-remote` 复核、分支本来不存在、保护分支
-（main/master/beta/backup/ `*-backup-*` /live/自定义 keep）、源=合入目标、
+（main/master/beta/crawl/backup/`*-backup-*`/live/in-flight/自定义 keep）、
+多源支批删除与失败登记 JSONL、源=合入目标、
 未合入拒绝、`delete-denied`/`protected-ref`/403/`delete-disabled` 归类为
 可上报 pending、其他删除失败、删除后仍存在、复核命令失败、预检/祖先检查
 失败、非法分支名、输出脱敏，以及真实 git 裸仓端到端删除：本地目标 ref
 陈旧仍按远端实时 tip 删除、另一 checkout 合入后本地缺少实时 tip 对象时
-fetch 重试后删除。
+fetch 重试后删除；真实 CLI 批删除成功复核为空，混合批中 pending/refused 写入
+账本且受保护支不记账。
+
+2026-12-22 冒烟脚本：`scripts/acceptance-merge-lane-delete-branch-20261222.sh`
+（真实 git bare remote + `git merge --no-ff` + 构建出的 `bridge branch cleanup`
+二进制；验证合入后源支真删、`ls-remote` 空、403 钩子拒绝登记 pending、
+未合入/受保护支保留）。

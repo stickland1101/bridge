@@ -395,14 +395,21 @@ func deletableSourceRef(ref string) bool {
 
 // protectedDeletePatterns are never deletable through the relay, even if a
 // capability's RefAllow would otherwise cover them. main/master/beta are the
-// protected push refs; backup/live mirror the branch-cleanup keep patterns so
-// cleanup tooling and the relay agree on what is protected.
+// protected push refs; crawl/backup/live/in-flight mirror the branch-cleanup
+// keep patterns so cleanup tooling and the relay agree on what is protected.
 var protectedDeletePatterns = []string{
 	"main", "master", "beta",
+	"crawl", "crawl/*", "crawl-*", "crawl_*",
 	"backup", "backup/*", "backup-*", "backup_*",
 	"*-backup", "*-backup-*", "*-backup.*",
 	"*_backup", "*_backup-*",
 	"live", "live/*", "live-*", "live_*",
+	"in-flight", "in-flight/*", "in-flight-*", "in-flight_*",
+	"inflight", "inflight/*", "inflight-*", "inflight_*",
+	"*/in-flight", "*/in-flight/*", "*/in-flight-*", "*/in-flight_*",
+	"*/inflight", "*/inflight/*", "*/inflight-*", "*/inflight_*",
+	"*/*in-flight*", "*/*/*in-flight*",
+	"*/*inflight*", "*/*/*inflight*",
 }
 
 func protectedDelete(ref string) bool {

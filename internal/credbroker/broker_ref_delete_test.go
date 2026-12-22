@@ -135,6 +135,11 @@ func TestProtectedDeletePatternsMirrorBranchCleanup(t *testing.T) {
 		"refs/heads/local_backup", "refs/heads/local_backup-20261207",
 		"refs/heads/live", "refs/heads/live/prod-20261215", "refs/heads/live-old",
 		"refs/heads/live_20261215",
+		"refs/heads/crawl", "refs/heads/crawl/full-20261126", "refs/heads/crawl-old",
+		"refs/heads/crawl_20261222",
+		"refs/heads/in-flight", "refs/heads/in-flight/lane-1", "refs/heads/in-flight-lane",
+		"refs/heads/inflight", "refs/heads/inflight/lane-1", "refs/heads/inflight_lane",
+		"refs/heads/fix/foo-in-flight", "refs/heads/fix/foo-inflight-2",
 	} {
 		if !protectedDelete(ref) {
 			t.Fatalf("%q must be protected from deletion", ref)
@@ -162,7 +167,7 @@ func TestDeleteCandidateDoesNotNeedDeleteFlag(t *testing.T) {
 	}
 	for _, ref := range []string{
 		"refs/heads/main", "refs/heads/beta", "refs/heads/backup-20261207",
-		"refs/heads/crawl/w",
+		"refs/heads/crawl/w", "refs/heads/in-flight/w", "refs/heads/fix/in-flight-w",
 	} {
 		if d := cap.checkDeleteGrant("git/test", ref); d == nil || d.Code != CodeDeleteDenied {
 			t.Fatalf("delete %q = %+v, want %s", ref, d, CodeDeleteDenied)
