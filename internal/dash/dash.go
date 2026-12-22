@@ -395,6 +395,15 @@ type Config struct {
 	// LaneLedgerPath is the unified DB read by /api/lane-ledger* (default:
 	// BridgeDBPath, then bridgedb.DefaultPath()). Missing file => empty state.
 	LaneLedgerPath string
+	// BranchMetricsDBPath is the unified DB read by /api/branch-metrics
+	// (default: LaneLedgerPath, BridgeDBPath, then bridgedb.DefaultPath()).
+	// The endpoint only reads the DB; it never runs git or probes a remote.
+	BranchMetricsDBPath string
+	// BranchMetricsRepos is the comma list of repos always shown by the
+	// branch-metrics view (default five: bridge,colab-lab,one-agent,newapi,okx).
+	BranchMetricsRepos string
+	// BranchMetricsMaxAge is the freshness horizon for the dual-link view.
+	BranchMetricsMaxAge time.Duration
 	// BridgeDBSocket is the opt-in v1 owner reader for relay current state.
 	BridgeDBSocket string
 
@@ -1409,6 +1418,8 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			c.handleKeeperInboxWake(w, r)
 		case strings.HasSuffix(p, "/api/keeper/snapshot") || strings.HasSuffix(p, "/api/snapshot"):
 			c.handleKeeperSnapshot(w, r)
+		case strings.HasSuffix(p, "/api/branch-metrics"):
+			c.handleBranchMetrics(w, r)
 		case strings.HasSuffix(p, "/api/lane-ledger") || strings.HasSuffix(p, "/api/lane-ledger/snapshot") ||
 			strings.HasSuffix(p, "/api/lane-ledger/lanes") || strings.Contains(p, "/api/lane-ledger/lanes/") ||
 			strings.HasSuffix(p, "/api/lane-ledger/evaluations") || strings.HasSuffix(p, "/api/lane-ledger/evals") ||
