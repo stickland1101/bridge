@@ -1054,6 +1054,7 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 
 	// 动态卡片排在旧卡片之后：概览先给 backends.json 的主执行端，
 	// 再列 colab 租约与服务器执行端。
+	legacyCardCount := len(out.Backends)
 	out.Backends = append(out.Backends, colabCards...)
 	out.Backends = append(out.Backends, serverCards...)
 	// discovery 卡片最后追加（已在 providerCards 内按 priority 降序、
@@ -1071,9 +1072,12 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 		out.Backends = append(out.Backends, pc)
 	}
 	if dbSources.active && dbSources.components.enabled {
-		// The unified components table is authoritative for the card list
+		// The unified components table is authoritative for legacy cards
 		// when explicitly enabled; never fall back to hidden legacy cards.
-		out.Backends = append([]Backend{}, dbSources.backends...)
+		// Dynamic lease/server/provider cards are collected from separate
+		// authoritative sources and must not be dropped by that replacement.
+		dynamicCards := append([]Backend(nil), out.Backends[legacyCardCount:]...)
+		out.Backends = mergeUnifiedComponentCards(dbSources.backends, dynamicCards)
 	}
 	out.Providers = providerStatuses
 	if schedState != nil {

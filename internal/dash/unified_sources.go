@@ -570,3 +570,27 @@ func sessionEventFromRow(ev bridgedb.Event) (sessionlog.Event, bool) {
 	}
 	return se, true
 }
+
+// mergeUnifiedComponentCards 合并 components 表的 legacy 卡与租约/服务器/
+// provider 动态卡。components 表对 legacy 卡保持权威；动态卡来自各自独立
+// 权威源（leases 表 + relay/provider 文件），同名时动态卡代表最新事实，
+// 不允许被 components 整表替换丢掉，也不重复出卡。
+func mergeUnifiedComponentCards(componentCards, dynamicCards []Backend) []Backend {
+	if len(dynamicCards) == 0 {
+		return append([]Backend(nil), componentCards...)
+	}
+	dynamicNames := make(map[string]bool, len(dynamicCards))
+	for _, card := range dynamicCards {
+		if name := strings.TrimSpace(card.Name); name != "" {
+			dynamicNames[name] = true
+		}
+	}
+	out := make([]Backend, 0, len(componentCards)+len(dynamicCards))
+	for _, card := range componentCards {
+		if name := strings.TrimSpace(card.Name); name != "" && dynamicNames[name] {
+			continue
+		}
+		out = append(out, card)
+	}
+	return append(out, dynamicCards...)
+}
