@@ -348,10 +348,6 @@ func (c *Collector) applyTempKeyGate(ctx context.Context, actor string, rows []b
 	defer cancel()
 	out := make([]tempkeygate.Decision, 0, len(decisions))
 	var errs []string
-	byName := make(map[string]bridgedb.TempKeyPoolEntry, len(rows))
-	for _, row := range rows {
-		byName[row.Name] = row
-	}
 	modelsPath := c.tempKeysModelsPath()
 	snapshot, err := readTempKeyModelsSnapshot(modelsPath)
 	if err != nil {
@@ -362,7 +358,17 @@ func (c *Collector) applyTempKeyGate(ctx context.Context, actor string, rows []b
 		return append(out, decisions...), []string{"db: " + err.Error()}
 	}
 	defer st.Close()
-	current := append([]bridgedb.TempKeyPoolEntry{}, rows...)
+	// Re-read under the apply mutex: the caller's snapshot may predate an
+	// admission or deletion, and using it would drop that row from the
+	// regenerated models.json projection.
+	current, err := st.ListTempKeyPool(ctx)
+	if err != nil {
+		return append(out, decisions...), []string{"db list: " + err.Error()}
+	}
+	byName := make(map[string]bridgedb.TempKeyPoolEntry, len(current))
+	for _, row := range current {
+		byName[row.Name] = row
+	}
 	now := time.Now().UTC()
 
 	for _, d := range decisions {

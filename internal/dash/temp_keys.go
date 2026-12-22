@@ -374,6 +374,10 @@ func (c *Collector) handleTempKeyAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Serialize the DB + models.json mutation with the gate sweep so neither
+	// side can overwrite the other's projection from a stale snapshot.
+	c.tempKeyApplyMu.Lock()
+	defer c.tempKeyApplyMu.Unlock()
 	modelsPath := c.tempKeysModelsPath()
 	snapshot, err := readTempKeyModelsSnapshot(modelsPath)
 	if err != nil {
@@ -607,6 +611,9 @@ func (c *Collector) handleTempKeyDelete(w http.ResponseWriter, r *http.Request) 
 			"error": "临时 key 仍有在飞请求，已改为 retiring，等请求结束后由自动移除门清理"})
 		return
 	}
+	// Same projection lock as admission and the gate sweep.
+	c.tempKeyApplyMu.Lock()
+	defer c.tempKeyApplyMu.Unlock()
 	actor := principalName(r)
 	if tempKeyDBWriteDisabled() {
 		c.audit(r, "temp-keys.delete", entry, false, "db write disabled")
