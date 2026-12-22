@@ -38,7 +38,7 @@ const (
 	sqliteBusyTimeoutMS = 5000
 	sqliteReadBusyTOMS  = 2000
 	// CurrentSchemaVersion is the largest migration this binary understands.
-	CurrentSchemaVersion = pipelineTablesSchemaVersion
+	CurrentSchemaVersion = branchMetricsSchemaVersion
 
 	defaultLaneTTL       = 45 * time.Minute
 	defaultGrantLease    = 2 * time.Minute

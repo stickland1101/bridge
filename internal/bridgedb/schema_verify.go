@@ -64,10 +64,16 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Columns:     []string{"train_id", "change_id", "repo", "branch", "lane_id", "head_sha", "marker", "state", "phase", "source", "created_at_ms", "updated_at_ms", "deployed_at_ms", "metadata_json"},
 	},
 	{
-		Version:     pipelineTablesSchemaVersion,
-		MigrationID: "20261221214736_pipeline_tables",
-		Name:        "pipeline_events",
-		Columns:     []string{"event_id", "event_key", "change_id", "train_id", "lane_id", "kind", "from_state", "to_state", "source", "reason", "payload_json", "created_at_ms"},
+		Version:     branchMetricsSchemaVersion,
+		MigrationID: "20261222072330_branch_metrics",
+		Name:        "branch_deletions",
+		Columns:     []string{"deletion_id", "repo", "branch", "manifest", "head_sha", "target_ref", "target_sha", "tier", "reason_code", "requester", "restore_ref", "deleted_at_ms", "metadata_json"},
+	},
+	{
+		Version:     branchMetricsSchemaVersion,
+		MigrationID: "20261222072330_branch_metrics",
+		Name:        "branch_metrics",
+		Columns:     []string{"repo", "revision", "observed_at_ms", "source", "total", "in_flight", "pending_merge", "oldest_age_s", "oldest_branch", "merged_not_deleted", "merged_oldest_age_s", "orphans", "over_sla", "delete_recreate_events", "remote_observed_at_ms", "remote_freshness", "manifest_observed_at_ms", "manifest_freshness", "keeper_alert", "keeper_pointer", "detail_json", "updated_at_ms"},
 	},
 }
 
@@ -86,7 +92,10 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{Version: pipelineTablesSchemaVersion, MigrationID: "20261221214736_pipeline_tables", Name: "idx_pipeline_events_change"},
 	{Version: pipelineTablesSchemaVersion, MigrationID: "20261221214736_pipeline_tables", Name: "idx_pipeline_events_train"},
 	{Version: pipelineTablesSchemaVersion, MigrationID: "20261221214736_pipeline_tables", Name: "idx_pipeline_events_lane"},
-	{Version: pipelineTablesSchemaVersion, MigrationID: "20261221214736_pipeline_tables", Name: "idx_pipeline_events_kind_created"},
+	{Version: branchMetricsSchemaVersion, MigrationID: "20261222072330_branch_metrics", Name: "idx_branch_deletions_repo_at"},
+	{Version: branchMetricsSchemaVersion, MigrationID: "20261222072330_branch_metrics", Name: "idx_branch_deletions_repo_branch"},
+	{Version: branchMetricsSchemaVersion, MigrationID: "20261222072330_branch_metrics", Name: "idx_branch_metrics_observed"},
+	{Version: branchMetricsSchemaVersion, MigrationID: "20261222072330_branch_metrics", Name: "idx_branch_metrics_keeper"},
 }
 
 type schemaQueryer interface {
