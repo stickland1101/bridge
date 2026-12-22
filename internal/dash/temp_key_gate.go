@@ -77,6 +77,31 @@ func tempKeyGatePolicyFromEnv() tempkeygate.Policy {
 	return p.Normalized()
 }
 
+// tempKeyGateSweepInterval returns how often the background apply sweep runs.
+// Shadow mode never sweeps on its own: it stays observational and is driven by
+// the explicit POST endpoint. Apply mode (shadow=false) sweeps by default; an
+// interval of 0 disables the ticker without changing the explicit endpoint.
+func tempKeyGateSweepInterval() time.Duration {
+	if tempKeyGateDisabled() || tempKeyGatePolicyFromEnv().Shadow {
+		return 0
+	}
+	raw := strings.TrimSpace(os.Getenv("BRIDGE_TEMP_KEY_GATE_INTERVAL"))
+	if raw == "" {
+		return time.Minute
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return time.Minute
+	}
+	if d == 0 {
+		return 0
+	}
+	if d < 100*time.Millisecond {
+		return 100 * time.Millisecond
+	}
+	return d
+}
+
 func tempKeyGateDisabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("BRIDGE_TEMP_KEY_GATE_DISABLED"))) {
 	case "1", "true", "yes", "on":
@@ -261,6 +286,47 @@ func (c *Collector) handleTempKeyGate(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// tempKeyGateSweep is the automatic apply tick. It reuses the same durable
+// evidence and mutation path as POST /api/temp-keys/gate, but needs no admin
+// request. Shadow mode is a no-op here (the explicit endpoint still records
+// shadow decisions); the kill switch and in-flight leases are enforced by the
+// shared gate/apply code.
+func (c *Collector) tempKeyGateSweep(ctx context.Context) []string {
+	if tempKeyGateDisabled() {
+		return nil
+	}
+	g := c.tempKeyGate()
+	if g.Policy().Shadow {
+		return nil
+	}
+	entries, rows, err := c.tempKeyGateSnapshot(ctx)
+	if err != nil {
+		return []string{"snapshot: " + err.Error()}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	decisions := g.PlanAt(entries, time.Now().UTC())
+	actionable := false
+	for _, d := range decisions {
+		if d.Action != tempkeygate.ActionHold {
+			actionable = true
+			break
+		}
+	}
+	if !actionable {
+		return nil
+	}
+	applied, errs := c.applyTempKeyGate(ctx, "temp-key-gate", rows, decisions)
+	for _, d := range applied {
+		if d.Applied || d.Deferred {
+			fmt.Fprintf(os.Stderr, "dash: temp-key gate name=%s action=%s reason=%s in_flight=%d\n",
+				d.Name, d.Action, d.Reason, d.InFlight)
+		}
+	}
+	return errs
+}
+
 func filterTempKeyRows(rows []bridgedb.TempKeyPoolEntry, name string) []bridgedb.TempKeyPoolEntry {
 	out := make([]bridgedb.TempKeyPoolEntry, 0, len(rows))
 	for _, row := range rows {
@@ -276,6 +342,8 @@ func filterTempKeyRows(rows []bridgedb.TempKeyPoolEntry, name string) []bridgedb
 // retire remove the key from models.json but keep the DB row and secret so
 // in-flight requests can finish; remove deletes all three with rollback.
 func (c *Collector) applyTempKeyGate(ctx context.Context, actor string, rows []bridgedb.TempKeyPoolEntry, decisions []tempkeygate.Decision) ([]tempkeygate.Decision, []string) {
+	c.tempKeyApplyMu.Lock()
+	defer c.tempKeyApplyMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	out := make([]tempkeygate.Decision, 0, len(decisions))

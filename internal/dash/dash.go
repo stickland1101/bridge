@@ -573,6 +573,9 @@ type Collector struct {
 	// dash handler.
 	tempKeyGateMu    sync.Mutex
 	tempKeyGateState *tempkeygate.Gate
+	// tempKeyApplyMu serializes the manual endpoint and the autonomous sweep so
+	// two apply passes cannot interleave DB/models/keystore mutations.
+	tempKeyApplyMu sync.Mutex
 
 	// threePoolMu 保护三池页的 60 秒缓存。三池采集读多个状态文件，
 	// 页面请求只拿缓存副本，避免并发 Refresh 或调用方改写缓存。
@@ -877,6 +880,16 @@ func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 	defer t.Stop()
 	st := time.NewTicker(configSyncInterval)
 	defer st.Stop()
+	// The S3 apply sweep is independent of the collection interval: shadow mode
+	// (the default) returns 0 and keeps the gate observational only.
+	gateEvery := tempKeyGateSweepInterval()
+	var gateT *time.Ticker
+	var gateC <-chan time.Time
+	if gateEvery > 0 {
+		gateT = time.NewTicker(gateEvery)
+		defer gateT.Stop()
+		gateC = gateT.C
+	}
 	c.Refresh(ctx)
 	for {
 		select {
@@ -884,6 +897,10 @@ func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 			return
 		case <-t.C:
 			c.Refresh(ctx)
+		case <-gateC:
+			if errs := c.tempKeyGateSweep(ctx); len(errs) > 0 {
+				fmt.Fprintf(os.Stderr, "dash: temp-key gate sweep: %s\n", strings.Join(errs, "; "))
+			}
 		case <-st.C:
 			// 另一个 dash 实例/手工改了配置时，本实例的 Router 内存也要
 			// 跟上；失败只记日志，下一轮继续试。

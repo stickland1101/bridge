@@ -298,3 +298,172 @@ func TestTempKeyGateKillSwitch(t *testing.T) {
 		t.Fatalf("disabled gate = %d body=%s, want 503 gate_disabled", w.Code, w.Body.String())
 	}
 }
+
+func tempKeyGateApplyEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_SHADOW", "false")
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_DISABLED", "")
+}
+
+// TestTempKeyGateSweepInterval pins the safe default: no autonomous sweep in
+// shadow mode or when the kill switch is on, and 0 explicitly disables it.
+func TestTempKeyGateSweepInterval(t *testing.T) {
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_DISABLED", "")
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_SHADOW", "true")
+	if got := tempKeyGateSweepInterval(); got != 0 {
+		t.Fatalf("shadow interval = %s, want 0", got)
+	}
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_SHADOW", "false")
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_INTERVAL", "250ms")
+	if got := tempKeyGateSweepInterval(); got != 250*time.Millisecond {
+		t.Fatalf("configured interval = %s, want 250ms", got)
+	}
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_INTERVAL", "0")
+	if got := tempKeyGateSweepInterval(); got != 0 {
+		t.Fatalf("zero interval = %s, want disabled", got)
+	}
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_INTERVAL", "bogus")
+	if got := tempKeyGateSweepInterval(); got != time.Minute {
+		t.Fatalf("invalid interval = %s, want 1m fallback", got)
+	}
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_DISABLED", "1")
+	if got := tempKeyGateSweepInterval(); got != 0 {
+		t.Fatalf("kill-switch interval = %s, want 0", got)
+	}
+}
+
+// TestTempKeyGateSweepShadowDoesNotMutate proves the autonomous tick stays a
+// no-op in shadow mode even when a row is already expired.
+func TestTempKeyGateSweepShadowDoesNotMutate(t *testing.T) {
+	t.Setenv("BRIDGE_TEMP_KEY_GATE_SHADOW", "true")
+	c, _, _, modelsPath := setupTempKeysDash(t)
+	srv, _ := newTempKeyMockUpstream(t)
+	addPooledTempKey(t, c, c.Handler(""), srv.URL+"/v1")
+	mutateTempKeyRow(t, c, "good", func(row *bridgedb.TempKeyPoolEntry) {
+		row.CreatedAtMS = time.Now().Add(-25 * time.Hour).UnixMilli()
+		row.ExpiresAtMS = time.Now().Add(-time.Hour).UnixMilli()
+	})
+	if errs := c.tempKeyGateSweep(context.Background()); len(errs) != 0 {
+		t.Fatalf("shadow sweep errors = %v", errs)
+	}
+	if _, ok := pooledTempKey(t, c, "good"); !ok {
+		t.Fatal("shadow sweep removed the DB row")
+	}
+	if _, ok := readTempKeyModels(t, modelsPath)["temp-key-good"]; !ok {
+		t.Fatal("shadow sweep removed the models provider")
+	}
+}
+
+// TestTempKeyGateSweepTTLApplyRemovesAll is the autonomous TTL path: no HTTP
+// gate request, but DB + models + keystore are cleaned.
+func TestTempKeyGateSweepTTLApplyRemovesAll(t *testing.T) {
+	tempKeyGateApplyEnv(t)
+	c, _, _, modelsPath := setupTempKeysDash(t)
+	srv, _ := newTempKeyMockUpstream(t)
+	addPooledTempKey(t, c, c.Handler(""), srv.URL+"/v1")
+	mutateTempKeyRow(t, c, "good", func(row *bridgedb.TempKeyPoolEntry) {
+		row.CreatedAtMS = time.Now().Add(-25 * time.Hour).UnixMilli()
+		row.ExpiresAtMS = time.Now().Add(-time.Hour).UnixMilli()
+	})
+	if errs := c.tempKeyGateSweep(context.Background()); len(errs) != 0 {
+		t.Fatalf("sweep errors = %v", errs)
+	}
+	if _, ok := pooledTempKey(t, c, "good"); ok {
+		t.Fatal("DB row survived autonomous TTL removal")
+	}
+	if _, ok := readTempKeyModels(t, modelsPath)["temp-key-good"]; ok {
+		t.Fatal("models provider survived autonomous TTL removal")
+	}
+	ks, err := c.openCreds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Get("ai/good"); !errorsIsNotFound(err) {
+		t.Fatalf("keystore after autonomous TTL removal err=%v, want not found", err)
+	}
+}
+
+// TestTempKeyGateSweepInFlightRetiresNotRemoves proves the autonomous path
+// cannot kill a leased key: it retires, keeps the secret, and removes only
+// after the last release.
+func TestTempKeyGateSweepInFlightRetiresNotRemoves(t *testing.T) {
+	tempKeyGateApplyEnv(t)
+	c, _, _, modelsPath := setupTempKeysDash(t)
+	srv, _ := newTempKeyMockUpstream(t)
+	addPooledTempKey(t, c, c.Handler(""), srv.URL+"/v1")
+	mutateTempKeyRow(t, c, "good", func(row *bridgedb.TempKeyPoolEntry) {
+		row.CreatedAtMS = time.Now().Add(-25 * time.Hour).UnixMilli()
+		row.ExpiresAtMS = time.Now().Add(-time.Hour).UnixMilli()
+	})
+	lease := c.tempKeyGate().Acquire("good")
+	if errs := c.tempKeyGateSweep(context.Background()); len(errs) != 0 {
+		t.Fatalf("in-flight sweep errors = %v", errs)
+	}
+	row, ok := pooledTempKey(t, c, "good")
+	if !ok || row.State != bridgedb.TempKeyPoolStateRetiring {
+		t.Fatalf("row after in-flight sweep = %+v ok=%v, want retiring", row, ok)
+	}
+	if _, ok := readTempKeyModels(t, modelsPath)["temp-key-good"]; ok {
+		t.Fatal("retiring key still in models.json")
+	}
+	ks, err := c.openCreds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Get("ai/good"); err != nil {
+		t.Fatalf("in-flight secret was deleted: %v", err)
+	}
+	lease.Release()
+	if errs := c.tempKeyGateSweep(context.Background()); len(errs) != 0 {
+		t.Fatalf("post-release sweep errors = %v", errs)
+	}
+	if _, ok := pooledTempKey(t, c, "good"); ok {
+		t.Fatal("DB row survived post-release sweep")
+	}
+	ksAfter, err := c.openCreds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ksAfter.Get("ai/good"); !errorsIsNotFound(err) {
+		t.Fatalf("keystore after release err=%v, want not found", err)
+	}
+}
+
+// TestTempKeyGateSweepIsolationAndProbeRemoval covers auth isolation and
+// probe-failure removal without a manual gate request.
+func TestTempKeyGateSweepIsolationAndProbeRemoval(t *testing.T) {
+	t.Run("auth-isolate", func(t *testing.T) {
+		tempKeyGateApplyEnv(t)
+		c, _, _, modelsPath := setupTempKeysDash(t)
+		srv, _ := newTempKeyMockUpstream(t)
+		addPooledTempKey(t, c, c.Handler(""), srv.URL+"/v1")
+		mutateTempKeyRow(t, c, "good", func(row *bridgedb.TempKeyPoolEntry) {
+			row.ProbeStatus, row.ConsecutiveFailures = "auth_disabled", 1
+		})
+		if errs := c.tempKeyGateSweep(context.Background()); len(errs) != 0 {
+			t.Fatalf("auth sweep errors = %v", errs)
+		}
+		row, ok := pooledTempKey(t, c, "good")
+		if !ok || row.State != bridgedb.TempKeyPoolStateIsolated || row.IsolateReason != tempkeygate.ReasonAuthDisabled {
+			t.Fatalf("auth row = %+v ok=%v", row, ok)
+		}
+		if _, ok := readTempKeyModels(t, modelsPath)["temp-key-good"]; ok {
+			t.Fatal("isolated key still in models.json")
+		}
+	})
+	t.Run("probe-remove", func(t *testing.T) {
+		tempKeyGateApplyEnv(t)
+		c, _, _, _ := setupTempKeysDash(t)
+		srv, _ := newTempKeyMockUpstream(t)
+		addPooledTempKey(t, c, c.Handler(""), srv.URL+"/v1")
+		mutateTempKeyRow(t, c, "good", func(row *bridgedb.TempKeyPoolEntry) {
+			row.ProbeStatus, row.ConsecutiveFailures = "upstream_down", tempkeygate.DefaultProbeFailureLimit
+		})
+		if errs := c.tempKeyGateSweep(context.Background()); len(errs) != 0 {
+			t.Fatalf("probe sweep errors = %v", errs)
+		}
+		if _, ok := pooledTempKey(t, c, "good"); ok {
+			t.Fatal("probe-failed key survived autonomous removal")
+		}
+	})
+}
