@@ -458,7 +458,10 @@ services:
     entrypoint: ["/usr/local/bin/cred-broker"]
     command: ["-config", "/home/bridge/.config/bridge/cred-broker.json"]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18996/healthz"]
+      # Data plane AND admin socket: cred-lease depends on this health, and the
+      # admin unix socket is what it mints through. Checking only the TCP
+      # healthz let the lease container start before admin.sock was bound.
+      test: ["CMD", "/bin/sh", "-c", "curl -fsS http://127.0.0.1:18996/healthz && test -S /home/bridge/.local/state/bridge/cred-broker/admin.sock"]
       interval: 15s
       timeout: 3s
       retries: 3
@@ -481,7 +484,11 @@ services:
     container_name: bridge-cred-lease
     profiles: ["cred-lease"]
     depends_on:
-      - cred-broker
+      cred-broker:
+        # service_started was the race: the lease container came up while the
+        # broker was still binding admin.sock. Wait for the broker healthcheck,
+        # which now covers the admin socket too.
+        condition: service_healthy
     environment:
       HOME: /home/bridge
       BRIDGE_CRED_LEASE_BOOTSTRAP: "on"
@@ -493,6 +500,9 @@ services:
       BRIDGE_CRED_LEASE_SPEC: /home/bridge/.config/bridge/cred-lease.json
       BRIDGE_CRED_LEASE_ENV_FILE: /home/bridge/.local/state/bridge/cred-broker/lane.env
       BRIDGE_CRED_LEASE_TOKEN_FILE: /home/bridge/.local/state/bridge/cred-broker/lease.token
+      # Bounded wait for admin.sock at startup (default 30s). Escape hatch /
+      # rollback: 0 or off restores the old fail-immediately behaviour.
+      BRIDGE_CRED_LEASE_READY_TIMEOUT: "${BRIDGE_CRED_LEASE_READY_TIMEOUT:-30s}"
     volumes:
       - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
       - /home/collin/.config/bridge:/home/bridge/.config/bridge:ro

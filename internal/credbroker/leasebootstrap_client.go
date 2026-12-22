@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -32,19 +33,34 @@ type LeaseClient struct {
 	hc     *http.Client
 }
 
+// errLeaseSocketNotReady marks the one post-bind startup window: the socket
+// exists but the broker has not chmodded it to 0600 yet. It is retryable only
+// while a bounded readiness wait is running; NewLeaseClient still refuses it.
+var errLeaseSocketNotReady = errors.New("admin socket not ready")
+
+// validateLeaseSocketPath checks the parts of a socket path that waiting can
+// never fix (empty, relative, or longer than sockaddr_un.sun_path).
+func validateLeaseSocketPath(socket string) (string, error) {
+	socket = strings.TrimSpace(socket)
+	if socket == "" {
+		return "", fmt.Errorf("cred-lease: admin socket path is required")
+	}
+	if !strings.HasPrefix(socket, "/") {
+		return "", fmt.Errorf("cred-lease: admin socket must be an absolute path")
+	}
+	if err := checkUnixSocketPath(socket); err != nil {
+		return "", fmt.Errorf("cred-lease: %w", err)
+	}
+	return socket, nil
+}
+
 // NewLeaseClient validates the socket path and builds a unix-socket client.
 // A socket that is group/world accessible, a symlink or too permissive is
 // refused: the admin plane is the only place capabilities are minted.
 func NewLeaseClient(socket string) (*LeaseClient, error) {
-	socket = strings.TrimSpace(socket)
-	if socket == "" {
-		return nil, fmt.Errorf("cred-lease: admin socket path is required")
-	}
-	if !strings.HasPrefix(socket, "/") {
-		return nil, fmt.Errorf("cred-lease: admin socket must be an absolute path")
-	}
-	if err := checkUnixSocketPath(socket); err != nil {
-		return nil, fmt.Errorf("cred-lease: %w", err)
+	socket, err := validateLeaseSocketPath(socket)
+	if err != nil {
+		return nil, err
 	}
 	fi, err := os.Lstat(socket)
 	if err != nil {
@@ -57,7 +73,7 @@ func NewLeaseClient(socket string) (*LeaseClient, error) {
 		return nil, fmt.Errorf("cred-lease: %s is not a unix socket", socket)
 	}
 	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("cred-lease: admin socket mode %04o is not 0600", perm)
+		return nil, fmt.Errorf("cred-lease: admin socket mode %04o is not 0600: %w", perm, errLeaseSocketNotReady)
 	}
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	tr := &http.Transport{
@@ -68,6 +84,48 @@ func NewLeaseClient(socket string) (*LeaseClient, error) {
 		MaxIdleConns:       1,
 	}
 	return &LeaseClient{base: "http://broker", socket: socket, hc: &http.Client{Transport: tr, Timeout: 15 * time.Second}}, nil
+}
+
+// WaitLeaseClient waits up to timeout for the broker admin socket to appear
+// and become usable, polling every interval (default 100ms). It exists for the
+// startup-order race: compose starts the lease container as soon as the broker
+// container exists, while the broker may still be opening its keystore and
+// binding the admin unix socket. A missing socket (and the brief bind->chmod
+// window) is retried; a symlink, a regular file, a bad mode that never clears,
+// or a bad path still fails, and the deadline bounds the whole wait. timeout<=0
+// means no deadline (the caller's context still bounds it); the caller uses 0
+// as the escape hatch and does not call this at all.
+func WaitLeaseClient(ctx context.Context, socket string, timeout, interval time.Duration) (*LeaseClient, error) {
+	socket, err := validateLeaseSocketPath(socket)
+	if err != nil {
+		return nil, err
+	}
+	if interval <= 0 {
+		interval = 100 * time.Millisecond
+	}
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	for {
+		c, err := NewLeaseClient(socket)
+		if err == nil {
+			return c, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errLeaseSocketNotReady) {
+			return nil, err
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("cred-lease: admin socket not ready after %s: %w", timeout, err)
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("cred-lease: waiting for admin socket: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 // newLeaseClientForURL is the test seam: the admin handler is exercised over
