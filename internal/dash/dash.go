@@ -488,6 +488,13 @@ type Config struct {
 	// 凭据事件与当前态元数据写入 cred_events/cred_capabilities 表，
 	// audit.jsonl 仅保留为双写过渡（BRIDGE_CRED_AUDIT_JSONL=off 后停写）。
 	CredsDBPath string
+	// ManifestRedirectURL overrides the GitHub App manifest redirect_url.
+	// Empty derives it from the dash request (same-window callback).
+	ManifestRedirectURL string
+	// ManifestGitHubWebBase overrides https://github.com for the manifest form.
+	ManifestGitHubWebBase string
+	// ManifestAppName overrides the default GitHub App name in the manifest.
+	ManifestAppName string
 
 	// FirstFramePath 是首帧快照落盘路径。空表示不启用首帧旧值回填。
 	FirstFramePath string
@@ -572,6 +579,11 @@ type Collector struct {
 	// 凭据事件库共享写句柄（惰性打开；Open 失败时内部降级到本地 spool）。
 	credsSinkOnce sync.Once
 	credsSink     *credevents.Sink
+
+	// Manifest wizard state (in-memory, one-time, short-lived).
+	manifestMu     sync.Mutex
+	manifestStates map[string]manifestFlowState
+	manifestNow    func() time.Time
 
 	// executor telemetry 统一 DB 写句柄（惰性打开；失败只降级为不落库）。
 	telemetryDBOnce sync.Once
@@ -1491,6 +1503,10 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			c.handleExecutorImport(w, r)
 		case strings.HasSuffix(p, "/api/agents"):
 			c.handleAgents(w, r)
+		case strings.HasSuffix(p, "/api/creds/manifest/start"):
+			c.handleCredsManifestStart(w, r)
+		case strings.HasSuffix(p, "/api/creds/manifest/callback"):
+			c.handleCredsManifestCallback(w, r)
 		case strings.HasSuffix(p, "/api/creds/events"):
 			c.handleCredsEvents(w, r)
 		case strings.HasSuffix(p, "/api/creds/audit"):

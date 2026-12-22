@@ -105,6 +105,7 @@ type KeyPolicy struct {
 type KeyInput struct {
 	Name     string
 	Kind     string
+	AppID    int64  // GitHub App ID (git_app only; mirrored in Username metadata)
 	Username string // git basic-auth user, or the site account name
 	Upstream string // informational: https://github.com, https://api.openai.com
 	Policy   KeyPolicy
@@ -133,6 +134,7 @@ type KeySecret struct {
 type KeyEntry struct {
 	Name            string    `json:"name"`
 	Kind            string    `json:"kind"`
+	AppID           int64     `json:"app_id,omitempty"`
 	Username        string    `json:"username,omitempty"`
 	Upstream        string    `json:"upstream,omitempty"`
 	Policy          KeyPolicy `json:"policy"`
@@ -452,13 +454,24 @@ func validateKeyInput(in KeyInput) (KeyInput, error) {
 		return in, fmt.Errorf("cred-keystore: name %q must match %s", in.Name, keyNamePattern)
 	}
 	switch in.Kind {
-	case KindGit, KindAI, KindAPI, KeyKindSite:
+	case KindGit, KindGitApp, KindAI, KindAPI, KeyKindSite:
 	case "":
-		return in, fmt.Errorf("cred-keystore: name %q needs a kind (git|ai|api|site)", in.Name)
+		return in, fmt.Errorf("cred-keystore: name %q needs a kind (git|git_app|ai|api|site)", in.Name)
 	default:
-		return in, fmt.Errorf("cred-keystore: name %q: unknown kind %q (git|ai|api|site)", in.Name, in.Kind)
+		return in, fmt.Errorf("cred-keystore: name %q: unknown kind %q (git|git_app|ai|api|site)", in.Name, in.Kind)
 	}
-	if err := checkKeySecret(in.Secret); err != nil {
+	if in.Kind == KindGitApp {
+		if in.AppID <= 0 {
+			if n, err := strconv.ParseInt(strings.TrimSpace(in.Username), 10, 64); err == nil && n > 0 {
+				in.AppID = n
+			}
+		}
+		if in.AppID <= 0 {
+			return in, fmt.Errorf("cred-keystore: name %q: git_app entry needs app_id", in.Name)
+		}
+		in.Username = strconv.FormatInt(in.AppID, 10)
+	}
+	if err := checkKeySecretForKind(in.Kind, in.Secret); err != nil {
 		return in, fmt.Errorf("cred-keystore: name %q: %w", in.Name, err)
 	}
 	if in.RotateAfterDays < 0 {
@@ -494,6 +507,25 @@ func checkKeySecret(secret string) error {
 	return nil
 }
 
+// checkKeySecretForKind applies the shape check for the payload kind. A
+// git_app value is a multi-line RSA private key PEM, so the single-line rule
+// only applies to the other kinds.
+func checkKeySecretForKind(kind, secret string) error {
+	if kind != KindGitApp {
+		return checkKeySecret(secret)
+	}
+	if secret == "" {
+		return fmt.Errorf("no secret value supplied")
+	}
+	if len(secret) > 64<<10 {
+		return fmt.Errorf("secret value is larger than 64 KiB")
+	}
+	if err := validateManifestPrivateKeyPEM(secret); err != nil {
+		return err
+	}
+	return nil
+}
+
 // normalizePolicy fills the kind defaults and refuses a policy that cannot
 // authorize anything, so a stored entry is always usable and never wider than
 // what the operator wrote.
@@ -506,7 +538,7 @@ func normalizePolicy(kind, name string, p KeyPolicy) (KeyPolicy, error) {
 	p.Hosts = normList(p.Hosts, false)
 	p.Models = normList(p.Models, false)
 	switch kind {
-	case KindGit:
+	case KindGit, KindGitApp:
 		if len(p.Ops) == 0 {
 			p.Ops = []string{OpFetch, OpPush}
 		}
@@ -677,15 +709,15 @@ func (k *KeyStore) Put(actor string, in KeyInput, replace bool) (*KeyEntry, erro
 // save; there is no history of credential values on disk by design.
 func (k *KeyStore) Rotate(actor, name, newSecret string) (*KeyEntry, error) {
 	name = strings.TrimSpace(name)
-	if err := checkKeySecret(newSecret); err != nil {
-		return nil, fmt.Errorf("cred-keystore: name %q: %w", name, err)
-	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	actor = defaultKeyActor(actor)
 	rec, ok := k.recs[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrKeyNotFound, name)
+	}
+	if err := checkKeySecretForKind(rec.Kind, newSecret); err != nil {
+		return nil, fmt.Errorf("cred-keystore: name %q: %w", name, err)
 	}
 	prev := *rec
 	rec.Version++
@@ -775,6 +807,11 @@ func (k *KeyStore) infoLocked(r *keyRecord) KeyEntry {
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ExpiresAt: r.ExpiresAt,
 		RotateAfterDays: r.RotateAfterDays, LastUsedAt: r.LastUsedAt,
 		UseCount: r.UseCount, Status: "active",
+	}
+	if r.Kind == KindGitApp {
+		if n, err := strconv.ParseInt(strings.TrimSpace(r.Username), 10, 64); err == nil {
+			e.AppID = n
+		}
 	}
 	if e.Expired(k.clock()) {
 		e.Status = "expired"
@@ -893,7 +930,7 @@ func (k *KeyStore) CheckGrant(name, kind, repo string, g Grant) error {
 		return fmt.Errorf("cred-keystore: grant entry %q does not match %s", g.Entry, name)
 	}
 	switch entryKind {
-	case KindGit:
+	case KindGit, KindGitApp:
 		for _, op := range g.Ops {
 			if !containsOp(entry.Policy.Ops, op) {
 				return &Denial{Code: CodeOpNotAuthorized, Entry: name, Op: op,

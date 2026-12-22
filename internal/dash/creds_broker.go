@@ -69,29 +69,35 @@ func (b *brokerKeystoreClient) do(method, path string, body any) (int, []byte, e
 	return resp.StatusCode, raw, nil
 }
 
-func (b *brokerKeystoreClient) list() ([]credbroker.KeyEntry, error) {
+func (b *brokerKeystoreClient) listStatus() ([]credbroker.KeyEntry, bool, error) {
 	status, raw, err := b.do(http.MethodGet, "/v1/keystore/list", nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var out struct {
-		OK      bool                  `json:"ok"`
-		Entries []credbroker.KeyEntry `json:"entries"`
-		Error   string                `json:"error"`
+		OK             bool                  `json:"ok"`
+		Entries        []credbroker.KeyEntry `json:"entries"`
+		ManifestWindow bool                  `json:"manifest_window"`
+		Error          string                `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("cred-broker 响应无效")
+		return nil, false, fmt.Errorf("cred-broker 响应无效")
 	}
 	if status != http.StatusOK || !out.OK {
 		if out.Error != "" {
-			return nil, fmt.Errorf("%s", out.Error)
+			return nil, false, fmt.Errorf("%s", out.Error)
 		}
-		return nil, fmt.Errorf("cred-broker 返回 %d", status)
+		return nil, false, fmt.Errorf("cred-broker 返回 %d", status)
 	}
 	if out.Entries == nil {
 		out.Entries = []credbroker.KeyEntry{}
 	}
-	return out.Entries, nil
+	return out.Entries, out.ManifestWindow, nil
+}
+
+func (b *brokerKeystoreClient) list() ([]credbroker.KeyEntry, error) {
+	entries, _, err := b.listStatus()
+	return entries, err
 }
 
 func (b *brokerKeystoreClient) post(path string, body any) (int, *brokerKeystoreResponse, error) {
@@ -117,6 +123,7 @@ type brokerPutBody struct {
 	Replace         bool     `json:"replace"`
 	Name            string   `json:"name"`
 	Kind            string   `json:"kind"`
+	AppID           int64    `json:"app_id,omitempty"`
 	Username        string   `json:"username"`
 	Upstream        string   `json:"upstream"`
 	Secret          string   `json:"secret"`
@@ -131,16 +138,17 @@ type brokerPutBody struct {
 
 func (c *Collector) credsBrokerViewList() credsView {
 	v := credsView{OK: true, Enabled: true,
-		Kinds:   []string{credbroker.KindGit, credbroker.KindAI, credbroker.KindAPI, credbroker.KeyKindSite},
+		Kinds:   []string{credbroker.KindGit, credbroker.KindGitApp, credbroker.KindAI, credbroker.KindAPI, credbroker.KeyKindSite},
 		Entries: []credsEntryView{}, Store: "cred-broker (bridge.db)"}
 	client := newBrokerKeystoreClient(c.credsBrokerSocket())
-	entries, err := client.list()
+	entries, manifestOn, err := client.listStatus()
 	if err != nil {
 		v.OK = false
 		v.Error = "密钥库服务不可用：" + err.Error()
 		return v
 	}
 	v.Entries = credsEntryViews(entries, time.Now())
+	v.ManifestWindow = manifestOn
 	return v
 }
 
@@ -177,7 +185,7 @@ func (c *Collector) handleCredsBroker(w http.ResponseWriter, r *http.Request, re
 		}
 		body = brokerPutBody{
 			Actor: actor, Replace: op == "update", Name: req.Name, Kind: req.Kind,
-			Username: req.Username, Upstream: req.Upstream, Secret: req.Secret,
+			AppID: req.AppID, Username: req.Username, Upstream: req.Upstream, Secret: req.Secret,
 			Ops: req.Ops, Repos: req.Repos, Refs: req.Refs, Hosts: req.Hosts,
 			Models: req.Models, ExpiresAt: exp, RotateAfterDays: req.RotateAfterDays,
 		}

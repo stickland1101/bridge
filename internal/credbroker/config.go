@@ -242,6 +242,15 @@ type Config struct {
 	// KeyFile is the path to the 32-byte master key (0600). Required when
 	// Keystore is on; there is no default and no plaintext fallback.
 	KeyFile string `json:"key_file,omitempty"`
+
+	// ManifestWindow enables the GitHub App manifest single-window wizard on
+	// the admin socket (POST /app-manifests/{code}/conversions). Off by default:
+	// while false the route does not exist and no conversion is attempted.
+	ManifestWindow bool `json:"manifest_window,omitempty"`
+	// GitHubAPIBase overrides the GitHub API origin used for manifest
+	// conversion (default https://api.github.com). Plain http is only allowed
+	// for loopback test upstreams.
+	GitHubAPIBase string `json:"github_api_base,omitempty"`
 }
 
 // KeyRefs returns the distinct, trimmed keystore entry names this config
@@ -340,6 +349,28 @@ func (c *Config) Validate() error {
 		// a loose file, so the whole lane would remain backed by a staged static
 		// credential even though every capability is lease-bound.
 		return fmt.Errorf("cred-broker: capability_only requires keystore (GitHub entry must use key_ref)")
+	}
+	if c.ManifestWindow && !c.Keystore {
+		// The wizard writes the AppID + private key straight into the encrypted
+		// keystore; without a keystore there is nowhere safe to put them.
+		return fmt.Errorf("cred-broker: manifest_window requires keystore")
+	}
+	if c.ManifestWindow {
+		base := strings.TrimSpace(c.GitHubAPIBase)
+		if base == "" {
+			base = "https://api.github.com"
+		}
+		u, err := url.Parse(base)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return fmt.Errorf("cred-broker: github_api_base must be an http(s) origin")
+		}
+		if u.Scheme == "http" {
+			host := strings.ToLower(u.Hostname())
+			if host != "127.0.0.1" && host != "::1" && host != "localhost" {
+				return fmt.Errorf("cred-broker: github_api_base must use https (plain http only for loopback)")
+			}
+		}
+		c.GitHubAPIBase = strings.TrimRight(base, "/")
 	}
 	for i, e := range c.Entries {
 		if strings.TrimSpace(e.Name) == "" {

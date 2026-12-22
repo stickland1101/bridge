@@ -18,6 +18,7 @@ type keystorePutRequest struct {
 	Replace         bool     `json:"replace"`
 	Name            string   `json:"name"`
 	Kind            string   `json:"kind"`
+	AppID           int64    `json:"app_id"`
 	Username        string   `json:"username"`
 	Upstream        string   `json:"upstream"`
 	Secret          string   `json:"secret"`
@@ -56,7 +57,9 @@ func (s *Server) handleKeystoreList(w http.ResponseWriter, r *http.Request) {
 	if s.Keys != nil {
 		entries = s.Keys.List()
 	}
-	writeKeystoreJSON(w, http.StatusOK, map[string]any{"ok": true, "entries": entries})
+	writeKeystoreJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "entries": entries, "manifest_window": s.ManifestWindow != nil,
+	})
 }
 
 func (s *Server) handleKeystorePut(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +77,7 @@ func (s *Server) handleKeystorePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := KeyInput{
-		Name: req.Name, Kind: req.Kind, Username: req.Username, Upstream: req.Upstream,
+		Name: req.Name, Kind: req.Kind, AppID: req.AppID, Username: req.Username, Upstream: req.Upstream,
 		Secret: req.Secret,
 		Policy: KeyPolicy{Ops: req.Ops, Repos: req.Repos, Refs: req.Refs,
 			Hosts: req.Hosts, Models: req.Models},

@@ -32,6 +32,7 @@ import (
 type credsEntryView struct {
 	Name            string               `json:"name"`
 	Kind            string               `json:"kind"`
+	AppID           int64                `json:"app_id,omitempty"`
 	Username        string               `json:"username,omitempty"`
 	Upstream        string               `json:"upstream,omitempty"`
 	Version         int                  `json:"version"`
@@ -49,7 +50,7 @@ func credsEntryViews(entries []credbroker.KeyEntry, now time.Time) []credsEntryV
 	out := make([]credsEntryView, 0, len(entries))
 	for _, e := range entries {
 		v := credsEntryView{
-			Name: e.Name, Kind: e.Kind, Username: e.Username, Upstream: e.Upstream,
+			Name: e.Name, Kind: e.Kind, AppID: e.AppID, Username: e.Username, Upstream: e.Upstream,
 			Version: e.Version, Status: e.Status, UseCount: e.UseCount,
 			ExpiresAt:       credbroker.FormatExpiry(e.ExpiresAt),
 			UpdatedAt:       e.UpdatedAt.UTC().Format(time.RFC3339),
@@ -66,13 +67,14 @@ func credsEntryViews(entries []credbroker.KeyEntry, now time.Time) []credsEntryV
 
 // credsView 是 /api/creds 的返回体。
 type credsView struct {
-	OK           bool             `json:"ok"`
-	Enabled      bool             `json:"enabled"`
-	Entries      []credsEntryView `json:"entries"`
-	Kinds        []string         `json:"kinds"`
-	Store        string           `json:"store,omitempty"`
-	MissingStore bool             `json:"missing_store,omitempty"`
-	Error        string           `json:"error,omitempty"`
+	OK             bool             `json:"ok"`
+	Enabled        bool             `json:"enabled"`
+	Entries        []credsEntryView `json:"entries"`
+	Kinds          []string         `json:"kinds"`
+	ManifestWindow bool             `json:"manifest_window"`
+	Store          string           `json:"store,omitempty"`
+	MissingStore   bool             `json:"missing_store,omitempty"`
+	Error          string           `json:"error,omitempty"`
 }
 
 // credsStorePath 返回 keys.json 的生效路径。
@@ -436,7 +438,7 @@ func queryDurationMS(r *http.Request, key string, def time.Duration, nowMS int64
 
 func (c *Collector) credsViewList() credsView {
 	v := credsView{OK: true, Enabled: c.credsEnabled(),
-		Kinds:   []string{credbroker.KindGit, credbroker.KindAI, credbroker.KindAPI, credbroker.KeyKindSite},
+		Kinds:   []string{credbroker.KindGit, credbroker.KindGitApp, credbroker.KindAI, credbroker.KindAPI, credbroker.KeyKindSite},
 		Entries: []credsEntryView{}}
 	if !v.Enabled {
 		return v
@@ -470,6 +472,7 @@ type credsRequest struct {
 	Op              string   `json:"op"` // import|update|rotate|delete
 	Name            string   `json:"name"`
 	Kind            string   `json:"kind"`
+	AppID           int64    `json:"app_id"`
 	Username        string   `json:"username"`
 	Upstream        string   `json:"upstream"`
 	Secret          string   `json:"secret"`
@@ -558,7 +561,7 @@ func (c *Collector) handleCreds(w http.ResponseWriter, r *http.Request) {
 		entry, err = ks.Rotate(actor, req.Name, req.Secret)
 	default:
 		in := credbroker.KeyInput{
-			Name: req.Name, Kind: req.Kind, Username: req.Username, Upstream: req.Upstream,
+			Name: req.Name, Kind: req.Kind, AppID: req.AppID, Username: req.Username, Upstream: req.Upstream,
 			Secret:          req.Secret,
 			Policy:          credbroker.KeyPolicy{Ops: req.Ops, Repos: req.Repos, Refs: req.Refs, Hosts: req.Hosts, Models: req.Models},
 			RotateAfterDays: req.RotateAfterDays,

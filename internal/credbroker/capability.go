@@ -28,7 +28,10 @@ const (
 // versa.
 const (
 	KindGit = "git"
-	KindAI  = "ai"
+	// KindGitApp is a GitHub App private key payload. Manifest conversion
+	// stores it encrypted; the value is never returned by any route.
+	KindGitApp = "git_app"
+	KindAI     = "ai"
 	// KindAPI is the Stage3 generic plane: the broker verifies a capability
 	// bound to (host, path prefix, method) and injects the upstream's own
 	// authentication headers. The lane never holds the upstream credential.

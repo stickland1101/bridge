@@ -1573,7 +1573,10 @@ body.modal-open .content{overflow:hidden}
         <div class="section-bar"><h2>密钥库</h2><span id="credssub"></span></div>
         <div class="panel" style="margin-top:12px">
           <div class="panel-head"><div><h2>导入 / 更新凭据</h2><p>值只在此处一次性粘贴或从文件读入（浏览器本地读，不发第二个请求）；提交后输入框立即清空，永不回显。落盘为 AES-256-GCM 密文，lane 只拿能力令牌。</p></div>
-            <button class="btn" id="credsReload" type="button">刷新</button>
+            <div style="display:flex;gap:8px">
+              <button class="btn primary" id="credManifestBtn" type="button" hidden>创建 GitHub App</button>
+              <button class="btn" id="credsReload" type="button">刷新</button>
+            </div>
           </div>
           <div class="panel-body">
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
@@ -2686,6 +2689,7 @@ body.modal-open .content{overflow:hidden}
     if(!sectionsReady){sectionsReady=true;refreshSections()}
     spy();
     decorateTables(document);
+    handleManifestReturn();
   }
 
   // applyMe 根据后端下发的身份控制写操作与管理入口的可见性。
@@ -4491,8 +4495,25 @@ body.modal-open .content{overflow:hidden}
       '</tr>';
     }).join('');
   }
+  var manifestReturnHandled=false;
+  function handleManifestReturn(){
+    if(manifestReturnHandled) return;
+    if(!(ME.creds_on&&ME.is_admin)) return;
+    var q;
+    try{q=new URLSearchParams(location.search)}catch(e){return}
+    var mr=q.get('creds_manifest');
+    if(!mr) return;
+    manifestReturnHandled=true;
+    var sec=$('#creds'); if(sec&&sec.scrollIntoView) sec.scrollIntoView({block:'start'});
+    loadCreds();
+    if(mr==='ok') credNotice('已写入 '+(q.get('name')||'git_app')+'（值未回显）','success');
+    else credNotice(q.get('error')||'创建失败','danger');
+    try{if(window.history&&history.replaceState) history.replaceState(null,'',location.pathname+location.hash)}catch(e){}
+  }
   function renderCreds(v){
     var box=$('#credsRows'), sub=$('#credssub'), paths=$('#credsPaths');
+    var mb=$('#credManifestBtn');
+    if(mb) mb.hidden=!(v&&v.enabled!==false&&v.ok!==false&&v.manifest_window);
     if(!box) return;
     if(!v||v.enabled===false||v.ok===false){
       box.innerHTML='<tr><td colspan="8" class="tl-muted">'+(v&&v.error?esc(v.error):'未启用（-creds-broker-socket 或旧版 -creds-store/-creds-key-file）')+'</td></tr>';
@@ -4512,6 +4533,7 @@ body.modal-open .content{overflow:hidden}
     }catch(e){
       var box=$('#credsRows');
       if(box) box.innerHTML='<tr><td colspan="8" class="bad">加载失败：'+esc(e&&e.message?e.message:e)+'</td></tr>';
+      var mb=$('#credManifestBtn'); if(mb) mb.hidden=true;
     }
   }
   function credBody(op){
@@ -4562,6 +4584,23 @@ body.modal-open .content{overflow:hidden}
       credNotice('请求失败：'+(e&&e.message?e.message:e),'danger');
     }
   }
+  async function manifestStart(){
+    var btn=$('#credManifestBtn'); if(btn) btn.disabled=true;
+    try{
+      var r=await postDash('api/creds/manifest/start',{});
+      var v=await r.json();
+      if(!r.ok||!v.ok){ credNotice((v&&v.error)||('HTTP '+r.status),'danger'); if(btn) btn.disabled=false; return; }
+      var f=document.createElement('form');
+      f.method='POST'; f.action=v.action; f.style.display='none';
+      var inp=document.createElement('input');
+      inp.type='hidden'; inp.name='manifest'; inp.value=JSON.stringify(v.manifest||{});
+      f.appendChild(inp); document.body.appendChild(f); f.submit();
+    }catch(e){
+      if(btn) btn.disabled=false;
+      credNotice('请求失败：'+(e&&e.message?e.message:e),'danger');
+    }
+  }
+  if($('#credManifestBtn')) $('#credManifestBtn').addEventListener('click',manifestStart);
   if($('#credsReload')) $('#credsReload').addEventListener('click',loadCreds);
   if($('#credImportBtn')) $('#credImportBtn').addEventListener('click',function(){credSubmit('import')});
   if($('#credUpdateBtn')) $('#credUpdateBtn').addEventListener('click',function(){credSubmit('update')});

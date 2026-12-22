@@ -42,6 +42,10 @@ type Server struct {
 	// capability can never reach further than the credential itself allows.
 	Keys *KeyStore
 
+	// ManifestWindow is the opt-in GitHub App manifest conversion handler
+	// (admin socket only). Nil (the default) means the route is not mounted.
+	ManifestWindow *ManifestWindow
+
 	entries map[string]Entry
 }
 
@@ -229,6 +233,10 @@ func (s *Server) AdminHandler() http.Handler {
 		mux.HandleFunc("/v1/keystore/put", s.handleKeystorePut)
 		mux.HandleFunc("/v1/keystore/rotate", s.handleKeystoreRotate)
 		mux.HandleFunc("/v1/keystore/delete", s.handleKeystoreDelete)
+	}
+	if s.ManifestWindow != nil {
+		// Opt-in manifest wizard: admin socket only, never on the data plane.
+		mux.Handle("/app-manifests/", s.ManifestWindow)
 	}
 	if s.Lease != nil {
 		// Stage6, explicit opt-in only. The admin plane stays a unix socket;
