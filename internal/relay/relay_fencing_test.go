@@ -373,3 +373,60 @@ func TestFenceRejectLogConcurrentNoLostCount(t *testing.T) {
 		t.Fatalf("并发抑制计数丢数：want %d got %d", want, got)
 	}
 }
+
+// 并发跨窗口滚动时，每个窗口只放行一次；每个窗口累积的抑制数要么由下一次
+// 放行的注记带出，要么留在最终 skipped 里，合计必须刚好等于全部抑制次数。
+// 这是 20261216 丢计数竞态的确定性夹具：若放行判定与 skipped 取走不在同
+// 一把锁内，并发下会多放行或把下一窗口计数提前抽走。
+func TestRateLogConcurrentRolloverConservesCount(t *testing.T) {
+	const goroutines, perWindow, windows = 32, 50, 4
+	window := time.Minute
+	base := int64(1_700_000_000)
+	rl := &rateLog{}
+
+	var wg sync.WaitGroup
+	var noteds int64
+	var totalCalls int64
+	for w := 0; w < windows; w++ {
+		now := base + int64(w*int(window/time.Second))
+		var allowed atomic.Int64
+		noteCh := make(chan int, goroutines*perWindow)
+		for g := 0; g < goroutines; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < perWindow; i++ {
+					ok, note := rl.allow(now, window)
+					if !ok {
+						continue
+					}
+					allowed.Add(1)
+					if note == "" {
+						continue
+					}
+					var n int
+					if _, err := fmt.Sscanf(note, "（此前 %d 次未记录）", &n); err != nil {
+						t.Errorf("注记格式不可解析: %q err=%v", note, err)
+						continue
+					}
+					noteCh <- n
+				}
+			}()
+		}
+		wg.Wait()
+		close(noteCh)
+		if got := allowed.Load(); got != 1 {
+			t.Fatalf("window %d 放行次数 want 1 got %d", w, got)
+		}
+		for n := range noteCh {
+			noteds += int64(n)
+		}
+		totalCalls += goroutines * perWindow
+	}
+
+	wantSuppressed := totalCalls - int64(windows)
+	if got := noteds + rl.skipped.Load(); got != wantSuppressed {
+		t.Fatalf("跨窗口并发抑制计数丢数：want %d got %d (noteds=%d final_skipped=%d)",
+			wantSuppressed, got, noteds, rl.skipped.Load())
+	}
+}
