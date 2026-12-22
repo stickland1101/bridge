@@ -84,6 +84,9 @@ func cmdLaneq(args []string) {
 	dispatchID := fs.String("dispatch-id", "", "enqueue: 幂等键（必填）")
 	var dependsOn dependsOnFlag
 	fs.Var(&dependsOn, "depends-on", "enqueue: 依赖的 ticket_id/dispatch_id（逗号分隔，可重复；全部 completed 后才 ready）")
+	var declaredFlags dependsOnFlag
+	fs.Var(&declaredFlags, "declare-flag", "enqueue: 本次 change 声明的新 flag K[@YYYY-MM-DD]（可重复；未登记/无到期日必拒）")
+	flagsDB := fs.String("flags-db", bridgedb.DefaultPath(), "enqueue: feature flag 注册表 DB（默认 BRIDGE_DB；声明 flag 时必读，读不到即拒）")
 	model := fs.String("model", "", "enqueue: 模型名（可选）")
 	priority := fs.Int("priority", 0, "enqueue: 优先级（越大越先）")
 	estMB := fs.Int64("est-mb", 0, "enqueue: 预计内存 MB（可选）")
@@ -163,9 +166,14 @@ func cmdLaneq(args []string) {
 	}
 	switch sub {
 	case "enqueue":
+		flagsDBPath := *flagsDB
+		if *unifiedDB != "" && !flagWasSet(fs, "flags-db") {
+			flagsDBPath = *unifiedDB
+		}
 		laneqEnqueue(rest, *dbPath, *ledgerPath, *maxDepth, *maxBacktestDepth, *unifiedDB, *agentType, *envTier, *laneID, *workingDir,
 			*prompt, *promptFile, *promptRef, *dispatchID, *model, *priority, *estMB,
-			*requestedBackend, *ttl, *deadline, *taskClass, dependsOn, mergeSources, *mergeSourceRemote, *mergeSourceRecord, *jsonOut)
+			*requestedBackend, *ttl, *deadline, *taskClass, dependsOn, mergeSources, *mergeSourceRemote, *mergeSourceRecord,
+			declaredFlags, flagsDBPath, *jsonOut)
 	case "list":
 		laneqList(rest, *dbPath, *ledgerPath, *maxDepth, *unifiedDB, *state, *limit, *jsonOut)
 	case "cancel":
@@ -285,6 +293,7 @@ func laneqUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: bridge laneq <enqueue|list|cancel|complete|pause|resume|status|serve|inbox-wake|sink|sink-log> [flags]
 
 enqueue  -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT|-prompt-file F|-prompt-ref REF]
+         [-declare-flag K[@YYYY-MM-DD]] [-flags-db PATH]  # 新 flag 未登记/无到期日必拒
          [-env-tier prod|staging|backtest] [-lane-id ID]
          [-model M] [-priority N] [-est-mb N] [-backend NAME] [-ttl 45m] [-deadline RFC3339]
 		 [-task-class CLASS] [-depends-on ID[,ID...]]
@@ -326,7 +335,7 @@ sink-log [-sink-ledger FILE] [-sink-log-limit 30] [-json]
 func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktestDepth int, unifiedDB, agentType, envTier, laneID, workingDir,
 	prompt, promptFile, promptRef, dispatchID, model string, priority int, estMB int64,
 	requestedBackend string, ttl time.Duration, deadlineRaw, taskClass string, dependsOn []string,
-	mergeSources []string, mergeSourceRemote, mergeSourceRecord string, jsonOut bool) {
+	mergeSources []string, mergeSourceRemote, mergeSourceRecord string, declaredFlags []string, flagsDB string, jsonOut bool) {
 	if len(rest) > 0 {
 		fmt.Fprintln(os.Stderr, "用法: bridge laneq enqueue -dispatch-id ID -agent TYPE -dir DIR [-prompt TEXT]")
 		os.Exit(2)
@@ -368,6 +377,13 @@ func laneqEnqueue(rest []string, dbPath, ledgerPath string, maxDepth, maxBacktes
 		os.Exit(2)
 	}
 	ctx := context.Background()
+	// Intake gate: a change that declares a new flag must reference a
+	// registered flag with an expiry. This runs before the queue DB is opened,
+	// so a rejected declaration leaves no ticket behind.
+	if err := checkFlagDeclarations(ctx, flagsDB, declaredFlags); err != nil {
+		fmt.Fprintf(os.Stderr, "bridge laneq enqueue: intake rejected: %v\n", err)
+		os.Exit(5)
+	}
 	// Pre-dispatch gate: a merge lane whose source branch is not on the
 	// remote must never be enqueued. The check is read-only ls-remote and
 	// runs before the queue DB is opened, so a blocked attempt leaves no

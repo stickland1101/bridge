@@ -125,6 +125,24 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Name:        "docs_index_state",
 		Columns:     []string{"index_path", "content_sha256", "doc_count", "generated_at_ms", "lag_ms"},
 	},
+	{
+		Version:     featureFlagRegistrySchemaVersion,
+		MigrationID: "20261222064218_feature_flag_registry",
+		Name:        "flags",
+		Columns:     []string{"flag_key", "flag_type", "owner", "default_value", "status", "expires_at_ms", "cleanup_lane", "cleanup_pointer", "description", "created_at_ms", "updated_at_ms", "metadata_json"},
+	},
+	{
+		Version:     featureFlagRegistrySchemaVersion,
+		MigrationID: "20261222064218_feature_flag_registry",
+		Name:        "flag_events",
+		Columns:     []string{"event_id", "flag_key", "kind", "from_status", "to_status", "actor", "reason", "payload_json", "created_at_ms"},
+	},
+	{
+		Version:     featureFlagRegistrySchemaVersion,
+		MigrationID: "20261222064218_feature_flag_registry",
+		Name:        "deployments",
+		Columns:     []string{"deployment_id", "repo", "environment", "commit_sha", "flag_snapshot_version", "flag_snapshot_json", "deployed_at_ms", "applied_by", "metadata_json"},
+	},
 }
 
 var requiredSchemaIndexes = []schemaIndexRequirement{
@@ -159,6 +177,12 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{Version: trunkQueueGateSchemaVersion, MigrationID: "20261222000000_trunk_queue_gate", Name: "idx_branch_refs_repo_updated"},
 	{Version: docsChannelSchemaVersion, MigrationID: "20261222065500_docs_channel", Name: "idx_docs_numbers_path"},
 	{Version: docsChannelSchemaVersion, MigrationID: "20261222065500_docs_channel", Name: "idx_docs_index_state_generated"},
+	{Version: featureFlagRegistrySchemaVersion, MigrationID: "20261222064218_feature_flag_registry", Name: "idx_flags_status_expiry"},
+	{Version: featureFlagRegistrySchemaVersion, MigrationID: "20261222064218_feature_flag_registry", Name: "idx_flags_owner"},
+	{Version: featureFlagRegistrySchemaVersion, MigrationID: "20261222064218_feature_flag_registry", Name: "idx_flag_events_key"},
+	{Version: featureFlagRegistrySchemaVersion, MigrationID: "20261222064218_feature_flag_registry", Name: "idx_flag_events_kind"},
+	{Version: featureFlagRegistrySchemaVersion, MigrationID: "20261222064218_feature_flag_registry", Name: "idx_deployments_repo_env"},
+	{Version: featureFlagRegistrySchemaVersion, MigrationID: "20261222064218_feature_flag_registry", Name: "idx_deployments_flag_version"},
 }
 
 type schemaQueryer interface {
