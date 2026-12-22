@@ -6,11 +6,14 @@ import (
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -51,6 +54,9 @@ import (
 // no relay: it can be stored, listed, audited and deleted, nothing more.
 const (
 	KeyKindSite = "site"
+	// KindGitApp holds a GitHub App private key (PEM). Its AppID metadata rides
+	// in Policy.AppID so no database schema change is needed.
+	KindGitApp = "git_app"
 )
 
 // KeystoreFile is the on-disk record file name inside the broker state dir.
@@ -88,6 +94,8 @@ type KeyPolicy struct {
 	Refs   []string `json:"refs,omitempty"`   // git: allowed ref globs
 	Hosts  []string `json:"hosts,omitempty"`  // api: host[:port][/path] whitelist
 	Models []string `json:"models,omitempty"` // ai: model globs
+	// AppID is non-secret metadata for git_app entries (the GitHub App ID).
+	AppID int64 `json:"app_id,omitempty"`
 
 	// AllowForce/AllowDelete stay false for every lane entry: the relay
 	// verifies fast-forward (Grant.Force changes nothing there). Deletion of a
@@ -108,6 +116,7 @@ type KeyInput struct {
 	Username string // git basic-auth user, or the site account name
 	Upstream string // informational: https://github.com, https://api.openai.com
 	Policy   KeyPolicy
+	AppID    int64 // git_app metadata; persisted in Policy.AppID
 
 	// Secret is the value: a git token, an AI API key, an API header secret, or
 	// a site password. Never logged, never returned, never written in clear.
@@ -136,6 +145,7 @@ type KeyEntry struct {
 	Username        string    `json:"username,omitempty"`
 	Upstream        string    `json:"upstream,omitempty"`
 	Policy          KeyPolicy `json:"policy"`
+	AppID           int64     `json:"app_id,omitempty"`
 	Fingerprint     string    `json:"-"` // 内部 HMAC 标签，不对外输出（路由/CLI/dash/socket 不回显值指纹）
 	Version         int       `json:"version"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -452,13 +462,27 @@ func validateKeyInput(in KeyInput) (KeyInput, error) {
 		return in, fmt.Errorf("cred-keystore: name %q must match %s", in.Name, keyNamePattern)
 	}
 	switch in.Kind {
-	case KindGit, KindAI, KindAPI, KeyKindSite:
+	case KindGit, KindGitApp, KindAI, KindAPI, KeyKindSite:
 	case "":
-		return in, fmt.Errorf("cred-keystore: name %q needs a kind (git|ai|api|site)", in.Name)
+		return in, fmt.Errorf("cred-keystore: name %q needs a kind (git|git_app|ai|api|site)", in.Name)
 	default:
-		return in, fmt.Errorf("cred-keystore: name %q: unknown kind %q (git|ai|api|site)", in.Name, in.Kind)
+		return in, fmt.Errorf("cred-keystore: name %q: unknown kind %q (git|git_app|ai|api|site)", in.Name, in.Kind)
 	}
-	if err := checkKeySecret(in.Secret); err != nil {
+	if in.AppID < 0 {
+		return in, fmt.Errorf("cred-keystore: name %q: app_id must not be negative", in.Name)
+	}
+	if in.AppID == 0 {
+		in.AppID = in.Policy.AppID
+	}
+	if in.AppID != 0 && in.Policy.AppID != 0 && in.AppID != in.Policy.AppID {
+		return in, fmt.Errorf("cred-keystore: name %q: conflicting app_id", in.Name)
+	}
+	in.Policy.AppID = in.AppID
+	if in.Kind == KindGitApp {
+		if err := checkGitAppSecret(in.Secret); err != nil {
+			return in, fmt.Errorf("cred-keystore: name %q: %w", in.Name, err)
+		}
+	} else if err := checkKeySecret(in.Secret); err != nil {
 		return in, fmt.Errorf("cred-keystore: name %q: %w", in.Name, err)
 	}
 	if in.RotateAfterDays < 0 {
@@ -473,6 +497,39 @@ func validateKeyInput(in KeyInput) (KeyInput, error) {
 	}
 	in.Policy = p
 	return in, nil
+}
+
+// checkGitAppSecret validates a GitHub App PEM private key. Unlike bearer
+// tokens it is multi-line; only the parsed RSA key is accepted and the exact
+// original PEM is retained for encryption.
+func checkGitAppSecret(secret string) error {
+	if secret == "" {
+		return fmt.Errorf("no private key supplied")
+	}
+	if len(secret) > 64<<10 {
+		return fmt.Errorf("private key is larger than 64 KiB")
+	}
+	block, rest := pem.Decode([]byte(secret))
+	if block == nil || len(strings.TrimSpace(string(rest))) != 0 {
+		return fmt.Errorf("git_app private key is not a valid PEM key")
+	}
+	switch block.Type {
+	case "RSA PRIVATE KEY":
+		if _, err := x509.ParsePKCS1PrivateKey(block.Bytes); err != nil {
+			return fmt.Errorf("git_app private key is not a valid RSA PEM key")
+		}
+	case "PRIVATE KEY":
+		k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("git_app private key is not a valid RSA PEM key")
+		}
+		if _, ok := k.(*rsa.PrivateKey); !ok {
+			return fmt.Errorf("git_app private key is not an RSA key")
+		}
+	default:
+		return fmt.Errorf("git_app private key is not a valid RSA PEM key")
+	}
+	return nil
 }
 
 // checkKeySecret rejects the shapes that would break a header or a URL: a
@@ -505,8 +562,11 @@ func normalizePolicy(kind, name string, p KeyPolicy) (KeyPolicy, error) {
 	p.Refs = normList(p.Refs, false)
 	p.Hosts = normList(p.Hosts, false)
 	p.Models = normList(p.Models, false)
+	if kind != KindGitApp && p.AppID != 0 {
+		return p, fmt.Errorf("cred-keystore: %s: app_id is only valid for git_app entries", name)
+	}
 	switch kind {
-	case KindGit:
+	case KindGit, KindGitApp:
 		if len(p.Ops) == 0 {
 			p.Ops = []string{OpFetch, OpPush}
 		}
@@ -771,7 +831,7 @@ func (k *KeyStore) Get(name string) (*KeyEntry, error) {
 func (k *KeyStore) infoLocked(r *keyRecord) KeyEntry {
 	e := KeyEntry{
 		Name: r.Name, Kind: r.Kind, Username: r.Username, Upstream: r.Upstream,
-		Policy: r.Policy, Fingerprint: r.Fingerprint, Version: r.Version,
+		Policy: r.Policy, AppID: r.Policy.AppID, Fingerprint: r.Fingerprint, Version: r.Version,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ExpiresAt: r.ExpiresAt,
 		RotateAfterDays: r.RotateAfterDays, LastUsedAt: r.LastUsedAt,
 		UseCount: r.UseCount, Status: "active",
@@ -883,7 +943,7 @@ func (k *KeyStore) CheckGrant(name, kind, repo string, g Grant) error {
 		return &Denial{Code: CodeTokenExpired, Entry: name, Op: "issue",
 			Hint: "keystore entry passed its expiry; rotate it before issuing"}
 	}
-	if kind != "" && entryKind != kind {
+	if kind != "" && entryKind != kind && !(entryKind == KindGitApp && kind == KindGit) {
 		return fmt.Errorf("cred-keystore: entry %s is a %s credential, capability is %s", name, entryKind, kind)
 	}
 	if entryKind == KeyKindSite {
@@ -893,7 +953,7 @@ func (k *KeyStore) CheckGrant(name, kind, repo string, g Grant) error {
 		return fmt.Errorf("cred-keystore: grant entry %q does not match %s", g.Entry, name)
 	}
 	switch entryKind {
-	case KindGit:
+	case KindGit, KindGitApp:
 		for _, op := range g.Ops {
 			if !containsOp(entry.Policy.Ops, op) {
 				return &Denial{Code: CodeOpNotAuthorized, Entry: name, Op: op,
@@ -1006,7 +1066,7 @@ func (k *KeyStore) ValidateLaneRefSync(names ...string) error {
 	}
 	var drift []string
 	for _, e := range selected {
-		if e.Kind != KindGit {
+		if e.Kind != KindGit && e.Kind != KindGitApp {
 			continue
 		}
 		var missing []string

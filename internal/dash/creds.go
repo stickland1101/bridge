@@ -34,6 +34,7 @@ type credsEntryView struct {
 	Kind            string               `json:"kind"`
 	Username        string               `json:"username,omitempty"`
 	Upstream        string               `json:"upstream,omitempty"`
+	AppID           int64                `json:"app_id,omitempty"`
 	Version         int                  `json:"version"`
 	Status          string               `json:"status"`
 	UseCount        int64                `json:"use_count"`
@@ -50,7 +51,7 @@ func credsEntryViews(entries []credbroker.KeyEntry, now time.Time) []credsEntryV
 	for _, e := range entries {
 		v := credsEntryView{
 			Name: e.Name, Kind: e.Kind, Username: e.Username, Upstream: e.Upstream,
-			Version: e.Version, Status: e.Status, UseCount: e.UseCount,
+			AppID: e.AppID, Version: e.Version, Status: e.Status, UseCount: e.UseCount,
 			ExpiresAt:       credbroker.FormatExpiry(e.ExpiresAt),
 			UpdatedAt:       e.UpdatedAt.UTC().Format(time.RFC3339),
 			RotateAfterDays: e.RotateAfterDays, NeedsRotation: e.NeedsRotation(now),
@@ -473,6 +474,7 @@ type credsRequest struct {
 	Username        string   `json:"username"`
 	Upstream        string   `json:"upstream"`
 	Secret          string   `json:"secret"`
+	AppID           int64    `json:"app_id"`
 	Ops             []string `json:"ops"`
 	Repos           []string `json:"repos"`
 	Refs            []string `json:"refs"`
@@ -559,7 +561,7 @@ func (c *Collector) handleCreds(w http.ResponseWriter, r *http.Request) {
 	default:
 		in := credbroker.KeyInput{
 			Name: req.Name, Kind: req.Kind, Username: req.Username, Upstream: req.Upstream,
-			Secret:          req.Secret,
+			Secret: req.Secret, AppID: req.AppID,
 			Policy:          credbroker.KeyPolicy{Ops: req.Ops, Repos: req.Repos, Refs: req.Refs, Hosts: req.Hosts, Models: req.Models},
 			RotateAfterDays: req.RotateAfterDays,
 		}

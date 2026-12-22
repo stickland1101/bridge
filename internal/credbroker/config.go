@@ -242,6 +242,18 @@ type Config struct {
 	// KeyFile is the path to the 32-byte master key (0600). Required when
 	// Keystore is on; there is no default and no plaintext fallback.
 	KeyFile string `json:"key_file,omitempty"`
+
+	// ManifestWizard enables the single-window GitHub App manifest conversion
+	// admin route. Off by default: when false no route is mounted and existing
+	// broker deployments are unchanged. Requires Keystore because the converted
+	// private key is sealed straight into the encrypted store (never disk).
+	ManifestWizard bool `json:"manifest_wizard,omitempty"`
+	// ManifestAPIBase is the GitHub API base for the conversion exchange.
+	// Empty selects https://api.github.com; non-loopback bases must be HTTPS.
+	ManifestAPIBase string `json:"manifest_api_base,omitempty"`
+	// ManifestEntryName is the fixed keystore entry name the wizard writes.
+	// Empty selects git/github-app; it is never supplied by the browser.
+	ManifestEntryName string `json:"manifest_entry_name,omitempty"`
 }
 
 // KeyRefs returns the distinct, trimmed keystore entry names this config
@@ -333,6 +345,36 @@ func (c *Config) Validate() error {
 		// Fail closed: a keystore without a master key cannot decrypt anything,
 		// and defaulting to an unencrypted store would defeat the point.
 		return fmt.Errorf("cred-broker: keystore requires key_file")
+	}
+	if c.ManifestWizard {
+		if !c.Keystore {
+			return fmt.Errorf("cred-broker: manifest_wizard requires keystore")
+		}
+		if strings.TrimSpace(c.ManifestAPIBase) == "" {
+			c.ManifestAPIBase = DefaultManifestAPIBase
+		} else {
+			raw := strings.TrimRight(strings.TrimSpace(c.ManifestAPIBase), "/")
+			u, err := url.Parse(raw)
+			if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+				return fmt.Errorf("cred-broker: manifest_api_base must be an absolute URL without userinfo/query/fragment")
+			}
+			loop := strings.EqualFold(u.Hostname(), "localhost")
+			if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsLoopback() {
+				loop = true
+			}
+			if u.Scheme != "https" && !(u.Scheme == "http" && loop) {
+				return fmt.Errorf("cred-broker: manifest_api_base must be https (http only for loopback)")
+			}
+			c.ManifestAPIBase = raw
+		}
+		if strings.TrimSpace(c.ManifestEntryName) == "" {
+			c.ManifestEntryName = DefaultManifestEntryName
+		} else {
+			c.ManifestEntryName = strings.TrimSpace(c.ManifestEntryName)
+			if !keyNamePattern.MatchString(c.ManifestEntryName) {
+				return fmt.Errorf("cred-broker: manifest_entry_name %q must match %s", c.ManifestEntryName, keyNamePattern)
+			}
+		}
 	}
 	if c.CapabilityOnly && !c.Keystore {
 		// Capability-only is the static-PAT retirement mode. Without the

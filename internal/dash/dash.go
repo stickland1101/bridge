@@ -573,6 +573,11 @@ type Collector struct {
 	credsSinkOnce sync.Once
 	credsSink     *credevents.Sink
 
+	// GitHub App manifest 单窗向导的一次性 state（仅内存，短 TTL）。
+	manifestMu     sync.Mutex
+	manifestStates map[string]time.Time
+	manifestNow    func() time.Time
+
 	// executor telemetry 统一 DB 写句柄（惰性打开；失败只降级为不落库）。
 	telemetryDBOnce sync.Once
 	telemetryDB     *bridgedb.Store
@@ -1499,6 +1504,10 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			c.handleCredsDenials(w, r)
 		case strings.HasSuffix(p, "/api/creds/renewals"):
 			c.handleCredsRenewals(w, r)
+		case strings.HasSuffix(p, "/api/creds/manifest/start"):
+			c.handleManifestStart(w, r)
+		case strings.HasSuffix(p, "/api/creds/manifest/callback"):
+			c.handleManifestCallback(w, r)
 		case strings.HasSuffix(p, "/api/creds"):
 			c.handleCreds(w, r)
 		case strings.HasSuffix(p, "/api/failures"):

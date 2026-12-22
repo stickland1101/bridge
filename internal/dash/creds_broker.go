@@ -120,6 +120,7 @@ type brokerPutBody struct {
 	Username        string   `json:"username"`
 	Upstream        string   `json:"upstream"`
 	Secret          string   `json:"secret"`
+	AppID           int64    `json:"app_id,omitempty"`
 	Ops             []string `json:"ops"`
 	Repos           []string `json:"repos"`
 	Refs            []string `json:"refs"`
@@ -131,7 +132,7 @@ type brokerPutBody struct {
 
 func (c *Collector) credsBrokerViewList() credsView {
 	v := credsView{OK: true, Enabled: true,
-		Kinds:   []string{credbroker.KindGit, credbroker.KindAI, credbroker.KindAPI, credbroker.KeyKindSite},
+		Kinds:   []string{credbroker.KindGit, credbroker.KindGitApp, credbroker.KindAI, credbroker.KindAPI, credbroker.KeyKindSite},
 		Entries: []credsEntryView{}, Store: "cred-broker (bridge.db)"}
 	client := newBrokerKeystoreClient(c.credsBrokerSocket())
 	entries, err := client.list()
@@ -178,7 +179,7 @@ func (c *Collector) handleCredsBroker(w http.ResponseWriter, r *http.Request, re
 		body = brokerPutBody{
 			Actor: actor, Replace: op == "update", Name: req.Name, Kind: req.Kind,
 			Username: req.Username, Upstream: req.Upstream, Secret: req.Secret,
-			Ops: req.Ops, Repos: req.Repos, Refs: req.Refs, Hosts: req.Hosts,
+			AppID: req.AppID, Ops: req.Ops, Repos: req.Repos, Refs: req.Refs, Hosts: req.Hosts,
 			Models: req.Models, ExpiresAt: exp, RotateAfterDays: req.RotateAfterDays,
 		}
 		path = "/v1/keystore/put"

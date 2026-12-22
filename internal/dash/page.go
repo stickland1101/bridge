@@ -1573,6 +1573,7 @@ body.modal-open .content{overflow:hidden}
         <div class="section-bar"><h2>密钥库</h2><span id="credssub"></span></div>
         <div class="panel" style="margin-top:12px">
           <div class="panel-head"><div><h2>导入 / 更新凭据</h2><p>值只在此处一次性粘贴或从文件读入（浏览器本地读，不发第二个请求）；提交后输入框立即清空，永不回显。落盘为 AES-256-GCM 密文，lane 只拿能力令牌。</p></div>
+            <button class="btn primary" id="credManifestBtn" type="button">GitHub App 一键接入</button>
             <button class="btn" id="credsReload" type="button">刷新</button>
           </div>
           <div class="panel-body">
@@ -4563,6 +4564,20 @@ body.modal-open .content{overflow:hidden}
     }
   }
   if($('#credsReload')) $('#credsReload').addEventListener('click',loadCreds);
+  if($('#credManifestBtn')) $('#credManifestBtn').addEventListener('click',async function(){
+    var btn=this; btn.disabled=true;
+    try{
+      var r=await postDash('api/creds/manifest/start',{});
+      var v=await r.json();
+      if(!r.ok||!v||!v.ok){ credNotice((v&&v.error)||('HTTP '+r.status),'danger'); btn.disabled=false; return; }
+      var f=document.createElement('form');
+      f.method='POST'; f.action=v.action; f.style.display='none';
+      var i=document.createElement('input'); i.type='hidden'; i.name='manifest'; i.value=JSON.stringify(v.manifest);
+      f.appendChild(i); document.body.appendChild(f); f.submit();
+    }catch(e){
+      credNotice('请求失败：'+(e&&e.message?e.message:e),'danger'); btn.disabled=false;
+    }
+  });
   if($('#credImportBtn')) $('#credImportBtn').addEventListener('click',function(){credSubmit('import')});
   if($('#credUpdateBtn')) $('#credUpdateBtn').addEventListener('click',function(){credSubmit('update')});
   if($('#credRotateBtn')) $('#credRotateBtn').addEventListener('click',function(){credSubmit('rotate')});

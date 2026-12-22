@@ -216,6 +216,13 @@ func main() {
 		srv.SetKeyStore(ks)
 		log.Printf("cred-broker: encrypted keystore enabled (source=%s, keys_json_mirror=%v, entries=%d)",
 			source, source == "db" && !disableMirror, len(ks.List()))
+		if cfg.ManifestWizard {
+			if err := srv.EnableManifestWizard(cfg.ManifestAPIBase, cfg.ManifestEntryName); err != nil {
+				log.Printf("cred-broker: manifest wizard: %v", err)
+				os.Exit(1)
+			}
+			log.Printf("cred-broker: manifest wizard enabled (admin socket only, entry=%s)", cfg.ManifestEntryName)
+		}
 	}
 
 	// Admin plane: unix socket only, 0600. Remove a stale socket first, but

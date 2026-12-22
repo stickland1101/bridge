@@ -41,6 +41,9 @@ type Server struct {
 	// is set, the issue routes check every grant against the entry policy, so a
 	// capability can never reach further than the credential itself allows.
 	Keys *KeyStore
+	// Manifest is the opt-in single-window GitHub App conversion plane. Nil
+	// (default) means no conversion route is mounted anywhere.
+	Manifest *ManifestWizard
 
 	entries map[string]Entry
 }
@@ -229,6 +232,11 @@ func (s *Server) AdminHandler() http.Handler {
 		mux.HandleFunc("/v1/keystore/put", s.handleKeystorePut)
 		mux.HandleFunc("/v1/keystore/rotate", s.handleKeystoreRotate)
 		mux.HandleFunc("/v1/keystore/delete", s.handleKeystoreDelete)
+	}
+	if s.Manifest != nil && s.Keys != nil {
+		// Single-window manifest conversion is admin unix-socket only, like the
+		// rest of the keystore surface; no data-plane route exposes it.
+		mux.Handle(ManifestWizardPath, s.Manifest)
 	}
 	if s.Lease != nil {
 		// Stage6, explicit opt-in only. The admin plane stays a unix socket;
