@@ -188,6 +188,26 @@ func Evaluate(ctx context.Context, req EvaluateRequest, store GateStore, now fun
 
 // BisectRed isolates one offending change in an ordered RED train. It only
 // tests prefixes and never kicks a branch on its own; the caller decides.
+// ApplyBisectResult applies the queue state transition for a RED train: only
+// the kicked change becomes GATE_RED, and every other healthy change returns to
+// QUEUED. It returns a new slice and never mutates the caller's input.
+func ApplyBisectResult(changes []Change, kicked []Change) []Change {
+	kickedIDs := make(map[string]bool, len(kicked))
+	for _, k := range kicked {
+		kickedIDs[k.ChangeID] = true
+	}
+	out := make([]Change, len(changes))
+	copy(out, changes)
+	for i := range out {
+		if kickedIDs[out[i].ChangeID] {
+			out[i].State = ChangeGateRed
+		} else if out[i].State == ChangeInTrain || out[i].State == ChangeGateRed {
+			out[i].State = ChangeQueued
+		}
+	}
+	return out
+}
+
 func BisectRed(ctx context.Context, changes []Change, test func(context.Context, []Change) (Verdict, error)) ([]Change, error) {
 	if len(changes) == 0 {
 		return nil, nil

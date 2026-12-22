@@ -370,6 +370,25 @@ func TestBisectRedKicksOnlyOffendingChange(t *testing.T) {
 	}
 }
 
+func TestApplyBisectResultKicksRedRequeuesHealthyWithoutMutatingInput(t *testing.T) {
+	in := []Change{
+		{ChangeID: "a", State: ChangeInTrain},
+		{ChangeID: "b", State: ChangeInTrain},
+		{ChangeID: "c", State: ChangeGateRed},
+		{ChangeID: "d", State: ChangeQueued},
+	}
+	got := ApplyBisectResult(in, []Change{{ChangeID: "b"}})
+	want := []string{ChangeQueued, ChangeGateRed, ChangeQueued, ChangeQueued}
+	for i, c := range got {
+		if c.State != want[i] {
+			t.Fatalf("got[%d]=%s want %s", i, c.State, want[i])
+		}
+	}
+	if in[0].State != ChangeInTrain || in[1].State != ChangeInTrain {
+		t.Fatalf("ApplyBisectResult mutated input: %+v", in)
+	}
+}
+
 // --- shadow lander ---------------------------------------------------------
 
 func greenLandRequest() LandRequest {

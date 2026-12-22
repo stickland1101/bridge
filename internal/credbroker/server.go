@@ -33,6 +33,10 @@ type Server struct {
 	// Promote is the trusted broker-internal promote verifier (admin socket
 	// only). It is prepare-only and gated by BRIDGE_CRED_PROMOTE (default off).
 	Promote *Promote
+	// Land is the trusted broker-internal trunk lander (admin socket only).
+	// It self-verifies a GREEN pipeline train and delegates shadow/real
+	// fast-forward decisions to trunk.DecideLand; lane tokens never reach it.
+	Land *Land
 	// CapabilityOnly is the Stage8 fail-closed mode: when true the legacy
 	// issue route only accepts requests bound to a lease. Off by default.
 	CapabilityOnly bool
@@ -61,6 +65,7 @@ func NewServer(store *Store, audit *AuditLog, entries map[string]Entry) *Server 
 	}
 	s.DeleteMerged = newDeleteMerged(audit, entries, s.Git)
 	s.Promote = newPromote(audit, entries, s.Git)
+	s.Land = newLand(audit, entries, s.Git)
 	return s
 }
 
@@ -251,6 +256,12 @@ func (s *Server) AdminHandler() http.Handler {
 		// Prepare-only trusted promote verifier: admin unix socket only, no
 		// capability token issued or accepted, and it never pushes.
 		mux.HandleFunc(promotePath, s.Promote.ServeHTTP)
+	}
+	if s.Land != nil {
+		// Trunk lander: admin unix socket only. It self-verifies the GREEN
+		// train; shadow never pushes and real fast-forward main requires both
+		// TRUNK_LAND_ENABLED and TRUNK_LAND_REAL.
+		mux.HandleFunc(landPath, s.Land.ServeHTTP)
 	}
 	if s.Keys != nil {
 		// Keystore admin surface: only on the 0600 unix socket, never on the

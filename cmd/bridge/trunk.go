@@ -258,6 +258,68 @@ func cmdTrunkGate(args []string) int {
 		return 2
 	}
 
+	type trunkBisectInfo struct {
+		State    string         `json:"state"`
+		Kicked   []trunk.Change `json:"kicked,omitempty"`
+		Requeued []string       `json:"requeued,omitempty"`
+		Error    string         `json:"error,omitempty"`
+		Changes  []trunk.Change `json:"changes,omitempty"`
+	}
+	var bisect *trunkBisectInfo
+	if dec.Verdict == trunk.VerdictRed {
+		bisect = &trunkBisectInfo{State: "unknown"}
+		sameChanges := func(subset []trunk.Change) bool {
+			if len(subset) != len(changes) {
+				return false
+			}
+			for i := range subset {
+				if subset[i].ChangeID != changes[i].ChangeID || subset[i].Branch != changes[i].Branch {
+					return false
+				}
+			}
+			return true
+		}
+		runner := trunk.CommandRunner{Label: *gateName, Path: *gate, Args: []string(gateArgs), Timeout: *timeout}
+		kicked, berr := trunk.BisectRed(ctx, changes, func(ctx context.Context, subset []trunk.Change) (trunk.Verdict, error) {
+			if sameChanges(subset) {
+				return dec.Verdict, nil
+			}
+			subCand, err := trunk.BuildCandidate(ctx, trunk.ExecGit{}, trunk.CandidateOptions{
+				RepoDir: *repo, MainRef: *mainRef, Changes: subset,
+			})
+			if err != nil {
+				return "", fmt.Errorf("bisect candidate: %w", err)
+			}
+			defer subCand.Cleanup()
+			d, err := trunk.Evaluate(ctx, trunk.EvaluateRequest{
+				Repo: *name, TrainID: tid, Candidate: subCand,
+				Runners: []trunk.GateRunner{runner},
+			}, store, time.Now)
+			if err != nil {
+				return "", err
+			}
+			if d.Verdict == trunk.VerdictUnknown {
+				return "", fmt.Errorf("bisect subset gate returned UNKNOWN")
+			}
+			return d.Verdict, nil
+		})
+		if berr != nil {
+			bisect.Error = berr.Error()
+		} else if len(kicked) == 0 {
+			bisect.State = "none"
+		} else {
+			bisect.State = "kicked"
+			bisect.Kicked = kicked
+			applied := trunk.ApplyBisectResult(changes, kicked)
+			bisect.Changes = applied
+			for _, c := range applied {
+				if c.State == trunk.ChangeQueued {
+					bisect.Requeued = append(bisect.Requeued, c.ChangeID)
+				}
+			}
+		}
+	}
+
 	land := trunk.LandResult{}
 	if *shadow && dec.Verdict == trunk.VerdictGreen {
 		land, err = trunk.DecideLand(ctx, trunk.LandRequest{
@@ -272,12 +334,16 @@ func cmdTrunkGate(args []string) int {
 	}
 
 	if *jsonOut {
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+		out := map[string]any{
 			"gate": dec, "land": land,
 			"candidate": map[string]string{
 				"parent": cand.ParentSHA, "head": cand.HeadSHA, "tree": cand.TreeHash,
 			},
-		})
+		}
+		if bisect != nil {
+			out["bisect"] = bisect
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(out)
 	} else {
 		fmt.Printf("TRUNK_GATE=%s\n", dec.Verdict)
 		fmt.Printf("TRUNK_RUNNER=%s\nTRUNK_RUN_ID=%s\n", dec.Runner, dec.RunID)
@@ -285,6 +351,22 @@ func cmdTrunkGate(args []string) int {
 		if *shadow && dec.Verdict == trunk.VerdictGreen {
 			fmt.Printf("TRUNK_DECISION=%s\nTRUNK_DECISION_MODE=%s\nTRUNK_DECISION_CODE=%s\nTRUNK_PUSHED=%t\n",
 				land.Action, land.Mode, land.Code, land.Pushed)
+		}
+		if bisect != nil {
+			fmt.Printf("TRUNK_BISECT=%s\n", bisect.State)
+			if bisect.State == "kicked" && len(bisect.Kicked) > 0 {
+				ids := make([]string, 0, len(bisect.Kicked))
+				branches := make([]string, 0, len(bisect.Kicked))
+				for _, k := range bisect.Kicked {
+					ids = append(ids, k.ChangeID)
+					branches = append(branches, k.Branch)
+				}
+				fmt.Printf("TRUNK_KICKED=%s\nTRUNK_KICKED_CHANGE=%s\nTRUNK_KICKED_BRANCH=%s\n",
+					strings.Join(ids, ","), strings.Join(ids, ","), strings.Join(branches, ","))
+				fmt.Printf("TRUNK_REQUEUED=%s\n", strings.Join(bisect.Requeued, ","))
+			} else if bisect.Error != "" {
+				fmt.Printf("TRUNK_BISECT_ERROR=%s\n", bisect.Error)
+			}
 		}
 	}
 	switch dec.Verdict {
