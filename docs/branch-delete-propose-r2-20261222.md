@@ -106,3 +106,19 @@ Only `bridge` is reachable with the current broker capability:
 The `759±` five-repo total is therefore not claimed or reconciled. Four repos
 remain UNKNOWN until a capability scoped to them is available; no anonymous
 direct GitHub access was attempted.
+
+## Registration surfaces
+
+- registry: no new service or binary; the branch tables ride the existing
+  `bridge.db` timestamp-migration registry.
+- env: `BRANCH_DELETE_ENABLED` (default off) gates propose/shadow;
+  `BRIDGE_DB` selects the unified DB for the CLI and broker store.
+- schema: additive `branch_delete_manifests` and `branch_events` migrations;
+  no destructive migration.
+- dual-write: no legacy mirror for the branch tables; broker audit keeps the
+  existing audit JSONL + cred-events sink path. Branch manifests/events are
+  unified-DB-only.
+- conflict: `(manifest_id, branch)` primary key, `branch_events.idempotency_key`
+  unique, recreate invalidates the old same-name manifest, and bridgedb's
+  cooperative writer lock serializes writers. There is no execute route to
+  conflict over.
