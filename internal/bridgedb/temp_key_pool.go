@@ -14,7 +14,9 @@ const (
 	// credential keystore and the pool row carries the cred:// reference.
 	TempKeyPoolTable = "temp_key_pool"
 
-	TempKeyPoolStatePooled = "pooled"
+	TempKeyPoolStatePooled   = "pooled"
+	TempKeyPoolStateIsolated = "isolated"
+	TempKeyPoolStateRetiring = "retiring"
 )
 
 // TempKeyPoolEntry is one pooled temp key's non-secret metadata.
@@ -32,8 +34,19 @@ type TempKeyPoolEntry struct {
 	ProbeToolHTTP int    `json:"probe_tool_http"`
 	ProbeRequests int    `json:"probe_requests"`
 	ProbeAtMS     int64  `json:"probe_at_ms"`
-	CreatedAtMS   int64  `json:"created_at_ms"`
-	UpdatedAtMS   int64  `json:"updated_at_ms"`
+	ExpiresAtMS   int64  `json:"expires_at_ms,omitempty"`
+	IsolatedAtMS  int64  `json:"isolated_at_ms,omitempty"`
+	IsolateReason string `json:"isolate_reason,omitempty"`
+	// ConsecutiveFailures/QualityFailures are the gate's durable evidence. A
+	// successful probe or an explicit reset clears them.
+	ConsecutiveFailures int   `json:"consecutive_failures"`
+	QualityFailures     int   `json:"quality_failures"`
+	LastFailureAtMS     int64 `json:"last_failure_at_ms,omitempty"`
+	// RetireAtMS marks a key that must leave the pool but still has in-flight
+	// users. The secret and row stay until the in-flight count drains.
+	RetireAtMS  int64 `json:"retire_at_ms,omitempty"`
+	CreatedAtMS int64 `json:"created_at_ms"`
+	UpdatedAtMS int64 `json:"updated_at_ms"`
 }
 
 func normalizeTempKeyPoolEntry(in TempKeyPoolEntry, nowMS int64) (TempKeyPoolEntry, error) {
@@ -46,6 +59,7 @@ func normalizeTempKeyPoolEntry(in TempKeyPoolEntry, nowMS int64) (TempKeyPoolEnt
 	in.CredRef = strings.TrimSpace(in.CredRef)
 	in.State = strings.TrimSpace(in.State)
 	in.ProbeStatus = strings.TrimSpace(in.ProbeStatus)
+	in.IsolateReason = strings.TrimSpace(in.IsolateReason)
 	if in.API == "" {
 		in.API = "openai-completions"
 	}
@@ -106,8 +120,10 @@ func (s *Store) UpsertTempKeyPool(ctx context.Context, in TempKeyPoolEntry) (Tem
 		_, err = tx.ExecContext(ctx, `INSERT INTO temp_key_pool
 			(name,entry,provider,base_url,model,api,cred_ref,state,probe_status,
 			 probe_chat_http,probe_tool_http,probe_requests,probe_at_ms,
+			 expires_at_ms,isolated_at_ms,isolate_reason,consecutive_failures,
+			 quality_failures,last_failure_at_ms,retire_at_ms,
 			 created_at_ms,updated_at_ms)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(name) DO UPDATE SET
 				entry=excluded.entry,
 				provider=excluded.provider,
@@ -121,11 +137,21 @@ func (s *Store) UpsertTempKeyPool(ctx context.Context, in TempKeyPoolEntry) (Tem
 				probe_tool_http=excluded.probe_tool_http,
 				probe_requests=excluded.probe_requests,
 				probe_at_ms=excluded.probe_at_ms,
+				expires_at_ms=excluded.expires_at_ms,
+				isolated_at_ms=excluded.isolated_at_ms,
+				isolate_reason=excluded.isolate_reason,
+				consecutive_failures=excluded.consecutive_failures,
+				quality_failures=excluded.quality_failures,
+				last_failure_at_ms=excluded.last_failure_at_ms,
+				retire_at_ms=excluded.retire_at_ms,
 				updated_at_ms=excluded.updated_at_ms`,
 			normalized.Name, normalized.Entry, normalized.Provider, normalized.BaseURL,
 			normalized.Model, normalized.API, normalized.CredRef, normalized.State,
 			normalized.ProbeStatus, normalized.ProbeChatHTTP, normalized.ProbeToolHTTP,
 			normalized.ProbeRequests, normalized.ProbeAtMS,
+			normalized.ExpiresAtMS, normalized.IsolatedAtMS, normalized.IsolateReason,
+			normalized.ConsecutiveFailures, normalized.QualityFailures,
+			normalized.LastFailureAtMS, normalized.RetireAtMS,
 			normalized.CreatedAtMS, normalized.UpdatedAtMS)
 		if err != nil {
 			return fmt.Errorf("bridgedb: upsert temp_key_pool: %w", err)
@@ -149,11 +175,15 @@ func (s *Store) GetTempKeyPool(ctx context.Context, name string) (TempKeyPoolEnt
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT name,entry,provider,base_url,model,api,cred_ref,
 		state,probe_status,probe_chat_http,probe_tool_http,probe_requests,probe_at_ms,
+		expires_at_ms,isolated_at_ms,isolate_reason,consecutive_failures,
+		quality_failures,last_failure_at_ms,retire_at_ms,
 		created_at_ms,updated_at_ms FROM temp_key_pool WHERE name=?`, name)
 	var e TempKeyPoolEntry
 	if err := row.Scan(&e.Name, &e.Entry, &e.Provider, &e.BaseURL, &e.Model, &e.API,
 		&e.CredRef, &e.State, &e.ProbeStatus, &e.ProbeChatHTTP, &e.ProbeToolHTTP,
-		&e.ProbeRequests, &e.ProbeAtMS, &e.CreatedAtMS, &e.UpdatedAtMS); err != nil {
+		&e.ProbeRequests, &e.ProbeAtMS, &e.ExpiresAtMS, &e.IsolatedAtMS,
+		&e.IsolateReason, &e.ConsecutiveFailures, &e.QualityFailures,
+		&e.LastFailureAtMS, &e.RetireAtMS, &e.CreatedAtMS, &e.UpdatedAtMS); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return TempKeyPoolEntry{}, ErrNotFound
 		}
@@ -169,6 +199,8 @@ func (s *Store) ListTempKeyPool(ctx context.Context) ([]TempKeyPoolEntry, error)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT name,entry,provider,base_url,model,api,cred_ref,
 		state,probe_status,probe_chat_http,probe_tool_http,probe_requests,probe_at_ms,
+		expires_at_ms,isolated_at_ms,isolate_reason,consecutive_failures,
+		quality_failures,last_failure_at_ms,retire_at_ms,
 		created_at_ms,updated_at_ms FROM temp_key_pool
 		ORDER BY updated_at_ms DESC, name ASC`)
 	if err != nil {
@@ -180,7 +212,9 @@ func (s *Store) ListTempKeyPool(ctx context.Context) ([]TempKeyPoolEntry, error)
 		var e TempKeyPoolEntry
 		if err := rows.Scan(&e.Name, &e.Entry, &e.Provider, &e.BaseURL, &e.Model, &e.API,
 			&e.CredRef, &e.State, &e.ProbeStatus, &e.ProbeChatHTTP, &e.ProbeToolHTTP,
-			&e.ProbeRequests, &e.ProbeAtMS, &e.CreatedAtMS, &e.UpdatedAtMS); err != nil {
+			&e.ProbeRequests, &e.ProbeAtMS, &e.ExpiresAtMS, &e.IsolatedAtMS,
+			&e.IsolateReason, &e.ConsecutiveFailures, &e.QualityFailures,
+			&e.LastFailureAtMS, &e.RetireAtMS, &e.CreatedAtMS, &e.UpdatedAtMS); err != nil {
 			return nil, fmt.Errorf("bridgedb: scan temp_key_pool: %w", err)
 		}
 		out = append(out, e)

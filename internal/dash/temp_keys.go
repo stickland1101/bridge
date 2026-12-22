@@ -287,6 +287,10 @@ func (c *Collector) handleTempKeyAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	// Hold an in-flight lease across probe + persistence so a concurrent gate
+	// sweep cannot retire/remove a key that is being admitted.
+	lease := c.tempKeyGate().Acquire(short)
+	defer lease.Release()
 	actor := principalName(r)
 	secret := req.Secret
 	if secret == "" {
@@ -592,6 +596,15 @@ func (c *Collector) handleTempKeyDelete(w http.ResponseWriter, r *http.Request) 
 	short, entry, err := normalizeTempKeyName(rawName)
 	if err != nil {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	// Never delete a secret that a live request may still be using. The gate
+	// retires it and the last lease release makes it removable.
+	if n := c.tempKeyGate().InFlight(short); n > 0 {
+		c.audit(r, "temp-keys.delete", entry, false, "in flight")
+		writeJSONStatus(w, http.StatusConflict, map[string]any{
+			"ok": false, "code": "in_flight", "in_flight": n,
+			"error": "临时 key 仍有在飞请求，已改为 retiring，等请求结束后由自动移除门清理"})
 		return
 	}
 	actor := principalName(r)

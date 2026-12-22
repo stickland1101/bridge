@@ -42,6 +42,7 @@ import (
 	"github.com/stickland1101/bridge/internal/tasklog"
 	"github.com/stickland1101/bridge/internal/taskqueue"
 	"github.com/stickland1101/bridge/internal/telemetry"
+	"github.com/stickland1101/bridge/internal/tempkeygate"
 )
 
 // Sample 是一个时间点的趋势样本（只存画曲线要用的几个数，省内存）。
@@ -566,6 +567,12 @@ type Collector struct {
 	shadowMu      sync.Mutex
 	shadowLogLine string
 	shadowLogAt   time.Time
+
+	// tempKeyGateState is the S3 auto-removal gate. It owns only process-local
+	// in-flight leases and the shadow anchor; DB/config mutations stay in the
+	// dash handler.
+	tempKeyGateMu    sync.Mutex
+	tempKeyGateState *tempkeygate.Gate
 
 	// threePoolMu 保护三池页的 60 秒缓存。三池采集读多个状态文件，
 	// 页面请求只拿缓存副本，避免并发 Refresh 或调用方改写缓存。
@@ -1512,6 +1519,8 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			c.handleCredsRenewals(w, r)
 		case strings.HasSuffix(p, "/api/creds"):
 			c.handleCreds(w, r)
+		case strings.HasSuffix(p, "/api/temp-keys/gate"):
+			c.handleTempKeyGate(w, r)
 		case strings.HasSuffix(p, "/api/temp-keys"):
 			c.handleTempKeys(w, r)
 		case strings.HasSuffix(p, "/api/failures"):

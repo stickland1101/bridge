@@ -222,3 +222,48 @@ func TestShadowDecisionLogAppend(t *testing.T) {
 		t.Fatalf("shadow log leaked the resolved secret value")
 	}
 }
+
+// TestShadowCutoverExitWithin24h pins the S3 cutover-exit contract on the S2
+// shadow record: the exit is written, is in the future, and is never more than
+// 24h away even when the caller passes an oversized value.
+func TestShadowCutoverExitWithin24h(t *testing.T) {
+	now := time.Date(2026, 12, 23, 6, 20, 0, 0, time.UTC)
+	cfg := shadowTestConfig()
+	st := shadowState(now)
+
+	d := BuildShadowDecision(cfg, st, TaskNormal, now, shadowLookup)
+	if d.CutoverExitAtMS <= d.GeneratedAtMS {
+		t.Fatalf("cutover exit not written: %+v", d)
+	}
+	if delta := d.CutoverExitAtMS - d.GeneratedAtMS; delta > ShadowCutoverMax.Milliseconds() {
+		t.Fatalf("cutover exit delta = %dms, want <= 24h", delta)
+	}
+	if d.CutoverMaxMS != ShadowCutoverMax.Milliseconds() {
+		t.Fatalf("cutover max = %d, want %d", d.CutoverMaxMS, ShadowCutoverMax.Milliseconds())
+	}
+
+	// An anchor 30h in the past may not push the exit beyond now+24h.
+	if got := ShadowCutoverExit(now.Add(-30*time.Hour), now); got.After(now.Add(ShadowCutoverMax)) {
+		t.Fatalf("late anchor exit = %s, want <= %s", got, now.Add(ShadowCutoverMax))
+	}
+
+	logPath := filepath.Join(t.TempDir(), "shadow-cutover.jsonl")
+	d.CutoverExitAtMS = d.GeneratedAtMS + (48 * time.Hour).Milliseconds()
+	if err := AppendShadowDecisionLog(logPath, d); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got ShadowDecision
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &got); err != nil {
+		t.Fatalf("shadow log invalid: %v: %s", err, raw)
+	}
+	if delta := got.CutoverExitAtMS - got.GeneratedAtMS; delta > ShadowCutoverMax.Milliseconds() {
+		t.Fatalf("written cutover exit delta = %dms, want <= 24h", delta)
+	}
+	if !got.Shadow || got.Applied {
+		t.Fatalf("shadow invariants lost: %+v", got)
+	}
+}

@@ -121,7 +121,9 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Name:        "temp_key_pool",
 		Columns: []string{"name", "entry", "provider", "base_url", "model", "api",
 			"cred_ref", "state", "probe_status", "probe_chat_http", "probe_tool_http",
-			"probe_requests", "probe_at_ms", "created_at_ms", "updated_at_ms"},
+			"probe_requests", "probe_at_ms", "expires_at_ms", "isolated_at_ms",
+			"isolate_reason", "consecutive_failures", "quality_failures",
+			"last_failure_at_ms", "retire_at_ms", "created_at_ms", "updated_at_ms"},
 	},
 }
 

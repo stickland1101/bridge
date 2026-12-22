@@ -50,8 +50,30 @@ type ShadowDecision struct {
 	Transfers          []ShadowTransfer `json:"transfers"`
 	Selected           string           `json:"selected,omitempty"`
 	StableModelBinding string           `json:"stable_model_binding,omitempty"`
-	Shadow             bool             `json:"shadow"`
-	Applied            bool             `json:"applied"`
+	// CutoverExitAtMS is the fixed shadow exit. It is always at most
+	// ShadowCutoverMax (24h) from GeneratedAtMS; a shadow run must cut
+	// over or stop when it is reached.
+	CutoverExitAtMS int64 `json:"cutover_exit_at_ms"`
+	CutoverMaxMS    int64 `json:"cutover_max_ms"`
+	Shadow          bool  `json:"shadow"`
+	Applied         bool  `json:"applied"`
+}
+
+// ShadowCutoverMax is the hard ceiling for a shadow run: the logged cutover
+// exit may never be more than 24h away.
+const ShadowCutoverMax = 24 * time.Hour
+
+// ShadowCutoverExit returns the fixed exit for a run anchored at first. A zero
+// anchor starts at now, and a long window is clamped to 24h.
+func ShadowCutoverExit(first, now time.Time) time.Time {
+	if first.IsZero() {
+		first = now
+	}
+	exit := first.Add(ShadowCutoverMax)
+	if ceiling := now.Add(ShadowCutoverMax); exit.After(ceiling) {
+		exit = ceiling
+	}
+	return exit.UTC()
 }
 
 // ShadowChainIDs returns the fixed diagnostic transfer chain for the temporary
@@ -76,11 +98,13 @@ func BuildShadowDecision(cfg *Config, st *StateFile, class TaskClass, now time.T
 		st = newState()
 	}
 	d := ShadowDecision{
-		GeneratedAtMS: nowMS(now),
-		Class:         class,
-		Chain:         ShadowChainIDs(),
-		Shadow:        true,
-		Applied:       false,
+		GeneratedAtMS:   nowMS(now),
+		Class:           class,
+		Chain:           ShadowChainIDs(),
+		CutoverExitAtMS: ShadowCutoverExit(time.Time{}, now).UnixMilli(),
+		CutoverMaxMS:    ShadowCutoverMax.Milliseconds(),
+		Shadow:          true,
+		Applied:         false,
 	}
 	if cfg != nil {
 		d.StableModelBinding = UsagePolicyFor(cfg).StableModelRef
@@ -155,6 +179,15 @@ func AppendShadowDecisionLog(path string, d ShadowDecision) error {
 	}
 	d.Shadow = true
 	d.Applied = false
+	if d.CutoverMaxMS <= 0 || d.CutoverMaxMS > ShadowCutoverMax.Milliseconds() {
+		d.CutoverMaxMS = ShadowCutoverMax.Milliseconds()
+	}
+	if d.CutoverExitAtMS <= 0 {
+		d.CutoverExitAtMS = d.GeneratedAtMS + ShadowCutoverMax.Milliseconds()
+	}
+	if d.CutoverExitAtMS-d.GeneratedAtMS > ShadowCutoverMax.Milliseconds() {
+		d.CutoverExitAtMS = d.GeneratedAtMS + ShadowCutoverMax.Milliseconds()
+	}
 	if d.Chain == nil {
 		d.Chain = ShadowChainIDs()
 	}
