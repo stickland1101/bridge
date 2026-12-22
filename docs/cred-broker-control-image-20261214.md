@@ -410,6 +410,7 @@ Set the control-side runner/lease-bootstrap switches. Exact names and meanings:
 | acp-remote | `BRIDGE_CRED_LEASE_TOKEN_FILE` | `/home/collin/.local/state/bridge/cred-broker/lease.token` | 0600 parent capability |
 | cred-lease | `BRIDGE_CRED_LEASE_BOOTSTRAP` | `on` | required for `bootstrap`/`watch`; with no value the helper is inert |
 | cred-lease | `BRIDGE_CRED_CAPABILITY_ONLY` | `on` | if bootstrap is off, exit 2 with "refusing to continue on a static PAT" |
+| cred-lease | `BRIDGE_CRED_LEASE_READY_TIMEOUT` | `30s` | bounded wait for broker `admin.sock` at `bootstrap`/`watch` startup; `0`/`off` is the escape hatch restoring immediate failure; negative/invalid values are rejected |
 
 The lane must not receive the admin socket, master key, `keys.json` or the
 staged PAT. It receives only the seven `BRIDGE_CRED_*` values injected by
