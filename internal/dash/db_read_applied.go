@@ -144,7 +144,7 @@ type dbReadShadowLedgerEntry struct {
 }
 
 func (c *Collector) appendDBReadShadowLedger(rep *DBReadShadowReport) error {
-	path := strings.TrimSpace(c.cfg.DashDBReadShadowLedgerPath)
+	path := strings.TrimSpace(c.cfg.DashDBReadShadowLedger)
 	if path == "" || rep == nil {
 		return nil
 	}

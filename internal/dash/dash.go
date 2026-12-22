@@ -399,9 +399,9 @@ type Config struct {
 	// default false; env BRIDGE_DASH_DB_READ_ENABLE; rollback wins via
 	// BRIDGE_DASH_DB_READ_DISABLED). Ignored before the shadow review date.
 	DashDBReadEnable bool
-	// DashDBReadShadowLedgerPath is the optional append-only JSONL audit of
+	// DashDBReadShadowLedger is the optional append-only JSONL audit of
 	// each shadow compare. Empty keeps the in-memory snapshot only.
-	DashDBReadShadowLedgerPath string
+	DashDBReadShadowLedger string
 	// ExecutorTelemetryDBPath enables best-effort persistence of executor
 	// memory telemetry into the unified DB. Empty preserves legacy behavior;
 	// JSON/health remains authoritative and write failures never break probes.

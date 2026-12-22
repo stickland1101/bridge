@@ -78,7 +78,7 @@ func TestDBReadShadowAppliedOptionAndLedger(t *testing.T) {
 	}
 
 	ledger := filepath.Join(dir, "ledger", "dash-db-read-shadow.jsonl")
-	c := &Collector{cfg: Config{DashDBReadShadowLedgerPath: ledger}}
+	c := &Collector{cfg: Config{DashDBReadShadowLedger: ledger}}
 	if err := c.appendDBReadShadowLedger(&rep); err != nil {
 		t.Fatal(err)
 	}
@@ -146,5 +146,45 @@ func TestDBReadShadowUnattributedSessionIsUnknown(t *testing.T) {
 				t.Fatalf("pool %s %s=%+v, want UNKNOWN unattributed", p.Pool, name, m)
 			}
 		}
+	}
+}
+
+func TestCollectorRefreshWritesAppliedMarkerAndLedger(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "bridge.db")
+	nowMS := time.Now().UnixMilli()
+	writeDBReadShadowFixture(t, dbPath, nowMS, true)
+	marker := filepath.Join(dir, "home", ".local", "state", "bridge", "dash-db-read-applied.json")
+	ledger := filepath.Join(dir, "state", "dash-db-read-shadow.jsonl")
+	t.Setenv(DashDBReadMarkerEnv, marker)
+	t.Setenv(DashDBReadNowEnv, "2026-12-28")
+	t.Setenv(DashDBReadDisabledEnv, "")
+	cfg := Config{
+		History: 5, BridgeDBPath: dbPath, LegacySQLiteReads: true,
+		DashDBReadEnable: true, DashDBReadShadowLedger: ledger,
+		SessionEventsPath: filepath.Join(dir, "missing-events.jsonl"),
+		TasksPath:         filepath.Join(dir, "missing-tasks.json"),
+		QueuePath:         filepath.Join(dir, "missing-queue.json"),
+	}
+	isolateColabStatePaths(t, &cfg)
+	col := New(loadRouter(t, ""), cfg)
+	snap := col.Refresh(context.Background())
+	if snap.DBReadShadow == nil || !snap.DBReadShadow.Applied ||
+		snap.DBReadShadow.AppliedReason != "enabled" {
+		t.Fatalf("refresh applied state not wired: %+v", snap.DBReadShadow)
+	}
+	if err := verifyDashDBReadMarker(marker); err != nil {
+		t.Fatalf("marker after refresh: %v", err)
+	}
+	raw, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatalf("ledger after refresh: %v", err)
+	}
+	var e dbReadShadowLedgerEntry
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &e); err != nil {
+		t.Fatalf("ledger entry: %v", err)
+	}
+	if e.Applied || e.Status != snap.DBReadShadow.Status {
+		t.Fatalf("ledger entry=%+v snapshot=%+v", e, snap.DBReadShadow)
 	}
 }
