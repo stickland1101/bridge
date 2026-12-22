@@ -36,7 +36,7 @@ Present (values read only for metadata/length/hash):
 `BRIDGE_CRED_URL=https://code.stickland.top/v1/cred`, `BRIDGE_CRED_EXPIRES=2026-12-22T22:26:16Z`,
 `BRIDGE_CRED_MAX_EXPIRES=2026-12-23T04:12:01Z`, `BRIDGE_CRED_ID=326c8bd22bfe`,
 `BRIDGE_CRED_LANE=a676dc7e`, `BRIDGE_CRED_LEASE=lease-cred-prod-20261214`,
-`BRIDGE_CRED_TOKEN` len=47 sha256-12 `326c8bd22bfe` (value not printed); plus `BRIDGE_TRACE_ID=BRIDGE_TASK_ID=a676dc7e`.
+`BRIDGE_CRED_TOKEN` len=47 sha256-12 `326c8bd22bfe` (value not printed); plus `BRIDGE_TRACE_ID=a676dc7e`, `BRIDGE_TASK_ID=a676dc7e`.
 
 Absent from session env (all confirmed): `BRIDGE_CRED_LEASE_ENV_FILE`, `BRIDGE_CRED_LEASE_TOKEN_FILE`,
 `BRIDGE_CRED_LEASE_BOOTSTRAP`, `BRIDGE_CRED_ADMIN_SOCKET`, `BRIDGE_CRED_LEASE_SPEC`,
@@ -51,7 +51,7 @@ Absent from session env (all confirmed): `BRIDGE_CRED_LEASE_ENV_FILE`, `BRIDGE_C
 - At snapshot `21:35:09Z`: `/tmp/.colab-lab/cred-broker/` mode 700 held five 0600 env files (`lane.env` + lane-colab-lab/newapi/okx/one-agent), all staged ~`21:25:13Z`; **no `lease.token`, no `admin.sock`**.
 - `lane.env` (306 B): `EXPIRES=2026-12-22T22:22:06Z`, `MAX=2026-12-23T04:12:01Z`, `ID=0dfefbd8fcef`, `TOKEN` len=47 sha256-12 `0dfefbd8fcef`, `LANE=lane-cred-prod`, `LEASE=lease-cred-prod-20261214`.
 - Cross-lane `MAX_EXPIRES`: colab-lab `04:12:03Z`, newapi `04:12:03Z`, okx `04:12:04Z`, one-agent `04:12:03Z` (leases `...-20261216`); seconds-level drift even within same snapshot.
-- **During this verification** `/tmp/.colab-lab/cred-broker/` disappeared (at `21:38:44Z` only empty `/tmp/.colab-lab`). This is recorded as live instability (N5); numeric evidence above is the 21:35Z snapshot.
+- **During this verification** `/tmp/.colab-lab/cred-broker/` disappeared at `21:38:44Z` (only empty `/tmp/.colab-lab`), then **reappeared at `21:40:56Z`** with five fresh 0600 env files (same ID/token/MAX; `lane.env` EXPIRES refreshed `22:22:06Z` -> `22:32:06Z`). Still no `lease.token`/`admin.sock` on recheck at `21:45:11Z`. Recorded as transient staging/refresh churn (N5); numeric table above is the 21:35Z snapshot unless labeled.
 - Search across `/tmp /root /home /work /run /var/run`: no `lease.token`, no `admin.sock`; documented default dirs (`/home/colab/.local/state/...`, `/home/collin/.local/state/...`, `/root/.local/state/...`, `/tmp/.local/state/...`) absent; `/home` only `collin` (700 root) and `ubuntu`.
 
 ### 2.4 Renewal call chain (code shape vs live readiness)
@@ -75,7 +75,7 @@ Absent from session env (all confirmed): `BRIDGE_CRED_LEASE_ENV_FILE`, `BRIDGE_C
 | sibling lane envs at same snapshot | `04:12:03Z`..`04:12:04Z` | 12:12:03..04 | drift |
 | `bridge serve` `BRIDGE_LEASE_EXPIRES_AT=1798012623` | `2026-12-23T07:57:03Z` | 15:57:03 | different namespace (runtime lease, not cred MAX) |
 
-Also three different `BRIDGE_CRED_EXPIRES` at 21:35Z: session `22:26:16Z`, lane.env `22:22:06Z`, bridge serve `21:52:05Z`. **Impact**: a disposition schedule pinned to prose or an old snapshot fires/expires at the wrong time; a renew check comparing only process env can miss the on-disk/watcher source. **Suggestion**: treat live broker-issued `MAX_EXPIRES` (from watcher-written lane.env / fresh lease.token) as authoritative, confirm CST meaning and ownership, and record both live MAX and EXPIRES before every action.
+Also three different `BRIDGE_CRED_EXPIRES` at 21:35Z: session `22:26:16Z`, lane.env `22:22:06Z`, bridge serve `21:52:05Z`; at 21:40:56Z lane.env refreshed to `22:32:06Z` (ID/token/MAX unchanged), so it is now the newest source while session/serve remain older. **Impact**: a disposition schedule pinned to prose or an old snapshot fires/expires at the wrong time; a renew check comparing only process env can miss the on-disk/watcher source. **Suggestion**: treat live broker-issued `MAX_EXPIRES` (from watcher-written lane.env / fresh lease.token) as authoritative, confirm CST meaning and ownership, and record both live MAX and EXPIRES before every action.
 
 ### N2 - process env vs lane.env identity mismatch (confirmed FAIL)
 
@@ -87,7 +87,7 @@ Also three different `BRIDGE_CRED_EXPIRES` at 21:35Z: session `22:26:16Z`, lane.
 | EXPIRES | `2026-12-22T22:26:16Z` | `2026-12-22T22:22:06Z` | `2026-12-22T21:52:05Z` |
 | URL / LEASE / MAX | same | same | same (serve alone has `LEASE_ENV_FILE`) |
 
-This matches the broker's documented one-hop `Derive` behavior (child capability shares lease, gets its own token/id/lane), so it can be legitimate dispatch derivation, **but** it is an unmarked split identity: `ensure_fresh` will use process env because its EXPIRES is newer, while lane.env holds the parent; an operator or script reading lane.env renews/bootstraps a different capability. `doctor` never compares the two. **Impact**: mixed-source renew/resign can act on the wrong lane/token; authority ambiguous. **Suggestion**: document/explicitly select the authoritative source per process; have control-plane watcher refresh lane.env and re-issue child capabilities, and add a read-only consistency indicator before cutover.
+This matches the broker's documented one-hop `Derive` behavior (child capability shares lease, gets its own token/id/lane), so it can be legitimate dispatch derivation, **but** it is an unmarked split identity: at 21:35Z `ensure_fresh` would use process env because its EXPIRES was newer, after the 21:40:56Z lane.env refresh it would switch to lane.env (the parent), while this session still holds the child; an operator or script reading lane.env renews/bootstraps a different capability. `doctor` never compares the two. **Impact**: mixed-source renew/resign can act on the wrong lane/token; authority ambiguous. **Suggestion**: document/explicitly select the authoritative source per process; have control-plane watcher refresh lane.env and re-issue child capabilities, and add a read-only consistency indicator before cutover.
 
 ### N4 - `lease.token` missing (confirmed FAIL)
 
@@ -120,7 +120,7 @@ Synthetic env: valid seven keys (`cbt_fixture...`, `https://code.stickland.top/v
 | branch build | `bridge cred doctor -json -strict -no-broker` on real session env | **rc=0, ok=true ready=true**, renew-path/lease-token skipped (external watcher), no false positive |
 | branch build | `env -u BRIDGE_CRED_LEASE_BOOTSTRAP bridge cred lease renew -lease fixture-lease -lane fixture-lane` | rc=0 `cred-lease: disabled (BRIDGE_CRED_LEASE_BOOTSTRAP is off)` |
 
-Unit: `TMPDIR=/tmp/credmaxprod-a676dc7e go test ./internal/credtools -run 'TestDoctorRenewPathAndLeaseToken|TestDoctorHealthyLane|TestDoctorBootstrapGrading' -count=1 -timeout 3m` -> `ok ... 0.011s`.
+Unit: `TMPDIR=/tmp/credmaxprod-a676dc7e go test ./internal/credtools -run 'TestDoctorRenewPathAndLeaseToken|TestDoctorHealthyLane|TestDoctorBootstrapGrading' -count=1 -timeout 3m` -> `ok ... 0.011s`. Full relevant packages: `go test ./internal/credtools ./internal/credbroker ./cmd/cred-lease -count=1 -timeout 4m` -> all ok (`credtools 16.484s`, `credbroker 52.433s`, `cred-lease 1.181s`).
 
 ## 5. 登记面 (registry / env / dual-write / conflict / schema)
 
@@ -138,11 +138,11 @@ Unit: `TMPDIR=/tmp/credmaxprod-a676dc7e go test ./internal/credtools -run 'TestD
 - **N2 process env vs lane.env identity mismatch** — symptom: TOKEN/ID/LANE/EXPIRES differ; URL/LEASE/MAX same. Evidence §3. Impact: mixed-source renew/resign risk. Suggestion: explicit authority + refresh watcher output, verify before cutover.
 - **N3 installed binary stale** — symptom: `/usr/local/bin/bridge` `4c29f40` lacks expiry-alert (`8689105`) and new renew-path/lease-token checks. Evidence §2.1. Impact: production doctor still false-ready near expiry/without renewal path. Suggestion: merge/release and deploy via normal pipeline (not done here).
 - **N4 missing `lease.token`** — symptom: none on host; env path unset; no admin socket/spec. Evidence §2.3. Impact: token-file lease mode/local renew impossible from executor. Suggestion: verify control-plane watcher outputs, provision 0600 token file/path.
-- **N5 lane.env disappeared during verification** — symptom: `/tmp/.colab-lab/cred-broker/{lane.env,...}` present 21:35Z, directory gone by 21:38:44Z. Evidence §2.3. Impact: active capability/watcher staging unstable; long jobs may lose on-disk source. Suggestion: owner identify cleanup/re-provision agent; keep snapshot evidence and re-read fresh values before any action.
+- **N5 lane.env staging disappeared then refreshed during verification** — symptom: `/tmp/.colab-lab/cred-broker/{lane.env,...}` present 21:35Z, directory gone 21:38:44Z, recreated 21:40:56Z with lane.env EXPIRES extended (`22:22:06Z` -> `22:32:06Z`), same ID/token/MAX; still no lease.token/admin.sock. Evidence §2.3. Impact: on-disk source moves/switches source under running clients; long jobs can read different env mid-flight. Suggestion: owner identify staging/refresh agent and confirm expected refresh cadence; re-read fresh values before any action.
 
 ## 7. Pre-expiry disposition checklist (到期前处置清单)
 
-Snapshot reference: live at 21:35Z, session EXPIRES `22:26:16Z` (~51 min), lane.env EXPIRES `22:22:06Z`, serve EXPIRES `21:52:05Z`; live MAX `2026-12-23T04:12:01Z` (= 12:12:01 CST). Times move; re-read live values before each step. **No step below was executed against production by this lane.**
+Snapshot reference: live at 21:35Z (lane.env refreshed 21:40:56Z), session EXPIRES `22:26:16Z` (~51 min at 21:35Z), lane.env EXPIRES now `22:32:06Z` (was `22:22:06Z`), serve EXPIRES `21:52:05Z`; live MAX `2026-12-23T04:12:01Z` (= 12:12:01 CST). Times move; re-read live values before each step. **No step below was executed against production by this lane.**
 
 1. **T-0 (now, owner)**: re-read live lane.env + process env + broker-issued metadata; pin authoritative MAX/EXPIRES. Do not use task prose `10:05:52 CST` or old report values. Record owner confirmation of CST meaning.
 2. **Before 22:26Z (session expiry)**: if current session capability is needed past expiry, re-dispatch/refresh from control plane with a fresh derived capability; verify `EXPIRES > now` and `MAX_EXPIRES` after refresh. Do not let a near-expiry token fail mid-job.
