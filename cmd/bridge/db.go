@@ -182,6 +182,8 @@ func cmdDB(args []string) {
 		dbPruneLaneEvents(*dbPath, *pruneMaxAgeDays, *pruneMaxRows, *dryRun, *jsonOut)
 	case "prune-lane-inbox":
 		dbPruneLaneInbox(*dbPath, *pruneMaxAgeDays, *pruneMaxRows, *dryRun, *jsonOut)
+	case "prune-pipeline-events":
+		dbPrunePipelineEvents(*dbPath, *pruneMaxAgeDays, *pruneMaxRows, *dryRun, *jsonOut)
 	case "checkpoint-wal":
 		dbCheckpointWAL(*dbPath, *walMode, *dryRun, *jsonOut)
 	case "prune-relay-agents":
@@ -220,14 +222,14 @@ func cmdDB(args []string) {
 		dbUsage(os.Stderr)
 		os.Exit(2)
 	}
-	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "import-dash" && sub != "collect-dash" && sub != "supply" && sub != "sched-telemetry" && sub != "cred-events" && sub != "cred-denials" && sub != "cred-traffic" && sub != "prune-cred-events" && sub != "prune-events" && sub != "prune-relay-agents" && sub != "prune-lane-events" && sub != "prune-lane-inbox" && sub != "checkpoint-wal" && sub != "deploy-canary-record" && sub != "deploy-canary-list" {
+	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "import-dash" && sub != "collect-dash" && sub != "supply" && sub != "sched-telemetry" && sub != "cred-events" && sub != "cred-denials" && sub != "cred-traffic" && sub != "prune-cred-events" && sub != "prune-events" && sub != "prune-relay-agents" && sub != "prune-lane-events" && sub != "prune-lane-inbox" && sub != "prune-pipeline-events" && sub != "checkpoint-wal" && sub != "deploy-canary-record" && sub != "deploy-canary-list" {
 		fmt.Fprintf(os.Stderr, "db %s 不接受位置参数: %s\n", sub, strings.Join(rest, " "))
 		os.Exit(2)
 	}
 }
 
 func dbUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge db <serve|health|migrate|import-laneq|import-relay|import-provider-status|import-dash|collect-dash|supply|sched-telemetry|cred-events|cred-denials|cred-traffic|prune-cred-events|prune-events|prune-relay-agents|prune-lane-events|prune-lane-inbox|checkpoint-wal|deploy-canary-record|deploy-canary-list|executor-heartbeat|executor-heartbeat-list> [flags]
+	fmt.Fprint(w, `用法: bridge db <serve|health|migrate|import-laneq|import-relay|import-provider-status|import-dash|collect-dash|supply|sched-telemetry|cred-events|cred-denials|cred-traffic|prune-cred-events|prune-events|prune-relay-agents|prune-lane-events|prune-lane-inbox|prune-pipeline-events|checkpoint-wal|deploy-canary-record|deploy-canary-list|executor-heartbeat|executor-heartbeat-list> [flags]
 
 serve                  [-db PATH] -socket PATH      前台运行单写者；v1 只接收 relay 状态镜像
 health                 [-db PATH] [-json]           SQLite 只读检查；不创建主 DB、不迁移
@@ -262,6 +264,8 @@ prune-events           [-db PATH] [-max-age-days N] [-max-severe-age-days N] [-m
 prune-lane-events      [-db PATH] [-max-age-days N] [-max-rows N] [-dry-run] [-json]
 prune-lane-inbox       [-db PATH] [-max-age-days N] [-max-rows N] [-dry-run] [-json]
                        清理 lane_events 增长（默认保留 30 天 / 最新 200000 行；dry-run 只读 passive 不写）
+prune-pipeline-events  [-db PATH] [-max-age-days N] [-max-rows N] [-dry-run] [-json]
+                       清理 pipeline_events 增长（默认保留 30 天 / 最新 200000 行；每个现存 change/train 的最新事件始终保留）
 checkpoint-wal         [-db PATH] [-wal-mode TRUNCATE] [-dry-run] [-json]
                        对 bridge.db WAL 显式 checkpoint（TRUNCATE 回收 WAL 文件；dry-run 只报大小零写入）
 prune-relay-agents     [-db PATH] [-max-age-minutes N] [-dry-run] [-json]
@@ -843,6 +847,56 @@ func dbPruneLaneEvents(dbPath string, maxAgeDays, maxRows int64, dryRun, jsonOut
 	fmt.Printf("db: %s cutoff=%d max_age_ms=%d max_rows=%d dry-run=%v\ndeleted_by_age=%d deleted_by_cap=%d deleted_total=%d remaining=%d bytes_estimated=%d\n",
 		store.Path(), res.CutoffMS, res.MaxAgeMS, res.MaxRows, res.DryRun,
 		res.DeletedByAge, res.DeletedByCap, res.DeletedTotal, res.Remaining, res.BytesEstimated)
+}
+
+func dbPrunePipelineEvents(dbPath string, maxAgeDays, maxRows int64, dryRun, jsonOut bool) {
+	if maxAgeDays < 0 || maxRows < 0 {
+		dbImportErr("prune-pipeline-events", fmt.Errorf("max-age-days/max-rows must be >= 0"), jsonOut)
+	}
+	maxAgeMS := bridgedb.DefaultPipelineEventRetentionMaxAgeMS
+	if maxAgeDays > 0 {
+		maxAgeMS = maxAgeDays * int64(24*time.Hour/time.Millisecond)
+	}
+	if maxRows == 0 {
+		maxRows = bridgedb.DefaultPipelineEventRetentionMaxRows
+	}
+	policy := bridgedb.PipelineEventRetentionPolicy{MaxAgeMS: maxAgeMS, MaxRows: maxRows, DryRun: dryRun}
+	if _, err := os.Stat(dbPath); err != nil {
+		if !os.IsNotExist(err) {
+			dbImportErr("prune-pipeline-events", err, jsonOut)
+		}
+		res := bridgedb.PipelineEventPruneResult{MaxAgeMS: maxAgeMS, MaxRows: maxRows, DryRun: dryRun}
+		if jsonOut {
+			writeJSON(os.Stdout, map[string]any{"ok": true, "db_path": dbPath, "missing_db": true, "prune": res})
+		} else {
+			fmt.Printf("db: %s (missing: empty state, nothing created)\ndeleted: 0 remaining: 0\n", dbPath)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var store *bridgedb.Store
+	var err error
+	if dryRun {
+		store, err = bridgedb.OpenSnapshotReadOnly(ctx, dbPath)
+	} else {
+		store, err = bridgedb.Open(ctx, bridgedb.Options{Path: dbPath, Role: "db-cli", NoRegister: true})
+	}
+	if err != nil {
+		dbImportErr("prune-pipeline-events", err, jsonOut)
+	}
+	defer store.Close()
+	res, err := store.PrunePipelineEvents(ctx, policy)
+	if err != nil {
+		dbImportErr("prune-pipeline-events", err, jsonOut)
+	}
+	if jsonOut {
+		writeJSON(os.Stdout, map[string]any{"ok": true, "db_path": store.Path(), "missing_db": false, "prune": res})
+		return
+	}
+	fmt.Printf("db: %s cutoff=%d max_age_ms=%d max_rows=%d dry-run=%v\ndeleted_by_age=%d deleted_by_cap=%d deleted_total=%d remaining=%d protected_latest=%d\n",
+		store.Path(), res.CutoffMS, res.MaxAgeMS, res.MaxRows, res.DryRun,
+		res.DeletedByAge, res.DeletedByCap, res.DeletedTotal, res.Remaining, res.Protected)
 }
 
 func dbPruneLaneInbox(dbPath string, maxAgeDays, maxRows int64, dryRun, jsonOut bool) {

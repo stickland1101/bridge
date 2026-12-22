@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -138,5 +139,65 @@ func TestReconcilerOwnerPipelineEscapeSwitch(t *testing.T) {
 	}
 	if counts["changes"] != 0 || counts["trains"] != 0 || counts["train_changes"] != 0 || counts["pipeline_events"] != 0 {
 		t.Fatalf("escape switch BRIDGE_OWNER_PIPELINE=0 still materialized pipeline counts=%v", counts)
+	}
+}
+
+func insertOwnerPipelineEvents(t *testing.T, dbPath string, round, n int) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := bridgedb.Open(ctx, bridgedb.Options{Path: dbPath, Role: "pipeline-retention-test", NoRegister: true})
+	if err != nil {
+		t.Fatalf("open db for event insert: %v", err)
+	}
+	defer db.Close()
+	base := time.Now().UnixMilli()
+	for i := 0; i < n; i++ {
+		kind := "change_updated"
+		if i%2 == 1 {
+			kind = "train_updated"
+		}
+		if _, _, err := db.AppendPipelineEvent(ctx, bridgedb.PipelineEvent{
+			EventKey: fmt.Sprintf("owner-retention:%d:%s:%d", round, kind, i),
+			ChangeID: "lane-pipeline-owner-1", TrainID: "train:lane-pipeline-owner-1",
+			Kind: kind, ToState: "running", Source: bridgedb.PipelineSourceOwner,
+			CreatedAtMS: base + int64(i),
+		}); err != nil {
+			t.Fatalf("append owner pipeline event %d: %v", i, err)
+		}
+	}
+}
+
+func TestReconcilerOwnerPipelineRetentionGate(t *testing.T) {
+	bin, _, dbPath, args := setupOwnerPipelineFixture(t)
+	if out, err := runBridge(t, bin, args...); err != nil {
+		t.Fatalf("owner seed round failed: %v\n%s", err, out)
+	}
+	insertOwnerPipelineEvents(t, dbPath, 1, 20)
+	before, _, _ := queryPipelineCounts(t, dbPath)
+	if before["pipeline_events"] < 10 {
+		t.Fatalf("fixture events=%d want >=10", before["pipeline_events"])
+	}
+
+	bounded := append(append([]string{}, args...), "-pipeline-retention-max-rows", "5")
+	if out, err := runBridge(t, bin, bounded...); err != nil {
+		t.Fatalf("owner retention round failed: %v\n%s", err, out)
+	}
+	after, _, rec := queryPipelineCounts(t, dbPath)
+	if after["pipeline_events"] > 5 || after["pipeline_events"] < 2 {
+		t.Fatalf("retention gate counts=%v want 2..5 (latest change/train protected)", after)
+	}
+	if !rec.OK {
+		t.Fatalf("pipeline reconcile failed after retention: %+v", rec)
+	}
+
+	insertOwnerPipelineEvents(t, dbPath, 2, 20)
+	escapeBefore, _, _ := queryPipelineCounts(t, dbPath)
+	escaped := append(append([]string{}, args...), "-pipeline-retention=false")
+	if out, err := runBridge(t, bin, escaped...); err != nil {
+		t.Fatalf("owner retention escape round failed: %v\n%s", err, out)
+	}
+	escapeAfter, _, _ := queryPipelineCounts(t, dbPath)
+	if escapeAfter["pipeline_events"] != escapeBefore["pipeline_events"] {
+		t.Fatalf("escape switch pruned events: before=%d after=%d", escapeBefore["pipeline_events"], escapeAfter["pipeline_events"])
 	}
 }

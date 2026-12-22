@@ -599,7 +599,12 @@ func (s *Store) DegradedReason() string { return s.degraded }
 // NowMS returns the store's clock in Unix milliseconds.
 func (s *Store) NowMS() int64 { return s.nowMS() }
 
-func (s *Store) nowMS() int64 { return s.opts.Now().UTC().UnixMilli() }
+func (s *Store) nowMS() int64 {
+	if s.opts.Now == nil {
+		return time.Now().UTC().UnixMilli()
+	}
+	return s.opts.Now().UTC().UnixMilli()
+}
 
 // Health reports schema/degraded state without failing.
 func (s *Store) Health(ctx context.Context) Health {

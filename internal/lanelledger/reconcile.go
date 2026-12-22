@@ -69,6 +69,12 @@ type ReconcileOptions struct {
 	// same pass. The resident reconciler-owner defaults this on; other callers
 	// may opt in.
 	MaterializePipeline bool
+	// PipelineRetention prunes the append-only pipeline_events history after
+	// materialization using the dual-limit policy below. The resident owner
+	// defaults this on; BRIDGE_OWNER_PIPELINE_RETENTION=0 is the escape hatch.
+	PipelineRetention         bool
+	PipelineRetentionMaxAgeMS int64
+	PipelineRetentionMaxRows  int64
 	// Schedule runs the owner-driven lane_queue state machine after
 	// materialization. Nil or off keeps every existing caller unchanged.
 	Schedule *ScheduleOptions

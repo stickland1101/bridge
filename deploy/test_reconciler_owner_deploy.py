@@ -80,6 +80,9 @@ class WiringTest(unittest.TestCase):
         self.assertEqual(env.get("BRIDGE_RECONCILER_MODE"), "${BRIDGE_RECONCILER_MODE:-shadow}")
         self.assertEqual(env.get("BRIDGE_RECONCILER_INTERVAL"), "${BRIDGE_RECONCILER_INTERVAL:-60s}")
         self.assertEqual(env.get("BRIDGE_OWNER_PIPELINE"), "${BRIDGE_OWNER_PIPELINE:-1}")
+        self.assertEqual(env.get("BRIDGE_OWNER_PIPELINE_RETENTION"), "${BRIDGE_OWNER_PIPELINE_RETENTION:-1}")
+        self.assertEqual(env.get("BRIDGE_OWNER_PIPELINE_RETENTION_MAX_ROWS"), "${BRIDGE_OWNER_PIPELINE_RETENTION_MAX_ROWS:-200000}")
+        self.assertEqual(env.get("BRIDGE_OWNER_PIPELINE_RETENTION_MAX_AGE_DAYS"), "${BRIDGE_OWNER_PIPELINE_RETENTION_MAX_AGE_DAYS:-30}")
         self.assertIn("bridge.db", env.get("BRIDGE_DB", ""))
         self.assertIn("dispatches.jsonl", env.get("BRIDGE_DISPATCH_LEDGER", ""))
         self.assertNotIn("BRIDGE_DB_WRITE", env, "owner must not inherit the shadow kill switch")
@@ -117,6 +120,7 @@ class WiringTest(unittest.TestCase):
         self.assertIn("Environment=BRIDGE_RECONCILER_MODE=shadow", text)
         self.assertIn("Environment=BRIDGE_OWNER_MATERIALIZE=1", text)
         self.assertIn("Environment=BRIDGE_OWNER_PIPELINE=1", text)
+        self.assertIn("Environment=BRIDGE_OWNER_PIPELINE_RETENTION=1", text)
         self.assertIn("Restart=always", text)
         self.assertIn("MemoryAccounting=yes", text)
         self.assertNotIn("MemoryMax=", text)
@@ -139,6 +143,7 @@ class WiringTest(unittest.TestCase):
         self.assertIn("BRIDGE_RECONCILER_MODE", env_example)
         self.assertIn("BRIDGE_OWNER_MATERIALIZE", env_example)
         self.assertIn("BRIDGE_OWNER_PIPELINE", env_example)
+        self.assertIn("BRIDGE_OWNER_PIPELINE_RETENTION", env_example)
         self.assertIn("BRIDGE_OWNER_MATERIALIZE", readme)
         self.assertIn("BRIDGE_OWNER_PIPELINE", readme)
         self.assertTrue(os.access(SMOKE, os.X_OK), "cold-start smoke script must be executable")
@@ -217,6 +222,7 @@ class EntrypointTest(unittest.TestCase):
                 "-interval 30s",
                 "-materialize-queue-bindings=true",
                 "-materialize-pipeline=true",
+                "-pipeline-retention=true",
             ):
                 self.assertIn(want, args)
             self.assertTrue((tmp / "state").is_dir())
@@ -260,6 +266,7 @@ class EntrypointTest(unittest.TestCase):
                 tmp,
                 BRIDGE_RECONCILER_ONCE="1",
                 BRIDGE_OWNER_PIPELINE="0",
+                BRIDGE_OWNER_PIPELINE_RETENTION="0",
             )
             proc = subprocess.run(
                 [str(ENTRYPOINT)],
@@ -272,14 +279,16 @@ class EntrypointTest(unittest.TestCase):
             args = log.read_text(encoding="utf-8").strip()
             self.assertIn("-materialize-queue-bindings=true", args)
             self.assertIn("-materialize-pipeline=false", args)
+            self.assertIn("-pipeline-retention=false", args)
             self.assertIn("pipeline=false", proc.stderr)
+            self.assertIn("pipeline_retention=false", proc.stderr)
 
     def test_rejects_invalid_materialize_escape(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             (tmp / "bin").mkdir()
             _write_fake_bridge(tmp / "bin/bridge", "exit 0\n")
-            for switch in ("BRIDGE_OWNER_MATERIALIZE", "BRIDGE_OWNER_PIPELINE"):
+            for switch in ("BRIDGE_OWNER_MATERIALIZE", "BRIDGE_OWNER_PIPELINE", "BRIDGE_OWNER_PIPELINE_RETENTION"):
                 proc = subprocess.run(
                     [str(ENTRYPOINT)],
                     env=self._env(tmp, **{switch: "maybe"}),
@@ -349,7 +358,7 @@ class EntrypointTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 2)
             self.assertIn("not executable", proc.stderr)
-            for switch in ("BRIDGE_OWNER_MATERIALIZE", "BRIDGE_OWNER_PIPELINE"):
+            for switch in ("BRIDGE_OWNER_MATERIALIZE", "BRIDGE_OWNER_PIPELINE", "BRIDGE_OWNER_PIPELINE_RETENTION"):
                 proc = subprocess.run(
                     [str(ENTRYPOINT)],
                     env=self._env(tmp, **{switch: "maybe"}),

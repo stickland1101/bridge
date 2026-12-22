@@ -42,7 +42,8 @@ fi
 # hatch and must be valid so a typo never silently changes production behavior.
 MATERIALIZE_FLAG=true
 PIPELINE_FLAG=true
-for switch in BRIDGE_OWNER_MATERIALIZE BRIDGE_OWNER_PIPELINE; do
+PIPELINE_RETENTION_FLAG=true
+for switch in BRIDGE_OWNER_MATERIALIZE BRIDGE_OWNER_PIPELINE BRIDGE_OWNER_PIPELINE_RETENTION; do
   raw="${!switch:-1}"
   case "$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) flag=true ;;
@@ -52,6 +53,7 @@ for switch in BRIDGE_OWNER_MATERIALIZE BRIDGE_OWNER_PIPELINE; do
   case "$switch" in
     BRIDGE_OWNER_MATERIALIZE) MATERIALIZE_FLAG="$flag" ;;
     BRIDGE_OWNER_PIPELINE) PIPELINE_FLAG="$flag" ;;
+    BRIDGE_OWNER_PIPELINE_RETENTION) PIPELINE_RETENTION_FLAG="$flag" ;;
   esac
 done
 
@@ -96,10 +98,11 @@ args=(
   -interval "$INTERVAL"
   -materialize-queue-bindings="$MATERIALIZE_FLAG"
   -materialize-pipeline="$PIPELINE_FLAG"
+  -pipeline-retention="$PIPELINE_RETENTION_FLAG"
 )
 case "$(printf '%s' "${BRIDGE_RECONCILER_ONCE:-0}" | tr '[:upper:]' '[:lower:]')" in
   1|true|yes|on) args+=(-once) ;;
 esac
 
-printf 'reconciler-owner: starting mode=shadow db=%s interval=%s materialize=%s pipeline=%s\n' "$DB" "$INTERVAL" "$MATERIALIZE_FLAG" "$PIPELINE_FLAG" >&2
+printf 'reconciler-owner: starting mode=shadow db=%s interval=%s materialize=%s pipeline=%s pipeline_retention=%s\n' "$DB" "$INTERVAL" "$MATERIALIZE_FLAG" "$PIPELINE_FLAG" "$PIPELINE_RETENTION_FLAG" >&2
 exec "$BIN" "${args[@]}"

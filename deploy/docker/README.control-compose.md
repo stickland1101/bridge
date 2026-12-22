@@ -88,6 +88,9 @@ queue/bindings 与 pipeline 三表默认开启（`BRIDGE_OWNER_MATERIALIZE=1` /
 逃生开关为 `BRIDGE_OWNER_MATERIALIZE=0`（仅停两表物化）与
 `BRIDGE_OWNER_PIPELINE=0`（仅停三表物化，healthcheck 同步跳过三表非空要求；
 其余 tick/表继续）。非法开关值 entrypoint/healthcheck 都 fail-closed。
+`pipeline_events` 默认每个 tick 做双限保留（最新 200000 行 / 30 天，最旧的先删，每个现存 change/train 的最新事件始终保留），逃生开关
+`BRIDGE_OWNER_PIPELINE_RETENTION=0`；上下限用
+`BRIDGE_OWNER_PIPELINE_RETENTION_MAX_ROWS` / `_MAX_AGE_DAYS` 覆盖（0 分别表示不设该限）。
 默认 `BRIDGE_RECONCILER_ENABLED=1`；逃生关闭设 `BRIDGE_RECONCILER_ENABLED=0`
 （容器保持 Up、不跑 tick、不写库，healthcheck 返回 disabled 健康态）。
 单写者由 `bridge reconciler-owner serve` 在 `bridge.db` 旁持有的

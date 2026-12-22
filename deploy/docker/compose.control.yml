@@ -540,7 +540,9 @@ services:
   # codeg.db 线索。healthcheck 以 status -max-age 3m 验证 tick 新鲜且对应表非空
   # （默认同时要求 queue/bindings、pipeline 三表与 dynconc_metrics）。
   # 默认 60s tick，BRIDGE_RECONCILER_ONCE=1 仅用于冷启动冒烟。
-  # BRIDGE_OWNER_MATERIALIZE / BRIDGE_OWNER_PIPELINE 默认 1；逃生关闭分别设 0。
+  # BRIDGE_OWNER_MATERIALIZE / BRIDGE_OWNER_PIPELINE / BRIDGE_OWNER_PIPELINE_RETENTION
+  # 默认 1；逃生关闭分别设 0。retention 的上下限由
+  # BRIDGE_OWNER_PIPELINE_RETENTION_MAX_ROWS / _MAX_AGE_DAYS 覆盖。
   reconciler-owner:
     <<: *control-image
     container_name: bridge-reconciler-owner
@@ -552,6 +554,9 @@ services:
       BRIDGE_RECONCILER_HEALTH_MAX_AGE: "${BRIDGE_RECONCILER_HEALTH_MAX_AGE:-3m}"
       BRIDGE_OWNER_MATERIALIZE: "${BRIDGE_OWNER_MATERIALIZE:-1}"
       BRIDGE_OWNER_PIPELINE: "${BRIDGE_OWNER_PIPELINE:-1}"
+      BRIDGE_OWNER_PIPELINE_RETENTION: "${BRIDGE_OWNER_PIPELINE_RETENTION:-1}"
+      BRIDGE_OWNER_PIPELINE_RETENTION_MAX_ROWS: "${BRIDGE_OWNER_PIPELINE_RETENTION_MAX_ROWS:-200000}"
+      BRIDGE_OWNER_PIPELINE_RETENTION_MAX_AGE_DAYS: "${BRIDGE_OWNER_PIPELINE_RETENTION_MAX_AGE_DAYS:-30}"
       BRIDGE_DB: "${BRIDGE_RECONCILER_DB:-/home/bridge/.local/state/bridge/bridge.db}"
       CODEG_ACP_TRANSCRIPTS: "${BRIDGE_RECONCILER_TRANSCRIPTS:-/home/bridge/.local/share/codeg/acp-transcripts}"
       BRIDGE_LANE_INBOX: "${BRIDGE_RECONCILER_INBOX:-/home/bridge/.local/state/bridge/lane-inbox}"

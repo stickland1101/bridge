@@ -70,6 +70,15 @@ func (l *Ledger) materializePipeline(ctx context.Context, opts ReconcileOptions,
 			addErr("lane %s: %v", lane.LaneID, err)
 		}
 	}
+	if opts.PipelineRetention {
+		_, err := l.store.PrunePipelineEvents(ctx, bridgedb.PipelineEventRetentionPolicy{
+			MaxAgeMS: opts.PipelineRetentionMaxAgeMS,
+			MaxRows:  opts.PipelineRetentionMaxRows,
+		})
+		if err != nil {
+			addErr("retention: %v", err)
+		}
+	}
 	rec, err := l.store.ReconcilePipeline(ctx)
 	if err != nil {
 		addErr("reconcile: %v", err)

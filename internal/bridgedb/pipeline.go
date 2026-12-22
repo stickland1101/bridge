@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Pipeline change/train/event projection.
@@ -876,6 +877,141 @@ func (s *Store) ListPipelineEvents(ctx context.Context, limit int) ([]PipelineEv
 		return nil, fmt.Errorf("bridgedb: iterate pipeline events: %w", err)
 	}
 	return out, nil
+}
+
+// PipelineEventRetentionPolicy is the dual-limit retention policy for the
+// append-only pipeline_events history. A zero dimension disables that limit.
+type PipelineEventRetentionPolicy struct {
+	MaxAgeMS int64 `json:"max_age_ms"`
+	MaxRows  int64 `json:"max_rows"`
+	DryRun   bool  `json:"dry_run,omitempty"`
+}
+
+const (
+	// DefaultPipelineEventRetentionMaxAgeMS keeps pipeline history for 30 days.
+	DefaultPipelineEventRetentionMaxAgeMS = int64(30 * 24 * time.Hour / time.Millisecond)
+	// DefaultPipelineEventRetentionMaxRows keeps at most 200,000 newest rows.
+	DefaultPipelineEventRetentionMaxRows = int64(200_000)
+)
+
+// PipelineEventPruneResult reports what PrunePipelineEvents did (or would do).
+type PipelineEventPruneResult struct {
+	DeletedByAge int64 `json:"deleted_by_age"`
+	DeletedByCap int64 `json:"deleted_by_cap"`
+	DeletedTotal int64 `json:"deleted_total"`
+	Remaining    int64 `json:"remaining"`
+	Protected    int64 `json:"protected_latest"`
+	CutoffMS     int64 `json:"cutoff_ms,omitempty"`
+	MaxRows      int64 `json:"max_rows"`
+	MaxAgeMS     int64 `json:"max_age_ms"`
+	DryRun       bool  `json:"dry_run,omitempty"`
+}
+
+// pipelineEventProtectedExpr marks the newest change event of every current
+// change and the newest train event of every current train. ReconcilePipeline
+// requires at least one such event per projection row, so retention must never
+// delete the last one. Events for rows that no longer exist are not protected.
+const pipelineEventProtectedExpr = `(
+    (e.change_id <> '' AND e.kind IN ('change_observed','change_updated')
+     AND EXISTS (SELECT 1 FROM changes c WHERE c.change_id=e.change_id)
+     AND NOT EXISTS (SELECT 1 FROM pipeline_events n WHERE n.change_id=e.change_id
+      AND n.kind IN ('change_observed','change_updated') AND n.event_id > e.event_id))
+    OR
+    (e.train_id <> '' AND e.kind IN ('train_observed','train_updated')
+     AND EXISTS (SELECT 1 FROM trains t WHERE t.train_id=e.train_id)
+     AND NOT EXISTS (SELECT 1 FROM pipeline_events n WHERE n.train_id=e.train_id
+      AND n.kind IN ('train_observed','train_updated') AND n.event_id > e.event_id))
+)`
+
+// PrunePipelineEvents applies the pipeline_events dual-limit policy in one
+// transaction. It never rewrites a row: it only deletes the oldest rows outside
+// the limits, always keeping the newest change/train event for live projection
+// rows. The row cap is therefore a best-effort ceiling with that protected
+// floor. Open/append never call this; it is an explicit maintenance path.
+func (s *Store) PrunePipelineEvents(ctx context.Context, p PipelineEventRetentionPolicy) (PipelineEventPruneResult, error) {
+	res := PipelineEventPruneResult{MaxRows: p.MaxRows, MaxAgeMS: p.MaxAgeMS, DryRun: p.DryRun}
+	if s == nil || s.db == nil {
+		return res, fmt.Errorf("%w: nil store", ErrInvalid)
+	}
+	if p.MaxAgeMS < 0 || p.MaxRows < 0 {
+		return res, fmt.Errorf("%w: pipeline_events retention limits must be >= 0", ErrInvalid)
+	}
+	if s.degraded != "" {
+		return res, fmt.Errorf("bridgedb: degraded: %s", s.degraded)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pipeline_events`).Scan(&total); err != nil {
+		return res, fmt.Errorf("bridgedb: count pipeline_events: %w", err)
+	}
+	if p.MaxAgeMS > 0 {
+		res.CutoffMS = s.nowMS() - p.MaxAgeMS
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pipeline_events e WHERE `+pipelineEventProtectedExpr).Scan(&res.Protected); err != nil {
+		return res, fmt.Errorf("bridgedb: count protected pipeline_events: %w", err)
+	}
+	if p.MaxAgeMS > 0 {
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pipeline_events e WHERE e.created_at_ms < ? AND NOT `+pipelineEventProtectedExpr,
+			res.CutoffMS).Scan(&res.DeletedByAge); err != nil {
+			return res, fmt.Errorf("bridgedb: count expired pipeline_events: %w", err)
+		}
+	}
+	remainingAfterAge := total - res.DeletedByAge
+	if p.MaxRows > 0 && remainingAfterAge > p.MaxRows {
+		excess := remainingAfterAge - p.MaxRows
+		var deletable int64
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM pipeline_events e WHERE e.created_at_ms >= ? AND NOT `+pipelineEventProtectedExpr,
+			res.CutoffMS).Scan(&deletable); err != nil {
+			return res, fmt.Errorf("bridgedb: count pipeline_events cap candidates: %w", err)
+		}
+		if excess > deletable {
+			excess = deletable
+		}
+		res.DeletedByCap = excess
+	}
+	res.DeletedTotal = res.DeletedByAge + res.DeletedByCap
+	res.Remaining = total - res.DeletedTotal
+	if p.DryRun || res.DeletedTotal == 0 {
+		return res, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return res, fmt.Errorf("bridgedb: prune pipeline_events begin: %w", err)
+	}
+	defer tx.Rollback()
+	if res.DeletedByAge > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM pipeline_events WHERE event_id IN (
+                SELECT e.event_id FROM pipeline_events e
+                WHERE e.created_at_ms < ? AND NOT `+pipelineEventProtectedExpr+`)`,
+			res.CutoffMS); err != nil {
+			return PipelineEventPruneResult{}, fmt.Errorf("bridgedb: prune pipeline_events by age: %w", err)
+		}
+	}
+	if res.DeletedByCap > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM pipeline_events WHERE event_id IN (
+                SELECT e.event_id FROM pipeline_events e
+                WHERE e.created_at_ms >= ? AND NOT `+pipelineEventProtectedExpr+`
+                ORDER BY e.created_at_ms ASC, e.event_id ASC LIMIT ?)`,
+			res.CutoffMS, res.DeletedByCap); err != nil {
+			return PipelineEventPruneResult{}, fmt.Errorf("bridgedb: prune pipeline_events by cap: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return PipelineEventPruneResult{}, fmt.Errorf("bridgedb: prune pipeline_events commit: %w", err)
+	}
+	var after int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pipeline_events`).Scan(&after); err == nil {
+		res.Remaining = after
+		res.DeletedTotal = total - after
+	}
+	return res, nil
 }
 
 // PipelineSnapshot reads all pipeline tables (limit <= 0 is unlimited).

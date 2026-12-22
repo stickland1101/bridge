@@ -77,6 +77,9 @@ type reconcilerOwnerFlags struct {
 	maxAge          time.Duration
 	materialize     bool
 	materializePipe bool
+	retainPipe      bool
+	retainPipeRows  int64
+	retainPipeDays  int64
 
 	scheduleMode         string
 	scheduleProject      string
@@ -113,6 +116,11 @@ func newReconcilerOwnerFlags(name string) (*flag.FlagSet, *reconcilerOwnerFlags)
 	// train_changes/pipeline_events. BRIDGE_OWNER_PIPELINE=0 is the explicit
 	// escape hatch.
 	fs.BoolVar(&f.materializePipe, "materialize-pipeline", envBool("BRIDGE_OWNER_PIPELINE", true), "materialize changes/trains/train_changes/pipeline_events real rows (env BRIDGE_OWNER_PIPELINE)")
+	// Default ON: the owner bounds the append-only pipeline_events history on
+	// every tick. BRIDGE_OWNER_PIPELINE_RETENTION=0 is the explicit escape hatch.
+	fs.BoolVar(&f.retainPipe, "pipeline-retention", envBool("BRIDGE_OWNER_PIPELINE_RETENTION", true), "prune pipeline_events after materialization (env BRIDGE_OWNER_PIPELINE_RETENTION)")
+	fs.Int64Var(&f.retainPipeRows, "pipeline-retention-max-rows", envInt64("BRIDGE_OWNER_PIPELINE_RETENTION_MAX_ROWS", bridgedb.DefaultPipelineEventRetentionMaxRows), "pipeline_events newest-row cap (0=no cap)")
+	fs.Int64Var(&f.retainPipeDays, "pipeline-retention-max-age-days", envInt64("BRIDGE_OWNER_PIPELINE_RETENTION_MAX_AGE_DAYS", bridgedb.DefaultPipelineEventRetentionMaxAgeMS/int64(24*time.Hour/time.Millisecond)), "pipeline_events age limit in days (0=no age limit)")
 	// lane_queue scheduling is default-off: off -> shadow -> single -> full.
 	// The kill switch forces off regardless of the mode flag.
 	fs.StringVar(&f.scheduleMode, "schedule-mode", envString("BRIDGE_OWNER_SCHEDULE", "off"), "lane_queue schedule stage: off|shadow|single|full (env BRIDGE_OWNER_SCHEDULE)")
@@ -157,6 +165,10 @@ type ownerTickSummary struct {
 func reconcilerOwnerServe(args []string) {
 	fs, f := newReconcilerOwnerFlags("reconciler-owner serve")
 	_ = fs.Parse(args)
+	if f.retainPipeRows < 0 || f.retainPipeDays < 0 {
+		fmt.Fprintln(os.Stderr, "bridge reconciler-owner serve: pipeline retention limits must be >= 0")
+		os.Exit(2)
+	}
 	// Single-writer guard: hold a process-wide exclusive lock beside bridge.db
 	// for the lifetime of serve (including -once). A second owner process must
 	// fail closed instead of double-ticking lanes/dynconc_* tables. The lock is
@@ -308,8 +320,11 @@ func runOwnerReconcile(ctx context.Context, f reconcilerOwnerFlags) (lanelledger
 		TranscriptRoot: f.transcriptRoot, InboxRoot: f.inboxRoot,
 		LegacyQueueDB: f.legacyDB, DispatchLedger: f.dispatchLedger,
 		TasksPath: f.tasks, CodegDB: f.codegDB,
-		MaterializeQueueBindings: f.materialize,
-		MaterializePipeline:      f.materializePipe,
+		MaterializeQueueBindings:  f.materialize,
+		MaterializePipeline:       f.materializePipe,
+		PipelineRetention:         f.retainPipe,
+		PipelineRetentionMaxAgeMS: f.retainPipeDays * int64(24*time.Hour/time.Millisecond),
+		PipelineRetentionMaxRows:  f.retainPipeRows,
 	}
 	if mode, merr := lanelledger.NormalizeScheduleMode(f.scheduleMode); merr == nil && mode != lanelledger.ScheduleOff {
 		shadowLedger := f.scheduleShadowLedger
