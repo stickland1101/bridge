@@ -40,6 +40,10 @@ DEFAULT_ENV_FILE = "deploy/docker/control.env"
 DEFAULT_IMAGE_REPO = "bridge-control"
 OWNER_SERVICE = "reconciler-owner"
 DEFAULT_ALLOWED_COUNTS = "10,11"
+DEFAULT_RETENTION_LOG = "/home/collin/.local/state/bridge/disk-retention.log"
+DEFAULT_RETENTION_CRON_DIR = "/etc/cron.d"
+RETENTION_ACK_ENV = "BRIDGE_DISK_RETENTION_APPLY_ACK"
+IMAGE_RETENTION_DISABLED_ENV = "BRIDGE_IMAGE_RETENTION_DISABLED"
 
 
 class PlanError(Exception):
@@ -87,6 +91,97 @@ def load_spec(path: Path) -> dict:
     if not isinstance(doc["default_order"], list) or not isinstance(doc["services"], dict):
         raise PlanError("container spec default_order/services have wrong types")
     return doc
+
+
+
+def resolve_deploy_script(repo_root: Path, raw: str) -> Path:
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return path.resolve()
+    local = repo_root / path
+    if local.exists():
+        return local.resolve()
+    return (ROOT / path).resolve()
+
+
+def env_file_value(path: Path, key: str) -> str | None:
+    """Return the last literal KEY=value from an env file, or None if absent."""
+    if not path.is_file():
+        return None
+    found = None
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith(key + "="):
+                found = stripped.split("=", 1)[1].strip()
+    except OSError:
+        return None
+    return found
+
+
+def _truthy(raw: str | None) -> bool:
+    return (raw or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def build_retention_plan(args, repo_root: Path, env_path: Path) -> dict:
+    """Resolve the production retention wiring (disk schedule + image prune).
+
+    Mirrors run-control-compose.sh: shell env BRIDGE_DISK_RETENTION_APPLY_ACK
+    wins even when explicitly empty (explicit empty means install dry-run
+    preview only); otherwise control.env, otherwise policy apply_gate.ack.
+    A non-empty ack that disagrees with the policy is a precondition failure
+    (rc=2, zero host mutations).
+    """
+    policy = resolve_deploy_script(repo_root, args.retention_policy)
+    if not policy.is_file():
+        raise PlanError(f"disk-retention policy not found: {policy}")
+    try:
+        policy_doc = json.loads(policy.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise PlanError(f"disk-retention policy unreadable: {policy}: {exc}") from exc
+    policy_ack = str((policy_doc.get("apply_gate") or {}).get("ack") or "")
+
+    if RETENTION_ACK_ENV in os.environ:
+        ack = os.environ[RETENTION_ACK_ENV]
+        ack_source = "env"
+    else:
+        env_ack = env_file_value(env_path, RETENTION_ACK_ENV)
+        if env_ack is not None:
+            ack = env_ack
+            ack_source = "env-file"
+        else:
+            ack = policy_ack
+            ack_source = "policy"
+    if ack and policy_ack and ack != policy_ack:
+        raise PlanError(
+            f"{RETENTION_ACK_ENV} does not match policy apply_gate.ack; refusing to wire retention"
+        )
+    mode = "apply" if ack else "dry-run"
+
+    converge = resolve_deploy_script(repo_root, args.retention_converge_script)
+    install = resolve_deploy_script(repo_root, args.retention_install_script)
+    image = resolve_deploy_script(repo_root, args.image_retention_script)
+    systemd_dir = (args.retention_systemd_dir or "").strip()
+    image_disabled = _truthy(os.environ.get(IMAGE_RETENTION_DISABLED_ENV))
+    return {
+        "policy": {"path": str(policy), "present": policy.is_file()},
+        "converge": {"path": str(converge), "present": converge.is_file()},
+        "install": {"path": str(install), "present": install.is_file()},
+        "mode": mode,
+        "ack": ack,
+        "ack_source": ack_source,
+        "log": str(Path(args.retention_log).expanduser()),
+        "cron_dir": str(args.retention_cron_dir),
+        "systemd_dir": systemd_dir,
+        "heartbeat": str(Path(args.retention_log).expanduser().parent / "disk-retention-heartbeat.json"),
+        "image_retention": {
+            "path": str(image),
+            "present": image.is_file(),
+            "mode": "disabled" if image_disabled else "apply",
+        },
+    }
 
 
 def build_plan(args) -> dict:
@@ -217,6 +312,7 @@ def build_plan(args) -> dict:
         },
         "compose": str(compose_path),
         "env_file": {"path": str(env_path), "present": env_path.is_file()},
+        "retention": build_retention_plan(args, repo_root, env_path),
         "owner": {
             "service": OWNER_SERVICE,
             "container_name": services[OWNER_SERVICE].get("container_name") or "bridge-reconciler-owner",
@@ -288,6 +384,67 @@ def run_cmd(argv: list[str], *, env: dict | None = None, cwd: Path | None = None
     return proc.returncode
 
 
+def retention_install_args(plan: dict, action: str) -> list[str]:
+    ret = plan["retention"]
+    argv = ["bash", ret["install"]["path"], action]
+    if ret["mode"] == "apply":
+        argv += ["--apply", "--apply-ack", ret["ack"]]
+    if ret.get("systemd_dir"):
+        argv += ["--systemd-dir", ret["systemd_dir"]]
+    else:
+        argv += ["--cron-dir", ret["cron_dir"]]
+    argv += ["--log", ret["log"]]
+    return argv
+
+
+def run_retention_pre_switch(plan: dict) -> bool:
+    ret = plan["retention"]
+    for key in ("converge", "install"):
+        if not ret[key]["present"]:
+            print(f"ERROR: retention {key} script missing: {ret[key]['path']}; "
+                  "refusing to deploy without retention wiring", file=sys.stderr)
+            return False
+    env = os.environ.copy()
+    # retention-converge.sh honours RETENTION_CRON_DIR; mirror the installer target.
+    env["RETENTION_CRON_DIR"] = ret["cron_dir"]
+    rc = run_cmd(["bash", ret["converge"]["path"]], env=env, cwd=Path(plan["repo_root"]))
+    if rc != 0:
+        print(f"ERROR: retention converge failed rc={rc}; refusing to switch "
+              "services without unified retention owner", file=sys.stderr)
+        return False
+    argv = retention_install_args(plan, "--enable")
+    rc = run_cmd(argv, env=env, cwd=Path(plan["repo_root"]))
+    if rc != 0:
+        print(f"ERROR: disk-retention install failed rc={rc} (mode={ret['mode']}, "
+              f"ack_source={ret['ack_source']}); nothing was switched", file=sys.stderr)
+        return False
+    return True
+
+
+def run_retention_post_switch(plan: dict) -> bool:
+    ret = plan["retention"]
+    argv = retention_install_args(plan, "--check")
+    if Path(ret["heartbeat"]).is_file():
+        argv.append("--require-fresh")
+    rc = run_cmd(argv, cwd=Path(plan["repo_root"]))
+    if rc != 0:
+        print(f"ERROR: disk-retention check failed rc={rc}; deployment is not "
+              "complete (no retention files deleted by check)", file=sys.stderr)
+        return False
+    image = ret["image_retention"]
+    if not image["present"]:
+        print(f"ERROR: image-retention script missing: {image['path']}; "
+              "deployment is not complete", file=sys.stderr)
+        return False
+    image_argv = [sys.executable, image["path"],
+                  "--disabled" if image["mode"] == "disabled" else "--apply"]
+    irc = run_cmd(image_argv, cwd=Path(plan["repo_root"]))
+    if irc != 0:
+        print(f"WARN: image-retention failed rc={irc} (non-fatal; old images kept "
+              "for next deploy)", file=sys.stderr)
+    return True
+
+
 def execute_deploy(plan: dict, args) -> int:
     repo_root = Path(plan["repo_root"])
     env_path = Path(plan["env_file"]["path"])
@@ -327,6 +484,8 @@ def execute_deploy(plan: dict, args) -> int:
         pass
     write_json_atomic(rollback_path, point)
     print(f"rollback point written: {rollback_path}", file=sys.stderr)
+    if not run_retention_pre_switch(plan):
+        return 1
 
     dockerfile = repo_root / "deploy" / "docker" / "Dockerfile"
     if dockerfile.is_file():
@@ -348,6 +507,8 @@ def execute_deploy(plan: dict, args) -> int:
         if rc != 0:
             print(f"ERROR: service {svc['service']} failed rc={rc}; rollback point: {rollback_path}", file=sys.stderr)
             return 1
+    if not run_retention_post_switch(plan):
+        return 1
     print(f"deploy complete: {plan['image_ref']} ({len(plan['services'])} services)", file=sys.stderr)
     return 0
 
@@ -387,6 +548,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="enable a profile-gated service (e.g. laneq adds laneq-owner -> 11 desired)")
     p.add_argument("--existing-containers",
                    help="comma-separated live container names (for dry-run/self-check; avoids docker)")
+    p.add_argument("--retention-log", default=DEFAULT_RETENTION_LOG)
+    p.add_argument("--retention-cron-dir", default=DEFAULT_RETENTION_CRON_DIR)
+    p.add_argument("--retention-systemd-dir", default="",
+                   help="manage systemd owner units instead of cron (mutually exclusive with cron target)")
+    p.add_argument("--retention-policy", default="deploy/disk-retention-policy.json")
+    p.add_argument("--retention-converge-script", default="deploy/retention-converge.sh")
+    p.add_argument("--retention-install-script", default="deploy/disk-retention-cron/install.sh")
+    p.add_argument("--image-retention-script", default="deploy/image-retention.py")
     p.add_argument("--dry-run", "--self-check", dest="dry_run", action="store_true")
     p.add_argument("--json", action="store_true", help="alias: plan is always JSON on stdout in dry-run")
     return p
