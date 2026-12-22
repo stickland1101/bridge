@@ -711,7 +711,7 @@ func (c *Collector) buildDataSources(out *Snapshot, schedState *SchedState, rela
 			&db.branchMetrics, len(db.branchMetricRows)))
 	}
 
-	// 10. lane 持久队列。缺失是已观测到的空态（no_data，不是 0），
+	// 11. lane 持久队列。缺失是已观测到的空态（no_data，不是 0），
 	// 保留路径标注供接口/页面区分“未初始化”和“没有票据”。
 	if unifiedLane {
 		appendEnv(domainEnvelope("lane_queue", "Lane 队列",
