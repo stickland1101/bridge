@@ -257,6 +257,54 @@ func TestSupplyStaleAlertHoldsThenCloses(t *testing.T) {
 	}
 }
 
+// The hold window after recovery must be anchored to the latest stale
+// checkpoint, not to the original open time. A long outage that keeps
+// producing samples used to close the alert on the first healthy round
+// because opened_at_ms was already older than the hold. Recovery polls must
+// also not slide the anchor forward forever.
+func TestSupplyStaleHoldAnchoredToLatestCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, Options{Path: filepath.Join(t.TempDir(), "bridge.db"), NoRegister: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	pol := DefaultSupplyPolicy()
+	pol.StaleHoldMS = 2 * 60 * 1000
+	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC).UnixMilli()
+	in := SupplyWatermarkInput{ObservedAtMS: base, Policy: pol}
+	if _, err := st.RecordSupplyWatermark(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	// First sample after a long gap opens the alert.
+	in.ObservedAtMS = base + 16*60*1000
+	if tr, err := st.RecordSupplyWatermark(ctx, in); err != nil || !hasSupplyTransition(tr, SupplyRuleWatermarkStale, "supply", SupplyAlertOpen) {
+		t.Fatalf("gap: transitions=%v err=%v", tr, err)
+	}
+	// Still stale two hours later: this is the latest checkpoint and must
+	// become the hold anchor.
+	in.ObservedAtMS = base + 2*60*60*1000
+	if tr, err := st.RecordSupplyWatermark(ctx, in); err != nil || len(tr) != 0 {
+		t.Fatalf("still-stale checkpoint: transitions=%v err=%v", tr, err)
+	}
+	// One minute after recovery the alert is still inside the hold window.
+	in.ObservedAtMS += 60 * 1000
+	if tr, err := st.RecordSupplyWatermark(ctx, in); err != nil || hasSupplyTransition(tr, SupplyRuleWatermarkStale, "supply", SupplyAlertClosed) {
+		t.Fatalf("first recovery poll must hold, transitions=%v err=%v", tr, err)
+	}
+	// A second recovery poll must not extend the hold.
+	in.ObservedAtMS += 30 * 1000
+	if tr, err := st.RecordSupplyWatermark(ctx, in); err != nil || hasSupplyTransition(tr, SupplyRuleWatermarkStale, "supply", SupplyAlertClosed) {
+		t.Fatalf("second recovery poll must still hold, transitions=%v err=%v", tr, err)
+	}
+	// Two minutes after the last stale checkpoint the hold expires.
+	in.ObservedAtMS += 60 * 1000
+	if tr, err := st.RecordSupplyWatermark(ctx, in); err != nil || !hasSupplyTransition(tr, SupplyRuleWatermarkStale, "supply", SupplyAlertClosed) {
+		t.Fatalf("hold expiry: transitions=%v err=%v", tr, err)
+	}
+}
+
 func TestSupplyStaleAlertEscapeHatch(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(ctx, Options{Path: filepath.Join(t.TempDir(), "bridge.db"), NoRegister: true})
