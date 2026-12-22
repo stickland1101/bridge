@@ -392,6 +392,15 @@ func Doctor(opts DoctorOptions) DoctorReport {
 		Name: "helpers", OK: toolOK, Fatal: coreFatal, Detail: toolDetail,
 	})
 
+	// 2b. Renewal-path prerequisites. A lane can use git with the seven-key
+	// capability while being unable to renew it: local renew needs the admin
+	// unix socket (and BRIDGE_CRED_LEASE_BOOTSTRAP=on), while the external
+	// watcher mode legitimately leaves the gate off. Report the configured mode
+	// instead of implying renew works; fail closed only when local renew is
+	// explicitly enabled but its socket is missing/unsafe.
+	rep.Checks = append(rep.Checks, renewPathCheck(opts))
+	rep.Checks = append(rep.Checks, leaseTokenCheck(opts))
+
 	// 3. git's global credential helper must be the capability helper, not a
 	// store pointing at a staged PAT.
 	helpers, gerr := gitConfigValue(opts, "credential.helper")
@@ -492,6 +501,89 @@ func Doctor(opts DoctorOptions) DoctorReport {
 		}
 	}
 	return rep
+}
+
+// renewPathCheck reports whether a locally configured lease renewal path has
+// its admin socket. It never reads or prints a token. External-watcher mode
+// (bootstrap gate off, the default) is skipped rather than failed because the
+// watcher may run on the control plane.
+func renewPathCheck(opts DoctorOptions) DoctorCheck {
+	c := DoctorCheck{Name: "renew-path", OK: true}
+	enabled, err := credbroker.LeaseBootstrapEnabled(opts.getenv)
+	if err != nil {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "config invalid: " + credbroker.EnvLeaseBootstrap + " must be on/off"
+		return c
+	}
+	if !enabled {
+		c.Skipped = true
+		c.Detail = "skipped: local renew disabled (" + credbroker.EnvLeaseBootstrap + " is off; external watcher mode)"
+		return c
+	}
+	socket := strings.TrimSpace(opts.getenv("BRIDGE_CRED_ADMIN_SOCKET"))
+	if socket == "" {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "BRIDGE_CRED_ADMIN_SOCKET is required when " + credbroker.EnvLeaseBootstrap + "=on"
+		return c
+	}
+	if !filepath.IsAbs(socket) {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "BRIDGE_CRED_ADMIN_SOCKET must be an absolute path"
+		return c
+	}
+	fi, err := opts.stat(socket)
+	if err != nil {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "admin socket missing or unreadable: " + filepath.Base(socket)
+		return c
+	}
+	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0o077 != 0 {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "admin socket must be a 0600 unix socket (got mode " + fmt.Sprintf("%04o", fi.Mode().Perm()) + ")"
+		return c
+	}
+	c.Detail = "local renew configured: 0600 admin unix socket present"
+	return c
+}
+
+// leaseTokenCheck reports whether an explicitly configured lease token file
+// exists with private permissions. In the lane the token normally stays on
+// the control plane, so an unset path is skipped; when set, a missing or
+// world-readable token file is a broken renewal/dispatch prerequisite.
+func leaseTokenCheck(opts DoctorOptions) DoctorCheck {
+	c := DoctorCheck{Name: "lease-token", OK: true}
+	path := strings.TrimSpace(opts.getenv(EnvLeaseTokenOut))
+	if path == "" {
+		c.Skipped = true
+		c.Detail = "skipped: " + EnvLeaseTokenOut + " unset"
+		return c
+	}
+	if !filepath.IsAbs(path) {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = EnvLeaseTokenOut + " must be an absolute path"
+		return c
+	}
+	fi, err := opts.stat(path)
+	if err != nil {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "configured lease token file missing or unreadable: " + filepath.Base(path)
+		return c
+	}
+	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 {
+		c.OK = false
+		c.Fatal = true
+		c.Detail = "configured lease token file must be regular mode 0600 (got " + fmt.Sprintf("%04o", fi.Mode().Perm()) + ")"
+		return c
+	}
+	c.Detail = "configured lease token file present (mode 0600, content not read)"
+	return c
 }
 
 // brokerRemoteRewriteOK reports whether effective global gitconfig rewrites

@@ -182,3 +182,18 @@ bridge 侧已闭合；colab-lab 侧仍建议补一处（不改也能工作，因
 * lane：`rm -f /usr/local/bin/cred-git-helper /usr/local/bin/cred-lease`
   （只删 shim，不影响 bridge 本身）。
 * acp-remote：`BRIDGE_CRED_LANE_VERSION` 置空即取消版本钉死（仍要求上报凭据面）。
+
+### doctor renewal-path checks (2026-12-23)
+
+`bridge cred doctor` is read-only and now reports two additional check names:
+
+- `renew-path`: when `BRIDGE_CRED_LEASE_BOOTSTRAP=on`, requires
+  `BRIDGE_CRED_ADMIN_SOCKET` to be an existing absolute 0600 unix socket
+  (missing/unsafe -> fatal). When the gate is off/absent the check is
+  `skipped` (external watcher mode), preserving existing lane readiness.
+  Invalid gate values fail closed without echoing the value.
+- `lease-token`: when `BRIDGE_CRED_LEASE_TOKEN_FILE` is explicitly set,
+  requires an existing absolute regular 0600 file (missing/loose -> fatal).
+  Unset -> `skipped`. Only mode/path are inspected; content is never read.
+
+Both checks report key names/paths/modes only and never print token values.
