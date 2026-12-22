@@ -85,7 +85,7 @@ import sys
 
 db, lane_id, commit = sys.argv[1], sys.argv[2], sys.argv[3]
 con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-tables = ["lanes", "lane_events", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "lane_queue", "lane_bindings", "changes", "trains", "pipeline_events"]
+tables = ["lanes", "lane_events", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "lane_queue", "lane_bindings", "changes", "trains", "train_changes", "pipeline_events"]
 counts = {t: con.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in tables}
 for t in tables:
     print("round1_count_%s=%d" % (t, counts[t]))
@@ -110,6 +110,13 @@ tr = con.execute(
 print("round1_row_trains=%r" % (tr,))
 if tr is None or tr[1] != lane_id or tr[3] != "fix/pipeline-smoke-20261222" or tr[4] != lane_id or tr[5] != commit or tr[6] != "PIPELINE-SMOKE-DONE" or tr[8] != "observed":
     sys.exit("FAIL: bad trains row: %r" % (tr,))
+tc = con.execute(
+    "SELECT train_id,change_id,repo,branch,lane_id,head_sha,marker,state,phase,source "
+    "FROM train_changes ORDER BY train_id LIMIT 1"
+).fetchone()
+print("round1_row_train_changes=%r" % (tc,))
+if tc is None or tc[0] != tr[0] or tc[1] != c[0] or tc[2] != c[1] or tc[3] != tr[3] or tc[4] != lane_id or tc[5] != commit or tc[6] != "PIPELINE-SMOKE-DONE" or tc[7] != "running" or tc[9] != "reconciler-owner":
+    sys.exit("FAIL: bad train_changes row: %r" % (tc,))
 ev = con.execute(
     "SELECT event_id,event_key,change_id,train_id,lane_id,kind,from_state,to_state,source "
     "FROM pipeline_events ORDER BY event_id"
@@ -128,14 +135,14 @@ import sys
 
 db = sys.argv[1]
 con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-tables = ["lanes", "changes", "trains", "pipeline_events"]
+tables = ["lanes", "changes", "trains", "train_changes", "pipeline_events"]
 counts = {t: con.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in tables}
 for t in tables:
     print("round2_count_%s=%d" % (t, counts[t]))
 # The first tick after lane_queue/lane_bindings appear mirrors the queue
 # ticket metadata back into lanes; one change_updated/train_updated pair is
 # expected here. Row cardinality must never grow.
-if counts["lanes"] != 1 or counts["changes"] != 1 or counts["trains"] != 1 or counts["pipeline_events"] not in (2, 4):
+if counts["lanes"] != 1 or counts["changes"] != 1 or counts["trains"] != 1 or counts["train_changes"] != 1 or counts["pipeline_events"] not in (2, 4):
     sys.exit("FAIL: round2 row cardinality invalid: %r" % counts)
 c = con.execute("SELECT change_id,created_at_ms,updated_at_ms FROM changes").fetchone()
 ev = con.execute("SELECT event_id,event_key,created_at_ms FROM pipeline_events ORDER BY event_id").fetchall()
@@ -155,11 +162,11 @@ import sys
 
 db = sys.argv[1]
 con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-tables = ["lanes", "changes", "trains", "pipeline_events"]
+tables = ["lanes", "changes", "trains", "train_changes", "pipeline_events"]
 counts3 = {t: con.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in tables}
 for t in tables:
     print("round3_count_%s=%d" % (t, counts3[t]))
-if counts3["lanes"] != 1 or counts3["changes"] != 1 or counts3["trains"] != 1 or counts3["pipeline_events"] not in (2, 4):
+if counts3["lanes"] != 1 or counts3["changes"] != 1 or counts3["trains"] != 1 or counts3["train_changes"] != 1 or counts3["pipeline_events"] not in (2, 4):
     sys.exit("FAIL: round3 duplicated rows/history: %r" % counts3)
 ev = con.execute("SELECT event_id,event_key,created_at_ms FROM pipeline_events ORDER BY event_id").fetchall()
 print("round3_events_meta=%r" % (ev,))
@@ -176,12 +183,12 @@ import sys
 
 db = sys.argv[1]
 con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-tables = ["lanes", "changes", "trains", "pipeline_events"]
+tables = ["lanes", "changes", "trains", "train_changes", "pipeline_events"]
 counts4 = {t: con.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in tables}
 for t in tables:
     print("round4_count_%s=%d" % (t, counts4[t]))
 ev = con.execute("SELECT event_id,event_key,created_at_ms FROM pipeline_events ORDER BY event_id").fetchall()
-if counts4["lanes"] != 1 or counts4["changes"] != 1 or counts4["trains"] != 1 or counts4["pipeline_events"] not in (2, 4):
+if counts4["lanes"] != 1 or counts4["changes"] != 1 or counts4["trains"] != 1 or counts4["train_changes"] != 1 or counts4["pipeline_events"] not in (2, 4):
     sys.exit("FAIL: round4 duplicated rows/history: %r" % counts4)
 if len(ev) != counts4["pipeline_events"] or len({r[1] for r in ev}) != len(ev):
     sys.exit("FAIL: round4 invalid pipeline event history: %r" % (ev,))
@@ -198,7 +205,7 @@ import sys
 s = json.loads(os.environ["STATUS_JSON"])
 c = s.get("counts") or {}
 print("read_status_counts=%r" % (c,))
-for t in ("lanes", "lane_events", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "lane_queue", "lane_bindings", "changes", "trains", "pipeline_events"):
+for t in ("lanes", "lane_events", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "lane_queue", "lane_bindings", "changes", "trains", "train_changes", "pipeline_events"):
     if int(c.get(t, 0)) < 1:
         sys.exit("FAIL: status reader missing %s: %r" % (t, c))
 if s.get("status") != "ok" or s.get("fresh") is not True:
@@ -257,13 +264,13 @@ python3 - "$ESC_DB" <<'PY'
 import sqlite3
 import sys
 con = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
-tables = ["lanes", "lane_queue", "lane_bindings", "changes", "trains", "pipeline_events"]
+tables = ["lanes", "lane_queue", "lane_bindings", "changes", "trains", "train_changes", "pipeline_events"]
 counts = {t: con.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in tables}
 for t in tables:
     print("escape_count_%s=%d" % (t, counts[t]))
 if counts["lanes"] != 1 or counts["lane_queue"] < 1 or counts["lane_bindings"] < 1:
     sys.exit("FAIL: escape switch lost baseline lane/queue/binding rows: %r" % counts)
-if counts["changes"] != 0 or counts["trains"] != 0 or counts["pipeline_events"] != 0:
+if counts["changes"] != 0 or counts["trains"] != 0 or counts["train_changes"] != 0 or counts["pipeline_events"] != 0:
     sys.exit("FAIL: BRIDGE_OWNER_PIPELINE=0 still wrote pipeline rows: %r" % counts)
 print("escape_switch=PASS")
 PY

@@ -75,7 +75,7 @@ else:
     if sys.argv[3] == "1":
         tables += ["lane_queue", "lane_bindings"]
     if sys.argv[4] == "1":
-        tables += ["changes", "trains", "pipeline_events"]
+        tables += ["changes", "trains", "train_changes", "pipeline_events"]
     for table in tables:
         try:
             n = int(counts.get(table, 0))

@@ -98,7 +98,7 @@ import sys
 
 db = sys.argv[1]
 con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-tables = ["lanes", "lane_events", "lane_queue", "lane_bindings", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "changes", "trains", "pipeline_events"]
+tables = ["lanes", "lane_events", "lane_queue", "lane_bindings", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "changes", "trains", "train_changes", "pipeline_events"]
 counts = {}
 for table in tables:
     counts[table] = con.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0]
@@ -143,6 +143,12 @@ train = con.execute(
     "SELECT train_id, change_id, lane_id, state, source FROM trains ORDER BY train_id LIMIT 1"
 ).fetchone()
 print("row trains=%r" % (train,))
+train_change = con.execute(
+    "SELECT train_id, change_id, lane_id, state, source FROM train_changes ORDER BY train_id LIMIT 1"
+).fetchone()
+print("row train_changes=%r" % (train_change,))
+if train_change is None or train is None or change is None or (train_change[0], train_change[1], train_change[2]) != (train[0], change[0], train[2]):
+    sys.exit("FAIL: train_changes does not join trains/changes: %r %r %r" % (train_change, train, change))
 events = con.execute(
     "SELECT event_key, kind, lane_id FROM pipeline_events ORDER BY event_id"
 ).fetchall()

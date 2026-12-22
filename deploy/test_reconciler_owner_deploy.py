@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -43,6 +44,7 @@ RUN_COMPOSE = ROOT / "deploy/docker/run-control-compose.sh"
 SYSTEMD = ROOT / "deploy/systemd/bridge-reconciler-owner.service"
 ENV_EXAMPLE = ROOT / "deploy/docker/control.env.example"
 README = ROOT / "deploy/docker/README.control-compose.md"
+REGISTRY = ROOT / "docs/lifecycle-registry.md"
 MEMORY_DOC = ROOT / "docs/container-memory-limits.md"
 COMMON_PY = ROOT / "deploy/deploy_chain/common.py"
 SMOKE = ROOT / "scripts/reconciler-owner-coldstart-smoke.sh"
@@ -142,6 +144,22 @@ class WiringTest(unittest.TestCase):
         self.assertIn("BRIDGE_OWNER_MATERIALIZE", readme)
         self.assertIn("BRIDGE_OWNER_PIPELINE", readme)
         self.assertTrue(os.access(SMOKE, os.X_OK), "cold-start smoke script must be executable")
+
+    def test_owner_shell_env_is_registered(self) -> None:
+        registry = REGISTRY.read_text(encoding="utf-8")
+        registered = set(re.findall(r"^\| ([A-Z][A-Z0-9_]*) \|", registry, re.MULTILINE))
+        ref = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)")
+        local = re.compile(r"(?:^|[\s;])([A-Z][A-Z0-9_]*)=", re.MULTILINE)
+        consumed: set[str] = set()
+        for path in (ENTRYPOINT, HEALTHCHECK):
+            text = path.read_text(encoding="utf-8")
+            consumed.update(set(ref.findall(text)) - set(local.findall(text)))
+        self.assertTrue(consumed, "expected owner entrypoint/healthcheck env references")
+        self.assertEqual(
+            sorted(consumed - registered),
+            [],
+            "owner shell env must be registered in docs/lifecycle-registry.md",
+        )
 
     def test_scripts_are_executable_and_syntax_valid(self) -> None:
         for script in (ENTRYPOINT, HEALTHCHECK, SMOKE):
@@ -423,6 +441,7 @@ class HealthcheckTest(unittest.TestCase):
                 "dynconc_state": 1,
                 "changes": 1,
                 "trains": 1,
+                "train_changes": 1,
                 "pipeline_events": 2,
             },
         }
@@ -443,6 +462,7 @@ class HealthcheckTest(unittest.TestCase):
             "zero_bindings": lambda s: s["counts"].update(lane_bindings=0),
             "zero_changes": lambda s: s["counts"].update(changes=0),
             "zero_trains": lambda s: s["counts"].update(trains=0),
+            "zero_train_changes": lambda s: s["counts"].update(train_changes=0),
             "zero_pipeline_events": lambda s: s["counts"].update(pipeline_events=0),
         }
         for name, mutate in cases.items():
@@ -455,7 +475,7 @@ class HealthcheckTest(unittest.TestCase):
     def test_pipeline_escape_switch_is_honored_and_invalid_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             status = self._good()
-            status["counts"].update(changes=0, trains=0, pipeline_events=0)
+            status["counts"].update(changes=0, trains=0, train_changes=0, pipeline_events=0)
             proc = self._run(
                 Path(raw),
                 status,

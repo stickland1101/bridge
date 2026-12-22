@@ -25,7 +25,7 @@ overall, checks_json, rollback_json, alarm_json)` with bounded JSON checks and
 the owner route `GET/POST /v1/deploy-canary`, v6 executor memory telemetry,
 v7 lane ledger evaluations, and v8 lane queue authority
 (`native`, `legacy_mirror`, or `unclassified`). v8 does not change relay
-observations or writer ownership; see the [fencing migration gates](attempt-epoch-fencing-gpt62sol-20261216.md#5-activation-and-rollback-gates). Later additive migrations are v13 `lane_events` and v14 pipeline tables: `changes` (current change per lane), `trains` (current train per change, related by `trains.change_id -> changes.change_id`), and append-only `pipeline_events` (immutable `event_key`, carrying `change_id`/`train_id`). There is no separate `train_changes` table; the train↔change relation is `trains.change_id`, and history is `pipeline_events`.
+observations or writer ownership; see the [fencing migration gates](attempt-epoch-fencing-gpt62sol-20261216.md#5-activation-and-rollback-gates). Later additive migrations are v13 `lane_events` and v14 pipeline tables: `changes` (current change per lane), `trains` (current train per change, related by `trains.change_id -> changes.change_id`), the explicit `train_changes` join/reconciliation row (migration `20261222072121_train_changes`, carrying `payload_json`), and append-only `pipeline_events` (immutable `event_key`, carrying `change_id`/`train_id`). The `train_changes` relation must stay consistent with `trains.change_id`; history is `pipeline_events`.
 The credential metadata tables have a separate, forward-only ledger in
 [`internal/credevents/schema.go`](../internal/credevents/schema.go).
 

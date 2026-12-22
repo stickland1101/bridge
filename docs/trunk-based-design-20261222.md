@@ -20,14 +20,14 @@ Status: shadow-first design/implementation on branch
 
 - Existing tables: `changes`, `trains`, `pipeline_events` from migration
   `20261221214736_pipeline_tables`; `lanelledger` owns `lanes`, `lane_events`.
-- `train_changes` is intentionally **absent** in this repository:
-  `internal/bridgedb/pipeline_test.go` locks the invariant that a train is
-  related by `trains.change_id` and history is `pipeline_events`; adding a
-  separate `train_changes` table would break that schema truth. Therefore this
-  design reuses the existing derived train/change relation and stores ordered
-  train membership (`change_ids`, `position`, `depends_on`, candidate/tree
-  coordinates) in `trains.metadata_json`, with every transition appended to
-  `pipeline_events`.
+- Schema truth changed on 2026-12-22: migration
+  `20261222072121_train_changes` added the explicit `train_changes` join row,
+  and `internal/bridgedb/pipeline_test.go` now locks that relation plus
+  reconciliation against `trains.change_id`. This design therefore keeps the
+  derived train/change relation for current state, reconciles the explicit
+  `train_changes` row in the same batch, and stores ordered train membership
+  (`change_ids`, `position`, `depends_on`, candidate/tree coordinates) in
+  `trains.metadata_json`, with every transition appended to `pipeline_events`.
 - New additive tables only (generated via `bridge-schema gen`, never hand-picked):
   - `gate_runs`: immutable per-run evidence and tree-hash gate cache keyed by
     `(repo, tree_hash)` with verdict `GREEN|RED|UNKNOWN`.
