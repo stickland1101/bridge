@@ -919,6 +919,13 @@ const trunkQueueGateSchemaVersion = 17
 // (18). The timestamp migration id remains the immutable identity.
 const docsChannelSchemaVersion = 18
 
+// featureFlagRegistrySchemaVersion is the compatibility high-water for the
+// timestamp migration 20261222064218_feature_flag_registry (flags/
+// flag_events/deployments). Merged after beta docs_channel (18), so it takes
+// the next free compatibility high-water (19); the timestamp id remains the
+// immutable identity.
+const featureFlagRegistrySchemaVersion = 19
+
 // executorHeartbeatSchemaVersion adds the executor heartbeat state table.
 // Renumbered from V9 to V11 during the merge-fi batch: V9 is the supply
 // watermark ledger and V10 is scheduler phase-0 telemetry.

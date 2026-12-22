@@ -30,8 +30,8 @@ func TestSchemaV13FreshAndV12Upgrade(t *testing.T) {
 	if docsChannelSchemaVersion != 18 {
 		t.Fatalf("docsChannelSchemaVersion=%d want 18", docsChannelSchemaVersion)
 	}
-	if CurrentSchemaVersion != docsChannelSchemaVersion {
-		t.Fatalf("CurrentSchemaVersion=%d docsChannelSchemaVersion=%d want %d", CurrentSchemaVersion, docsChannelSchemaVersion, docsChannelSchemaVersion)
+	if CurrentSchemaVersion != featureFlagRegistrySchemaVersion || featureFlagRegistrySchemaVersion != 19 {
+		t.Fatalf("CurrentSchemaVersion=%d featureFlagRegistrySchemaVersion=%d want 19", CurrentSchemaVersion, featureFlagRegistrySchemaVersion)
 	}
 	seen := map[int]bool{}
 	for _, m := range migrations {
