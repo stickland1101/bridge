@@ -538,9 +538,6 @@ func (l *Land) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		st.reason = "landed"
 		if st.branch != "" {
 			expectedBranchHead := strings.TrimSpace(train.HeadSHA)
-			if expectedBranchHead == candHead {
-				expectedBranchHead = ""
-			}
 			st.branchDelete, st.deleteDetail = l.deleteBranchAfterLand(r.Context(), mirror, upstream, authEnv, train.Branch, expectedBranchHead)
 		}
 		if auditErr := l.auditLand(st, "allow", "pushed"); auditErr != nil {
@@ -601,7 +598,9 @@ func (l *Land) deleteBranchAfterLand(ctx context.Context, mirror, upstream strin
 	if tip == "" {
 		return false, "branch-already-absent"
 	}
-	if recordedHead = strings.TrimSpace(recordedHead); recordedHead != "" && tip != recordedHead {
+	if recordedHead = strings.TrimSpace(recordedHead); recordedHead == "" {
+		return false, "missing-recorded-head"
+	} else if tip != recordedHead {
 		return false, "branch-head-mismatch"
 	}
 	if _, err := l.git.runGitTimeout(ctx, landPushTimout, mirror, env, nil,

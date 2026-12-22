@@ -210,6 +210,9 @@ func TestLandDefaultOffShadowWouldLandAndRealFastForward(t *testing.T) {
 	if got := x.bareRev("refs/heads/main"); got != parent {
 		t.Fatalf("shadow changed main: got %s want %s", got, parent)
 	}
+	if got := x.bareRev("refs/heads/feat/trunk-shadow"); got == "" {
+		t.Fatal("shadow mode deleted the source branch")
+	}
 	ev := x.lastLandEvent("would-land")
 	if ev == nil || ev.Actor != "admin" || ev.Op != OpLand || ev.Scope != "train-shadow" ||
 		!strings.Contains(ev.Detail, "action=would-land") || !strings.Contains(ev.Detail, "pushed=false") {
@@ -238,6 +241,55 @@ func TestLandDefaultOffShadowWouldLandAndRealFastForward(t *testing.T) {
 	if ev := x.lastLandEvent("allow"); ev == nil || !strings.Contains(ev.Detail, "action=pushed") || !strings.Contains(ev.Detail, "pushed=true") || !strings.Contains(ev.Detail, "branch_deleted=true") {
 		t.Fatalf("real land audit row missing or wrong: %+v", ev)
 	}
+}
+
+func TestLandDoesNotDeleteConcurrentlyAdvancedOrProtectedBranch(t *testing.T) {
+	t.Run("advanced-source-branch", func(t *testing.T) {
+		x := newLandTest(t)
+		t.Setenv(trunk.EnvTrunkLandEnabled, "1")
+		t.Setenv(trunk.EnvTrunkLandReal, "1")
+		parent, _, candidateHead, _ := x.addGreenTrain("train-advance", "feat/trunk-advance")
+		work := filepath.Join(t.TempDir(), "advance")
+		x.mustRun("", "clone", "-q", x.bare, work)
+		x.mustRun(work, "checkout", "-q", "feat/trunk-advance")
+		x.commit(work, "after-candidate.txt", "newer work\n", "advance source branch")
+		advanced := strings.TrimSpace(x.mustRun(work, "rev-parse", "HEAD"))
+		x.mustRun(work, "push", "-q", "origin", "HEAD:refs/heads/feat/trunk-advance")
+		status, out := x.postLand("train-advance")
+		if status != http.StatusOK || out["pushed"] != true {
+			t.Fatalf("land with advanced branch: status=%d body=%v", status, out)
+		}
+		if got := x.bareRev("refs/heads/main"); got != candidateHead {
+			t.Fatalf("main not landed: got %s want %s", got, candidateHead)
+		}
+		if got := x.bareRev("refs/heads/main"); got == parent {
+			t.Fatal("main did not advance")
+		}
+		if out["branch_deleted"] != false || out["delete_detail"] != "branch-head-mismatch" {
+			t.Fatalf("advanced branch delete result: %v", out)
+		}
+		if got := x.bareRev("refs/heads/feat/trunk-advance"); got != advanced {
+			t.Fatalf("advanced branch changed/deleted: got %s want %s", got, advanced)
+		}
+	})
+	t.Run("protected-ref", func(t *testing.T) {
+		x := newLandTest(t)
+		t.Setenv(trunk.EnvTrunkLandEnabled, "1")
+		t.Setenv(trunk.EnvTrunkLandReal, "1")
+		_, branchHead, candidateHead, _ := x.addGreenTrain("train-protected", "feat/trunk-protected")
+		rec := x.trains["train-protected"]
+		rec.Branch = "beta"
+		rec.HeadSHA = branchHead
+		x.trains["train-protected"] = rec
+		status, out := x.postLand("train-protected")
+		if status != http.StatusOK || out["pushed"] != true || out["branch_deleted"] != false ||
+			out["delete_detail"] != "protected-or-non-source-ref" {
+			t.Fatalf("protected branch land: status=%d body=%v", status, out)
+		}
+		if got := x.bareRev("refs/heads/main"); got != candidateHead {
+			t.Fatalf("main not landed: got %s want %s", got, candidateHead)
+		}
+	})
 }
 
 func TestLandRejectsUnverifiedTreeMismatchAndMainAdvanced(t *testing.T) {
