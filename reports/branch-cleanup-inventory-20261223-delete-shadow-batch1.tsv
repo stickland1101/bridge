@@ -1,0 +1,20 @@
+branch	expected_head	tip_date	ancestor_of	prior_report_status	reason
+fix/bridge-beta-promote-decision-20261221	3d9473a069ed7eb5385f0581d326fc22223495fd	2026-12-20	main		merged-into-main; no unique commits
+fix/cleanup-bridge41-20261221	d7847e40723a06cfa32e2fc6a07ec839c2d4918e	2026-12-20	main		merged-into-main; no unique commits
+fix/dash-bypool-verify2-20261221	e1314872622e62228d9a6ef1b7a0534810fd15bd	2026-12-20	main		merged-into-main; no unique commits
+fix/lease-supply-watermark-verify-20261221	971f062aa4480030a99c6bfa1b905147ec021b61	2026-12-20	main		merged-into-main; no unique commits
+fix/lease-watermark-alert-20261221	e27651b2bae71574d6799fe4f7a241f42c195dfe	2026-12-20	main		merged-into-main; no unique commits
+fix/merge-bridge-batch-ep-20261221	b029b680ab5369dd4879c0ec3f1d19d4144a0b65	2026-12-20	main		merged-into-main; no unique commits
+fix/okx-spawn-rootfix-20261221	2b6356a7806bfbb5f4c8485584a349d544561a81	2026-12-20	main		merged-into-main; no unique commits
+fix/spawn-rootfix-deploy-precheck-20261221	226ba83a5dfa1cddb96e376b943f11636f51287c	2026-12-20	main		merged-into-main; no unique commits
+fix/cred-resign-precheck-20261221-1797822688	f3d96344f2c4161f9efa5454f066d4bbc948657c	2026-12-21	main		merged-into-main; no unique commits
+fix/lifecycle-registry-env-20261222	28c14f5a8ab35c2ab16a1a66f9071d268a43c8cc	2026-12-21	main		merged-into-main; no unique commits
+fix/lifecycle-registry-env-b-20261222	0ef766987a98e480691ebd8e41bcb8fb7f2776fa	2026-12-21	main		merged-into-main; no unique commits
+fix/mem-admit-cgroup-psi-b-20261222	449736a8cd2aeabe0eeb88a5629d6b57d283c679	2026-12-21	main		merged-into-main; no unique commits
+fix/merge-bridge-batch-ez-20261221	d9c1f0bc63b4d4605e413b6bd41f3cdba11cc817	2026-12-21	main		merged-into-main; no unique commits
+fix/migration-exhausted-terminal-20261222	1be08e26d9d491559488e74425452c61e522c5d4	2026-12-21	main		merged-into-main; no unique commits
+fix/pipeline-tables-owner-20261222	ea0321c41ea931bc4ce722dee9f1ee43cb1d999f	2026-12-21	main		merged-into-main; no unique commits
+fix/pipeline-tables-owner-b-20261222	1db40fb33f6e42aa149efd2903f658b7968851d5	2026-12-21	main		merged-into-main; no unique commits
+fix/queue-bindings-prod-rows-20261222	febb697fab28f527cee82ed3109e2997e1b40543	2026-12-21	main		merged-into-main; no unique commits
+fix/reconciler-owner-wiring2-20261221	25067a60c960e3f74fbde3c1eadc9ae9cfd61052	2026-12-21	main		merged-into-main; no unique commits
+fix/resource-profiles-record-20261221	f3d96344f2c4161f9efa5454f066d4bbc948657c	2026-12-21	main		merged-into-main; no unique commits
