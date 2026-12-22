@@ -1,0 +1,205 @@
+DRILL PASS    gate0.host                         hostname=80231f41fe9e (not control plane hcss-ecs-47d5)
+DRILL PASS    gate0.work                         /work exists
+DRILL PASS    gate0.repo                         git-top=/work/bridge-pipedrill2
+DRILL PASS    gate0.broker                       effective_origin=https://code.stickland.top/v1/cred/v1/git/git/github/stickland1101/bridge.git
+DRILL PASS    gate0.disk                         free=105.02GiB >= 20GiB at /work
+DRILL PASS    auto_claim.env_off                 auto-claim env unset/off
+DRILL PASS    tristate.root                      isolated_root=/work/bridge-pipedrill2-evidence-20261222-212912 keep=True
+DRILL PASS    tristate.mode                      shadow: no real deploy, no auto-claim, no production DB/docker writes
+DRILL PASS    mut.rc1_ok_false                   decision=FAIL want=FAIL (never PASS for bad state)
+DRILL PASS    mut.rc1_ok_false.not_pass          bad state must never classify as PASS
+DRILL PASS    mut.rc1_rollback_failed            decision=FAIL want=FAIL (never PASS for bad state)
+DRILL PASS    mut.rc1_rollback_failed.not_pass   bad state must never classify as PASS
+DRILL PASS    mut.unknown_no_rollback            decision=UNKNOWN want=UNKNOWN (never PASS for bad state)
+DRILL PASS    mut.unknown_no_rollback.not_pass   bad state must never classify as PASS
+DRILL PASS    mut.pass_without_rollback          decision=UNKNOWN want=UNKNOWN (never PASS for bad state)
+DRILL PASS    mut.pass_without_rollback.not_pass bad state must never classify as PASS
+DRILL PASS    mut.rc1_missing_rollback           decision=UNKNOWN want=UNKNOWN (never PASS for bad state)
+DRILL PASS    mut.rc1_missing_rollback.not_pass  bad state must never classify as PASS
+DRILL PASS    mut.rc3_unknown                    decision=UNKNOWN want=UNKNOWN (never PASS for bad state)
+DRILL PASS    mut.rc3_unknown.not_pass           bad state must never classify as PASS
+DRILL PASS    refs.a.before                      local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    claim.a.seed                       isolated DEPLOY_READY request sha=aaaaaaaaaaaa
+DRILL PASS    claim.a.serve_before_rc            rc=0 stderr=
+DRILL PASS    claim.a.auto_claim_off             auto_claim=False (must be false)
+DRILL PASS    claim.a.not_auto_claimed           claimed=None (must be null)
+DRILL PASS    claim.a.pending_preserved          pending_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+DRILL PASS    claim.a.state_before               request still DEPLOY_READY after serve
+DRILL PASS    claim.a.pending_read               pending={'sha': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'state': 'DEPLOY_READY', 'requested_at': '2026-12-22T21:29:17Z', 'requested_by': 'drill-r2-a', 'min_agent_version': '', 'trace_id': 'autodeploy-drill-r2'}
+DRILL PASS    claim.a.manual_claim               state=CLAIMED run_id=drill-r2-a-1797974958 simulated=true
+DRILL PASS    claim.a.state_after                request persisted as CLAIMED
+DRILL PASS    claim.a.serve_after_rc             rc=0 stderr=
+DRILL PASS    claim.a.auto_claim_still_off       auto_claim=False
+DRILL PASS    claim.a.no_second_claim            claimed=None pending=None
+DRILL PASS    claim.a.state_stable               no claim/rollback churn after manual claim
+DRILL PASS    pin.a.sha_shape                    sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is 40 lowercase hex
+DRILL PASS    pin.a.matches_claim                request_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa state=CLAIMED
+DRILL PASS    shift.a.deploy_rc                  deploy-atomic rc=0 status=PASS stderr=
+DRILL PASS    shift.a.deploy_state               status=PASS phase=done
+DRILL PASS    shift.a.canary_two_gates           gate1=PASS gate2=PASS
+DRILL PASS    shift.a.pointer_advance            known-good pointer release=train-a-aaaaaaaaaaaa want=train-a-aaaaaaaaaaaa
+DRILL PASS    refs.a.after                       local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    refs.a.unchanged                   main/beta refs unchanged
+DRILL PASS    precheck.pointer_a                 pointer=train-a-aaaaaaaaaaaa
+CANARY_GATE1=FAIL CANARY_GATE2=PASS mode=shape-invalid missing=['bridge_image'] bad_flag=False
+DRILL PASS    fixture.shape-invalid.judged       gate1=FAIL gate2=PASS decision=FIXTURE_INVALID
+DRILL PASS    fixture.shape_invalid.rejected     decision=FIXTURE_INVALID (gate1 FAIL must abort the drill)
+CANARY_GATE1=PASS CANARY_GATE2=PASS mode=no-bad-flag missing=[] bad_flag=False
+DRILL PASS    fixture.no-bad-flag.judged         gate1=PASS gate2=PASS decision=CANARY_INEFFECTIVE
+DRILL PASS    fixture.no_bad_flag.rejected       decision=CANARY_INEFFECTIVE (gate2 PASS must abort; pointer must not advance)
+CANARY_GATE1=PASS CANARY_GATE2=FAIL mode=real-bad missing=[] bad_flag=True
+DRILL PASS    fixture.real-bad.judged            gate1=PASS gate2=FAIL decision=FAIL_FIRST_OK
+DRILL PASS    fixture.real_bad.fail_first        decision=FAIL_FIRST_OK (gate1 PASS, gate2 FAIL)
+DRILL PASS    precheck.pointer_unchanged         pointer still train-a-aaaaaaaaaaaa after all fixtures
+DRILL PASS    refs.a.before                      local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    claim.a.seed                       isolated DEPLOY_READY request sha=aaaaaaaaaaaa
+DRILL PASS    claim.a.serve_before_rc            rc=0 stderr=
+DRILL PASS    claim.a.auto_claim_off             auto_claim=False (must be false)
+DRILL PASS    claim.a.not_auto_claimed           claimed=None (must be null)
+DRILL PASS    claim.a.pending_preserved          pending_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+DRILL PASS    claim.a.state_before               request still DEPLOY_READY after serve
+DRILL PASS    claim.a.pending_read               pending={'sha': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'state': 'DEPLOY_READY', 'requested_at': '2026-12-22T21:29:38Z', 'requested_by': 'drill-r2-a', 'min_agent_version': '', 'trace_id': 'autodeploy-drill-r2'}
+DRILL PASS    claim.a.manual_claim               state=CLAIMED run_id=drill-r2-a-1797974979 simulated=true
+DRILL PASS    claim.a.state_after                request persisted as CLAIMED
+DRILL PASS    claim.a.serve_after_rc             rc=0 stderr=
+DRILL PASS    claim.a.auto_claim_still_off       auto_claim=False
+DRILL PASS    claim.a.no_second_claim            claimed=None pending=None
+DRILL PASS    claim.a.state_stable               no claim/rollback churn after manual claim
+DRILL PASS    pin.a.sha_shape                    sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is 40 lowercase hex
+DRILL PASS    pin.a.matches_claim                request_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa state=CLAIMED
+DRILL PASS    shift.a.deploy_rc                  deploy-atomic rc=0 status=PASS stderr=
+DRILL PASS    shift.a.deploy_state               status=PASS phase=done
+DRILL PASS    shift.a.canary_two_gates           gate1=PASS gate2=PASS
+DRILL PASS    shift.a.pointer_advance            known-good pointer release=train-a-aaaaaaaaaaaa want=train-a-aaaaaaaaaaaa
+DRILL PASS    refs.a.after                       local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    refs.a.unchanged                   main/beta refs unchanged
+DRILL PASS    refs.tristate.fail.before          local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    shift.b.pointer_a                  known-good pointer still at shift-a release
+DRILL PASS    refs.b.before                      local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    claim.b.seed                       isolated DEPLOY_READY request sha=bbbbbbbbbbbb
+DRILL PASS    claim.b.serve_before_rc            rc=0 stderr=
+DRILL PASS    claim.b.auto_claim_off             auto_claim=False (must be false)
+DRILL PASS    claim.b.not_auto_claimed           claimed=None (must be null)
+DRILL PASS    claim.b.pending_preserved          pending_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+DRILL PASS    claim.b.state_before               request still DEPLOY_READY after serve
+DRILL PASS    claim.b.pending_read               pending={'sha': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'state': 'DEPLOY_READY', 'requested_at': '2026-12-22T21:29:56Z', 'requested_by': 'drill-r2-b', 'min_agent_version': '', 'trace_id': 'autodeploy-drill-r2'}
+DRILL PASS    claim.b.manual_claim               state=CLAIMED run_id=drill-r2-b-1797974997 simulated=true
+DRILL PASS    claim.b.state_after                request persisted as CLAIMED
+DRILL PASS    claim.b.serve_after_rc             rc=0 stderr=
+DRILL PASS    claim.b.auto_claim_still_off       auto_claim=False
+DRILL PASS    claim.b.no_second_claim            claimed=None pending=None
+DRILL PASS    claim.b.state_stable               no claim/rollback churn after manual claim
+DRILL PASS    pin.b.sha_shape                    sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb is 40 lowercase hex
+DRILL PASS    pin.b.matches_claim                request_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb state=CLAIMED
+DRILL PASS    shift.b.deploy_rc                  deploy-atomic rc=1 (bad image must be FAIL=1) status=FAIL
+DRILL FAIL    shift.b.deploy_state               status=FAIL phase=rollback_failed reason=canary FAIL; rollback failed
+DRILL PASS    tristate.fail.decision             decision=FAIL phase=rollback_failed rollback_ok=False
+DRILL PASS    tristate.fail.rollback_failed      attempted=True ok=False reason=rollback exit=1: ROLLBACK_FAULT injected=fail
+DRILL PASS    tristate.fail.pointer_not_retracted pointer=train-b-bbbbbbbbbbbb still bad; FAIL must never be reported as PASS
+DRILL PASS    refs.tristate.fail.after           local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    refs.tristate.fail.unchanged       main/beta refs unchanged
+DRILL PASS    refs.a.before                      local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    claim.a.seed                       isolated DEPLOY_READY request sha=aaaaaaaaaaaa
+DRILL PASS    claim.a.serve_before_rc            rc=0 stderr=
+DRILL PASS    claim.a.auto_claim_off             auto_claim=False (must be false)
+DRILL PASS    claim.a.not_auto_claimed           claimed=None (must be null)
+DRILL PASS    claim.a.pending_preserved          pending_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+DRILL PASS    claim.a.state_before               request still DEPLOY_READY after serve
+DRILL PASS    claim.a.pending_read               pending={'sha': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'state': 'DEPLOY_READY', 'requested_at': '2026-12-22T21:30:14Z', 'requested_by': 'drill-r2-a', 'min_agent_version': '', 'trace_id': 'autodeploy-drill-r2'}
+DRILL PASS    claim.a.manual_claim               state=CLAIMED run_id=drill-r2-a-1797975014 simulated=true
+DRILL PASS    claim.a.state_after                request persisted as CLAIMED
+DRILL PASS    claim.a.serve_after_rc             rc=0 stderr=
+DRILL PASS    claim.a.auto_claim_still_off       auto_claim=False
+DRILL PASS    claim.a.no_second_claim            claimed=None pending=None
+DRILL PASS    claim.a.state_stable               no claim/rollback churn after manual claim
+DRILL PASS    pin.a.sha_shape                    sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is 40 lowercase hex
+DRILL PASS    pin.a.matches_claim                request_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa state=CLAIMED
+DRILL PASS    shift.a.deploy_rc                  deploy-atomic rc=0 status=PASS stderr=
+DRILL PASS    shift.a.deploy_state               status=PASS phase=done
+DRILL PASS    shift.a.canary_two_gates           gate1=PASS gate2=PASS
+DRILL PASS    shift.a.pointer_advance            known-good pointer release=train-a-aaaaaaaaaaaa want=train-a-aaaaaaaaaaaa
+DRILL PASS    refs.a.after                       local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    refs.a.unchanged                   main/beta refs unchanged
+DRILL PASS    refs.tristate.unknown.before       local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    shift.b.pointer_a                  known-good pointer still at shift-a release
+DRILL PASS    refs.b.before                      local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    claim.b.seed                       isolated DEPLOY_READY request sha=bbbbbbbbbbbb
+DRILL PASS    claim.b.serve_before_rc            rc=0 stderr=
+DRILL PASS    claim.b.auto_claim_off             auto_claim=False (must be false)
+DRILL PASS    claim.b.not_auto_claimed           claimed=None (must be null)
+DRILL PASS    claim.b.pending_preserved          pending_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+DRILL PASS    claim.b.state_before               request still DEPLOY_READY after serve
+DRILL PASS    claim.b.pending_read               pending={'sha': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'state': 'DEPLOY_READY', 'requested_at': '2026-12-22T21:30:23Z', 'requested_by': 'drill-r2-b', 'min_agent_version': '', 'trace_id': 'autodeploy-drill-r2'}
+DRILL PASS    claim.b.manual_claim               state=CLAIMED run_id=drill-r2-b-1797975024 simulated=true
+DRILL PASS    claim.b.state_after                request persisted as CLAIMED
+DRILL PASS    claim.b.serve_after_rc             rc=0 stderr=
+DRILL PASS    claim.b.auto_claim_still_off       auto_claim=False
+DRILL PASS    claim.b.no_second_claim            claimed=None pending=None
+DRILL PASS    claim.b.state_stable               no claim/rollback churn after manual claim
+DRILL PASS    pin.b.sha_shape                    sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb is 40 lowercase hex
+DRILL PASS    pin.b.matches_claim                request_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb state=CLAIMED
+DRILL UNKNOWN shift.b.deploy_unknown             deploy-atomic rc=2 UNKNOWN; rollback state unknown
+DRILL PASS    tristate.unknown.decision          decision=UNKNOWN phase=stopped_unknown
+DRILL PASS    tristate.unknown.no_rollback       rollback={} (UNKNOWN stops without rollback or retry)
+DRILL PASS    refs.tristate.unknown.after        local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    refs.tristate.unknown.unchanged    main/beta refs unchanged
+DRILL PASS    refs.a.before                      local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    claim.a.seed                       isolated DEPLOY_READY request sha=aaaaaaaaaaaa
+DRILL PASS    claim.a.serve_before_rc            rc=0 stderr=
+DRILL PASS    claim.a.auto_claim_off             auto_claim=False (must be false)
+DRILL PASS    claim.a.not_auto_claimed           claimed=None (must be null)
+DRILL PASS    claim.a.pending_preserved          pending_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+DRILL PASS    claim.a.state_before               request still DEPLOY_READY after serve
+DRILL PASS    claim.a.pending_read               pending={'sha': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'state': 'DEPLOY_READY', 'requested_at': '2026-12-22T21:30:36Z', 'requested_by': 'drill-r2-a', 'min_agent_version': '', 'trace_id': 'autodeploy-drill-r2'}
+DRILL PASS    claim.a.manual_claim               state=CLAIMED run_id=drill-r2-a-1797975037 simulated=true
+DRILL PASS    claim.a.state_after                request persisted as CLAIMED
+DRILL PASS    claim.a.serve_after_rc             rc=0 stderr=
+DRILL PASS    claim.a.auto_claim_still_off       auto_claim=False
+DRILL PASS    claim.a.no_second_claim            claimed=None pending=None
+DRILL PASS    claim.a.state_stable               no claim/rollback churn after manual claim
+DRILL PASS    pin.a.sha_shape                    sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is 40 lowercase hex
+DRILL PASS    pin.a.matches_claim                request_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa state=CLAIMED
+DRILL PASS    shift.a.deploy_rc                  deploy-atomic rc=0 status=PASS stderr=
+DRILL PASS    shift.a.deploy_state               status=PASS phase=done
+DRILL PASS    shift.a.canary_two_gates           gate1=PASS gate2=PASS
+DRILL PASS    shift.a.pointer_advance            known-good pointer release=train-a-aaaaaaaaaaaa want=train-a-aaaaaaaaaaaa
+DRILL PASS    refs.a.after                       local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    refs.a.unchanged                   main/beta refs unchanged
+DRILL PASS    refs.tristate.pass.before          local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    shift.b.pointer_a                  known-good pointer still at shift-a release
+DRILL PASS    refs.b.before                      local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    claim.b.seed                       isolated DEPLOY_READY request sha=bbbbbbbbbbbb
+DRILL PASS    claim.b.serve_before_rc            rc=0 stderr=
+DRILL PASS    claim.b.auto_claim_off             auto_claim=False (must be false)
+DRILL PASS    claim.b.not_auto_claimed           claimed=None (must be null)
+DRILL PASS    claim.b.pending_preserved          pending_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+DRILL PASS    claim.b.state_before               request still DEPLOY_READY after serve
+DRILL PASS    claim.b.pending_read               pending={'sha': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'state': 'DEPLOY_READY', 'requested_at': '2026-12-22T21:30:51Z', 'requested_by': 'drill-r2-b', 'min_agent_version': '', 'trace_id': 'autodeploy-drill-r2'}
+DRILL PASS    claim.b.manual_claim               state=CLAIMED run_id=drill-r2-b-1797975052 simulated=true
+DRILL PASS    claim.b.state_after                request persisted as CLAIMED
+DRILL PASS    claim.b.serve_after_rc             rc=0 stderr=
+DRILL PASS    claim.b.auto_claim_still_off       auto_claim=False
+DRILL PASS    claim.b.no_second_claim            claimed=None pending=None
+DRILL PASS    claim.b.state_stable               no claim/rollback churn after manual claim
+DRILL PASS    pin.b.sha_shape                    sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb is 40 lowercase hex
+DRILL PASS    pin.b.matches_claim                request_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb state=CLAIMED
+DRILL PASS    shift.b.deploy_rc                  deploy-atomic rc=1 (bad image must be FAIL=1) status=FAIL
+DRILL PASS    shift.b.deploy_state               status=FAIL phase=rolled_back reason=canary FAIL; rollback ok
+DRILL PASS    shift.b.rollback_once              attempted=True ok=True reason=rollback ok
+DRILL PASS    shift.b.canary_two_gates           gate1=PASS (must PASS) gate2=FAIL (must FAIL)
+DRILL PASS    shift.b.pointer_was_bad            pointer before rollback=train-b-bbbbbbbbbbbb want injected=train-b-bbbbbbbbbbbb
+DRILL PASS    shift.b.pointer_retracted          pointer after rollback=train-a-aaaaaaaaaaaa want previous=train-a-aaaaaaaaaaaa
+DRILL PASS    shift.b.restored.bridge_image      live artifact restored to shift-a bytes
+DRILL PASS    shift.b.restored.acp_remote        live artifact restored to shift-a bytes
+DRILL PASS    shift.b.restored.lease_bin         live artifact restored to shift-a bytes
+DRILL PASS    shift.b.restored.local_bin         live artifact restored to shift-a bytes
+DRILL PASS    shift.b.restored.colab_harness     live artifact restored to shift-a bytes
+DRILL PASS    refs.b.after                       local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    refs.b.unchanged                   main/beta refs unchanged
+DRILL PASS    tristate.pass.decision             decision=PASS phase=rolled_back rollback_ok=True
+DRILL PASS    tristate.pass.pointer_retracted    pointer=train-a-aaaaaaaaaaaa want=train-a-aaaaaaaaaaaa
+DRILL PASS    refs.tristate.pass.after           local_beta=402746d5cc96 local_main=493e724629e2 remote_beta=402746d5cc96 remote_main=493e724629e2
+DRILL PASS    refs.tristate.pass.unchanged       main/beta refs unchanged
+DRILL PASS    tristate.three_states              decisions={'fail': 'FAIL', 'unknown': 'UNKNOWN', 'pass': 'PASS'} (all three states real, none collapsed to PASS)
+TRISTATE_SUMMARY overall=PASS pass=192 fail=1 unknown=1 blocked=0 rc=0 decisions={'fail': 'FAIL', 'unknown': 'UNKNOWN', 'pass': 'PASS'} root=/work/bridge-pipedrill2-evidence-20261222-212912
+{"auto_claim": false, "decisions": {"fail": "FAIL", "pass": "PASS", "unknown": "UNKNOWN"}, "finished_at": "2026-12-22T21:31:00Z", "fixtures": {"no_bad_flag": "CANARY_INEFFECTIVE", "real_bad": "FAIL_FIRST_OK", "shape_invalid": "FIXTURE_INVALID"}, "mutations": {"mut.pass_without_rollback": "UNKNOWN", "mut.rc1_missing_rollback": "UNKNOWN", "mut.rc1_ok_false": "FAIL", "mut.rc1_rollback_failed": "FAIL", "mut.rc3_unknown": "UNKNOWN", "mut.unknown_no_rollback": "UNKNOWN"}, "overall": "PASS", "rc": 0, "root": "/work/bridge-pipedrill2-evidence-20261222-212912", "scenarios": {"fail": {"decision": "FAIL", "phase": "rollback_failed", "pointer": "train-b-bbbbbbbbbbbb", "pointer_a": "train-a-aaaaaaaaaaaa", "rollback_attempts": 1, "rollback_ok": false, "scenario": "fail", "status": "FAIL", "stopped": {"check": "shift.b.deploy_state", "detail": "status=FAIL phase=rollback_failed reason=canary FAIL; rollback failed", "rc": 1, "status": "FAIL"}}, "pass": {"decision": "PASS", "phase": "rolled_back", "pointer": "train-a-aaaaaaaaaaaa", "pointer_a": "train-a-aaaaaaaaaaaa", "rollback_attempts": 1, "rollback_ok": true, "scenario": "pass", "status": "FAIL", "stopped": null}, "unknown": {"decision": "UNKNOWN", "phase": "stopped_unknown", "pointer": "train-b-bbbbbbbbbbbb", "pointer_a": "train-a-aaaaaaaaaaaa", "rollback_attempts": 0, "rollback_ok": null, "scenario": "unknown", "status": "UNKNOWN", "stopped": {"check": "shift.b.deploy_unknown", "detail": "deploy-atomic rc=2 UNKNOWN; rollback state unknown", "rc": 2, "status": "UNKNOWN"}}}}

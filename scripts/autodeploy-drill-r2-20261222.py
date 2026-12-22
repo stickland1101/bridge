@@ -454,6 +454,16 @@ def hook_canary(args) -> int:
     gate1 = not missing
     bad = (obs / "bad-image.flag").exists()
     gate2 = not bad
+    # Drill-only fault injection (negative control for the UNKNOWN decision).
+    if os.environ.get("DRILL_CANARY_FAULT") == "unknown" and gate1:
+        payload = {
+            "mode": args.hook_mode, "observed_at": now_utc(),
+            "gate1": "PASS", "gate2": "UNKNOWN", "missing": missing,
+            "bad_image_flag": bad, "fault_injected": "unknown",
+        }
+        write_json(Path(args.hook_evidence), payload, mode=0o644)
+        print("CANARY_GATE1=PASS CANARY_GATE2=UNKNOWN fault=unknown")
+        return 3
     payload = {
         "mode": args.hook_mode, "observed_at": now_utc(),
         "gate1": "PASS" if gate1 else "FAIL",
@@ -469,6 +479,10 @@ def hook_canary(args) -> int:
 
 
 def hook_rollback(args) -> int:
+    # Drill-only fault injection (negative control for the FAIL decision).
+    if os.environ.get("DRILL_ROLLBACK_FAULT") == "fail":
+        print("ROLLBACK_FAULT injected=fail")
+        return 1
     request = read_json(Path(args.hook_request)) if Path(args.hook_request).is_file() else {}
     live = Path(args.hook_live)
     backup = Path(args.hook_backup_obs)
