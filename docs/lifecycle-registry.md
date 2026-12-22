@@ -135,6 +135,7 @@ invented). `PIPELINE_ENABLED` is also a kill-switch row below.
 | db-prune-events-30-90d-1m-rows | cap | db | active prune defaults | 2026-12-16 | 2027-01-04 | measured table growth or operator policy | cmd/bridge/db.go:59-61, cmd/bridge/db.go:244-245 source=estimate | prune-events dry-run counts |
 | db-prune-cred-events-90d-1m-rows | cap | db | active prune defaults | 2026-12-16 | 2027-01-04 | measured table growth or operator policy | cmd/bridge/db.go:59-61, cmd/bridge/db.go:172-173 source=estimate | prune-cred-events dry-run counts |
 | dash-cred-query-limit-200-clamp-2000 | cap | dash | active query limit | 2026-12-16 | 2027-01-04 | pagination instead of clamp | cmd/bridge/db.go:58 source=estimate | cred-events truncated/limit log |
+| branch-naming-sla-windows | cap | branchcleanup | active naming/SLA windows: checkpoint 24h/72h; fix/feat/crawl/unknown 7d/14d; investigate 72h/7d; integration/protected exempt | 2026-12-22 | 2027-01-04 | measure branch lifetimes for 14 days; adjust or remove policy if no evidence | internal/branchcleanup/sla.go:DefaultSLAPolicy, internal/branchcleanup/naming.go:namePrefixRules source=estimate | `bridge branch policy -json` sla_status/summary |
 
 ## Dual-write / dual source of truth
 
