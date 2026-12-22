@@ -47,7 +47,7 @@ func DashDBReadCutoverStatus(explicit bool, now time.Time) (bool, string) {
 }
 
 func (c *Collector) dashDBReadCutoverEnabled() bool {
-	enabled, _ := DashDBReadCutoverStatus(c.cfg.DashDBReadEnable, time.Now())
+	enabled, _ := DashDBReadCutoverStatus(c.cfg.DashDBReadEnable, dashDBReadNow())
 	return enabled
 }
 

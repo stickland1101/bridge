@@ -399,6 +399,9 @@ type Config struct {
 	// default false; env BRIDGE_DASH_DB_READ_ENABLE; rollback wins via
 	// BRIDGE_DASH_DB_READ_DISABLED). Ignored before the shadow review date.
 	DashDBReadEnable bool
+	// DashDBReadShadowLedgerPath is the optional append-only JSONL audit of
+	// each shadow compare. Empty keeps the in-memory snapshot only.
+	DashDBReadShadowLedgerPath string
 	// ExecutorTelemetryDBPath enables best-effort persistence of executor
 	// memory telemetry into the unified DB. Empty preserves legacy behavior;
 	// JSON/health remains authoritative and write failures never break probes.
@@ -838,7 +841,14 @@ func (c *Collector) Snapshot() Snapshot {
 		shadowPath = bridgedb.DefaultPath()
 	}
 	if shadowPath != "" {
-		rep := buildDBReadShadowReport(context.Background(), shadowPath, out.Overview, time.Now().UnixMilli())
+		applied, appliedReason := c.dashDBReadAppliedState(dashDBReadNow())
+		rep := buildDBReadShadowReportWithOptions(context.Background(), shadowPath, out.Overview, time.Now().UnixMilli(), dbReadShadowOptions{
+			applied:       applied,
+			appliedReason: appliedReason,
+		})
+		if err := c.appendDBReadShadowLedger(&rep); err != nil {
+			rep.Error = "ledger: " + err.Error()
+		}
 		out.DBReadShadow = &rep
 		c.logDBReadShadow(&rep)
 	}

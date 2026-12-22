@@ -14,9 +14,11 @@ import (
 )
 
 // DB read shadow compares the current legacy overview calculation against a
-// read-only view of the unified bridge.db dash collection tables. It is
-// deliberately observe-only: Applied is always false and no caller may use
-// the report to replace legacy traffic in this phase.
+// read-only view of the unified bridge.db dash collection tables. The compare
+// itself is observe-only; Applied reports whether the separately gated read
+// switch is active and must be backed by a persistent marker (see
+// db_read_applied.go). A missing/unattributed observation is UNKNOWN, never a
+// synthetic zero or a PASS.
 const (
 	DBReadShadowStatusMatch   = "match"
 	DBReadShadowStatusDiff    = "diff"
@@ -73,6 +75,7 @@ type DBReadShadowPool struct {
 
 type DBReadShadowReport struct {
 	Applied            bool                  `json:"applied"`
+	AppliedReason      string                `json:"applied_reason,omitempty"`
 	ReadOnly           bool                  `json:"read_only"`
 	Status             string                `json:"status"`
 	GeneratedAtMS      int64                 `json:"generated_at_ms"`
@@ -91,7 +94,7 @@ type DBReadShadowReport struct {
 
 func dbReadShadowExitCriteria() []string {
 	return []string{
-		"观察期至少 7 天（2026-12-21 至 2026-12-28），期间 applied 恒为 false，仅日志不切流",
+		"观察期至少 7 天（2026-12-21 至 2026-12-28）；观察期内 applied=false，显式切流后 applied=true 且必须有持久 marker",
 		"colab/kaggle/常驻(local) 三池同输入对照连续全量 match，且 components/sessions/leases/events 新鲜度均 ok（<=300s）",
 		"不得存在因缺失数据导致的 UNKNOWN 被当作 0 或 PASS；任一 UNKNOWN/diff 必须归因清零",
 		"满足后另起变更显式审批并接线读开关才允许切流；2026-12-28 未达标则删除 shadow 读路径",
@@ -150,7 +153,10 @@ func shadowSourceFreshness(source string, obs bridgedb.SourceObservation, observ
 }
 
 func shadowFreshness(sources []DBReadShadowSourceFreshness) DBReadShadowFreshness {
-	out := DBReadShadowFreshness{Sources: append([]DBReadShadowSourceFreshness{}, sources...), Status: "ok"}
+	out := DBReadShadowFreshness{Sources: append([]DBReadShadowSourceFreshness{}, sources...), Status: DBReadShadowStatusUnknown}
+	if len(sources) > 0 {
+		out.Status = "ok"
+	}
 	hasUnknown, hasStale := false, false
 	for _, s := range sources {
 		if s.Status == DBReadShadowStatusUnknown {
@@ -199,6 +205,9 @@ func makeShadowMetric(legacy, db *int64, detail string) DBReadShadowMetric {
 }
 
 func aggregateShadowPoolStatus(metrics map[string]DBReadShadowMetric) string {
+	if len(metrics) == 0 {
+		return DBReadShadowStatusUnknown
+	}
 	hasUnknown := false
 	for _, m := range metrics {
 		if m.Status == DBReadShadowStatusDiff {
@@ -274,11 +283,50 @@ func unknownPoolsReport(dbPath string, legacy *OverviewSummary, nowMS int64, err
 	return rep
 }
 
-// buildDBReadShadowReport performs one read-only shadow comparison. It opens
-// the unified DB through bridgedb's read-only handle (no migrations, no
+type dbReadShadowOptions struct {
+	applied       bool
+	appliedReason string
+}
+
+// shadowSessionPool attributes a DB session backend without the device-pool
+// fallback used by overviewPoolOf. A backend that is neither configured nor
+// recognizable by name is unattributed, not silently treated as device.
+func shadowSessionPool(backend string, pools map[string]string) (string, bool) {
+	if key := backendPoolKey(backend); key != "" {
+		if pool := pools[key]; pool != "" {
+			return pool, true
+		}
+	}
+	name := strings.ToLower(strings.TrimSpace(backend))
+	switch {
+	case strings.HasPrefix(name, OverviewPoolColab):
+		return OverviewPoolColab, true
+	case strings.HasPrefix(name, OverviewPoolKaggle):
+		return OverviewPoolKaggle, true
+	case name == OverviewPoolLocal || strings.HasPrefix(name, OverviewPoolLocal):
+		return OverviewPoolLocal, true
+	}
+	return "", false
+}
+
+// buildDBReadShadowReport keeps the historical observe-only entry point: the
+// caller did not resolve the cutover switch, so applied stays false.
+func buildDBReadShadowReport(ctx context.Context, dbPath string, legacy *OverviewSummary, nowMS int64) DBReadShadowReport {
+	return buildDBReadShadowReportWithOptions(ctx, dbPath, legacy, nowMS, dbReadShadowOptions{})
+}
+
+func buildDBReadShadowReportWithOptions(ctx context.Context, dbPath string, legacy *OverviewSummary, nowMS int64, opts dbReadShadowOptions) DBReadShadowReport {
+	rep := buildDBReadShadowReportBase(ctx, dbPath, legacy, nowMS)
+	rep.Applied = opts.applied
+	rep.AppliedReason = opts.appliedReason
+	return rep
+}
+
+// buildDBReadShadowReportBase performs one read-only shadow comparison. It
+// opens the unified DB through bridgedb's read-only handle (no migrations, no
 // registration, no writes), then compares the legacy overview with the DB
 // collection tables. Missing DB/schema/watermarks are UNKNOWN, never zero.
-func buildDBReadShadowReport(ctx context.Context, dbPath string, legacy *OverviewSummary, nowMS int64) DBReadShadowReport {
+func buildDBReadShadowReportBase(ctx context.Context, dbPath string, legacy *OverviewSummary, nowMS int64) DBReadShadowReport {
 	dbPath = strings.TrimSpace(dbPath)
 	if dbPath == "" {
 		return unknownPoolsReport(dbPath, legacy, nowMS, "db path empty")
@@ -337,13 +385,21 @@ func buildDBReadShadowReport(ctx context.Context, dbPath string, legacy *Overvie
 		}
 	}
 	dbLive := map[string]int64{}
+	unattributedSessions := 0
 	for _, r := range sessions {
 		switch r.State {
 		case "starting", "active", "draining":
 		default:
 			continue
 		}
-		pool := poolOfBackend(r.Backend, dbPools)
+		pool, known := shadowSessionPool(r.Backend, dbPools)
+		if !known {
+			// A live DB session we cannot attribute to a pool makes every
+			// per-pool session count potentially incomplete. Report UNKNOWN
+			// instead of silently dropping the row and looking green.
+			unattributedSessions++
+			continue
+		}
 		if isShadowPool(pool) {
 			dbLive[pool]++
 		}
@@ -405,6 +461,14 @@ func buildDBReadShadowReport(ctx context.Context, dbPath string, legacy *Overvie
 			"components_online": makeShadowMetric(legacyOnline, dbOnlinePtr, ""),
 			"sessions":          makeShadowMetric(legacySessions, dbLivePtr, legacySessionsDetail),
 			"live_sessions":     makeShadowMetric(legacyLive, dbLivePtr, liveDetail),
+		}
+		if unattributedSessions > 0 {
+			for _, name := range []string{"sessions", "live_sessions"} {
+				m := metrics[name]
+				m.Status = DBReadShadowStatusUnknown
+				m.Detail = fmt.Sprintf("db live sessions unattributed=%d", unattributedSessions)
+				metrics[name] = m
+			}
 		}
 		if !compObserved {
 			for _, name := range []string{"components_total", "components_online"} {
