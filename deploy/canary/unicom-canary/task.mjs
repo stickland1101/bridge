@@ -3,122 +3,15 @@
 // lane_notify start/milestone -> bounded observation (<=30 min) with health,
 // transcript growth and forbidden-pattern checks -> ls-remote head self-check
 // -> lane_notify done. Never pushes main/beta; never fakes PASS.
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   parseArgs, boolArg, sanitize, logLine, run, describeRun, sleep,
+  Scanner, healthCheck,
 } from './common.mjs';
 import { runGate0 } from './gate0.mjs';
 
-const FORBIDDEN = [
-  { name: 'path-outside-allowed-roots', re: /path outside allowed roots/i },
-  { name: '403-forbidden', re: /\b403\s+Forbidden\b/i },
-  { name: 'fallback-decision', re: /\bdecision=fallback\b/i },
-  { name: 'colab-backend-mention', re: /\bbackend=(colab|kaggle)\b/i },
-  { name: 'err-unauthorized', re: /\bERR\s+(unauthorized|deregistered)\b/i },
-  { name: 'cbt-token-leak', re: /\bcbt_[A-Za-z0-9_-]{16,}/ },
-  { name: 'gh-token-leak', re: /\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/ },
-  { name: 'sk-key-leak', re: /\bsk-[A-Za-z0-9_-]{16,}/ },
-];
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-
-function readTail(file, maxBytes = 65536) {
-  const st = fs.statSync(file);
-  const len = Math.min(st.size, maxBytes);
-  const start = st.size - len;
-  const buf = Buffer.allocUnsafe(len);
-  const fd = fs.openSync(file, 'r');
-  try {
-    let off = 0;
-    while (off < len) {
-      const n = fs.readSync(fd, buf, off, len - off, start + off);
-      if (n <= 0) break;
-      off += n;
-    }
-    return buf.subarray(0, off).toString('utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function readRange(file, start, len) {
-  const buf = Buffer.allocUnsafe(len);
-  const fd = fs.openSync(file, 'r');
-  try {
-    let off = 0;
-    while (off < len) {
-      const n = fs.readSync(fd, buf, off, len - off, start + off);
-      if (n <= 0) break;
-      off += n;
-    }
-    return buf.subarray(0, off).toString('utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-class Scanner {
-  constructor(label, file) {
-    this.label = label;
-    this.file = file;
-    this.offset = 0;
-    this.size = 0;
-    this.forbidden = [];
-  }
-  init() {
-    const st = fs.statSync(this.file);
-    if (!st.isFile()) throw new Error(`${this.label} not a regular file`);
-    this.size = st.size;
-    this.offset = st.size;
-    this.scanText(readTail(this.file, 65536));
-  }
-  scanText(text) {
-    for (const f of FORBIDDEN) {
-      if (f.re.test(text)) this.forbidden.push(f.name);
-    }
-  }
-  sample() {
-    const st = fs.statSync(this.file);
-    if (st.size < this.offset) throw new Error(`${this.label}_shrank`);
-    const delta = st.size - this.offset;
-    if (delta > 0) {
-      const chunk = delta <= 1024 * 1024
-        ? readRange(this.file, this.offset, delta)
-        : readTail(this.file, 1024 * 1024);
-      this.scanText(chunk);
-      this.offset = st.size;
-    }
-    this.size = st.size;
-    return delta;
-  }
-  assertClean() {
-    if (this.forbidden.length) {
-      throw new Error(`forbidden_pattern:${[...new Set(this.forbidden)].join(',')}:${this.label}`);
-    }
-  }
-}
-
-async function healthCheck(url) {
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'manual' });
-    const text = await res.text();
-    if (!res.ok) return { ok: false, detail: `http_status=${res.status}` };
-    let body = null;
-    try { body = JSON.parse(text); } catch { return { ok: false, detail: 'health_json_invalid' }; }
-    if (!body || typeof body !== 'object') return { ok: false, detail: 'health_body_invalid' };
-    if (body.ok === false) return { ok: false, detail: 'health_ok_false' };
-    if (typeof body.os === 'string' && body.os.toLowerCase() !== 'windows') {
-      return { ok: false, detail: `health_os=${sanitize(body.os).slice(0, 30)}` };
-    }
-    return {
-      ok: true,
-      detail: `http_status=${res.status} os=${typeof body.os === 'string' ? sanitize(body.os) : 'unspecified'}`,
-    };
-  } catch (e) {
-    return { ok: false, detail: `health_error=${sanitize(e.message).slice(0, 120)}` };
-  }
-}
 
 function validateBranch(branch) {
   if (/^(main|beta|master)$/i.test(branch)) return false;

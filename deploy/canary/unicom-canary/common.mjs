@@ -129,3 +129,126 @@ export function redactUrl(u) {
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+// Forbidden patterns for relay/serve log evidence. Shared by the targeted task
+// and the true-canary so both classify a leak the same way.
+export const FORBIDDEN_PATTERNS = [
+  { name: 'path-outside-allowed-roots', re: /path outside allowed roots/i },
+  { name: '403-forbidden', re: /\b403\s+Forbidden\b/i },
+  { name: 'fallback-decision', re: /\bdecision=fallback\b/i },
+  { name: 'colab-backend-mention', re: /\bbackend=(colab|kaggle)\b/i },
+  { name: 'err-unauthorized', re: /\bERR\s+(unauthorized|deregistered)\b/i },
+  { name: 'cbt-token-leak', re: /\bcbt_[A-Za-z0-9_-]{16,}/ },
+  { name: 'gh-token-leak', re: /\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/ },
+  { name: 'sk-key-leak', re: /\bsk-[A-Za-z0-9_-]{16,}/ },
+];
+
+export function forbiddenHits(text) {
+  const hits = [];
+  for (const f of FORBIDDEN_PATTERNS) {
+    if (f.re.test(String(text ?? ''))) hits.push(f.name);
+  }
+  return hits;
+}
+
+export function readTail(file, maxBytes = 65536) {
+  const st = fs.statSync(file);
+  const len = Math.min(st.size, maxBytes);
+  const start = st.size - len;
+  const buf = Buffer.allocUnsafe(len);
+  const fd = fs.openSync(file, 'r');
+  try {
+    let off = 0;
+    while (off < len) {
+      const n = fs.readSync(fd, buf, off, len - off, start + off);
+      if (n <= 0) break;
+      off += n;
+    }
+    return buf.subarray(0, off).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function readRange(file, start, len) {
+  const buf = Buffer.allocUnsafe(len);
+  const fd = fs.openSync(file, 'r');
+  try {
+    let off = 0;
+    while (off < len) {
+      const n = fs.readSync(fd, buf, off, len - off, start + off);
+      if (n <= 0) break;
+      off += n;
+    }
+    return buf.subarray(0, off).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Incremental tail scanner: never re-reads the whole file, never goes backwards.
+export class Scanner {
+  constructor(label, file) {
+    this.label = label;
+    this.file = file;
+    this.offset = 0;
+    this.size = 0;
+    this.forbidden = [];
+  }
+  init(fromStart = false) {
+    const st = fs.statSync(this.file);
+    if (!st.isFile()) throw new Error(`${this.label} not a regular file`);
+    this.size = st.size;
+    this.offset = fromStart ? 0 : st.size;
+    this.scanText(readTail(this.file, 65536));
+  }
+  scanText(text) {
+    this.forbidden.push(...forbiddenHits(text));
+  }
+  sample() {
+    const st = fs.statSync(this.file);
+    if (st.size < this.offset) throw new Error(`${this.label}_shrank`);
+    const delta = st.size - this.offset;
+    this.lastTextValue = '';
+    if (delta > 0) {
+      const chunk = delta <= 1024 * 1024
+        ? readRange(this.file, this.offset, delta)
+        : readTail(this.file, 1024 * 1024);
+      this.scanText(chunk);
+      this.offset = st.size;
+      this.lastTextValue = chunk;
+    }
+    this.size = st.size;
+    return delta;
+  }
+  text() {
+    return this.lastTextValue || '';
+  }
+  assertClean() {
+    if (this.forbidden.length) {
+      throw new Error(`forbidden_pattern:${[...new Set(this.forbidden)].join(',')}:${this.label}`);
+    }
+  }
+}
+
+export async function healthCheck(url) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'manual' });
+    const text = await res.text();
+    if (!res.ok) return { ok: false, detail: `http_status=${res.status}` };
+    let body = null;
+    try { body = JSON.parse(text); } catch { return { ok: false, detail: 'health_json_invalid' }; }
+    if (!body || typeof body !== 'object') return { ok: false, detail: 'health_body_invalid' };
+    if (body.ok === false) return { ok: false, detail: 'health_ok_false' };
+    if (typeof body.os === 'string' && body.os.toLowerCase() !== 'windows') {
+      return { ok: false, detail: `health_os=${sanitize(body.os).slice(0, 30)}` };
+    }
+    return {
+      ok: true,
+      detail: `http_status=${res.status} os=${typeof body.os === 'string' ? sanitize(body.os) : 'unspecified'}`,
+      body,
+    };
+  } catch (e) {
+    return { ok: false, detail: `health_error=${sanitize(e.message).slice(0, 120)}` };
+  }
+}
