@@ -491,6 +491,9 @@ type Config struct {
 	// 凭据事件与当前态元数据写入 cred_events/cred_capabilities 表，
 	// audit.jsonl 仅保留为双写过渡（BRIDGE_CRED_AUDIT_JSONL=off 后停写）。
 	CredsDBPath string
+	// TempKeysModelsPath 是临时 key 单源生成的 models.json 路径（空则按
+	// BRIDGE_TEMP_KEYS_MODELS / PI_CODING_AGENT_DIR / ~/.pi/agent 解析）。
+	TempKeysModelsPath string
 
 	// FirstFramePath 是首帧快照落盘路径。空表示不启用首帧旧值回填。
 	FirstFramePath string
@@ -1509,6 +1512,8 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			c.handleCredsRenewals(w, r)
 		case strings.HasSuffix(p, "/api/creds"):
 			c.handleCreds(w, r)
+		case strings.HasSuffix(p, "/api/temp-keys"):
+			c.handleTempKeys(w, r)
 		case strings.HasSuffix(p, "/api/failures"):
 			c.handleFailures(w, r)
 		case strings.HasSuffix(p, "/api/dash/health-ledger"):

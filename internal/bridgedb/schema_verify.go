@@ -116,6 +116,13 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Name:        "docs_index_state",
 		Columns:     []string{"index_path", "content_sha256", "doc_count", "generated_at_ms", "lag_ms"},
 	},
+	{
+		MigrationID: "20261222185341_temp_key_pool",
+		Name:        "temp_key_pool",
+		Columns: []string{"name", "entry", "provider", "base_url", "model", "api",
+			"cred_ref", "state", "probe_status", "probe_chat_http", "probe_tool_http",
+			"probe_requests", "probe_at_ms", "created_at_ms", "updated_at_ms"},
+	},
 }
 
 var requiredSchemaIndexes = []schemaIndexRequirement{
@@ -150,6 +157,7 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{MigrationID: "20261222000000_trunk_queue_gate", Name: "idx_branch_refs_repo_updated"},
 	{MigrationID: "20261222065500_docs_channel", Name: "idx_docs_numbers_path"},
 	{MigrationID: "20261222065500_docs_channel", Name: "idx_docs_index_state_generated"},
+	{MigrationID: "20261222185341_temp_key_pool", Name: "idx_temp_key_pool_updated"},
 }
 
 type schemaQueryer interface {

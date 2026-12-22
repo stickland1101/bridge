@@ -403,14 +403,28 @@ type ProbeOutcome struct {
 }
 
 func runProbe(ctx context.Context, rc ResolvedChannel, timeout time.Duration, client *http.Client) ProbeOutcome {
+	return probeWithContext(ctx, rc, timeout, client)
+}
+
+// ProbeCandidate runs the channel-health chat+tool double probe against one
+// candidate credential. It is the same double-200 contract used by the health
+// loop, exported so credential admission callers cannot drift from it.
+func ProbeCandidate(ctx context.Context, rc ResolvedChannel, timeout time.Duration, client *http.Client) ProbeOutcome {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return probeWithContext(ctx, rc, timeout, client)
+}
+
+func probeWithContext(parent context.Context, rc ResolvedChannel, timeout time.Duration, client *http.Client) ProbeOutcome {
 	start := time.Now()
-	chat := doProbeRequest(ctx, rc, false, timeout, client)
+	chat := doProbeRequest(parent, rc, false, timeout, client)
 	chat.DurationMS = time.Since(start).Milliseconds()
 	if chat.Classification != ClassOK {
 		return chat
 	}
 	startTool := time.Now()
-	tool := doProbeRequest(ctx, rc, true, timeout, client)
+	tool := doProbeRequest(parent, rc, true, timeout, client)
 	tool.DurationMS = time.Since(startTool).Milliseconds()
 	tool.Requests = chat.Requests + tool.Requests
 	if tool.Classification != ClassOK {
