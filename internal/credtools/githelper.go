@@ -307,6 +307,11 @@ func InstallBrokerRemoteRewrite(gitconfigPath, brokerURL string) error {
 	if err := installInsteadOf(gitconfigPath, prefix, gitHubURLPrefix, gitHubSSHPrefix); err != nil {
 		return err
 	}
+	// A flag-off refresh may follow a direct-fetch canary on the same lane:
+	// drop the direct-only keys so the legacy contract is fully restored.
+	if err := cleanupDirectFetchRewrite(gitconfigPath, prefix); err != nil {
+		return err
+	}
 	return installCNBRemoteRewrite(gitconfigPath, brokerURL)
 }
 

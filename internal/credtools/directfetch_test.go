@@ -299,3 +299,54 @@ func TestDirectFetchRewriteFlagOffLegacyPathUnchanged(t *testing.T) {
 	}
 	_ = l
 }
+
+// Turning the flag back off must restore the legacy fetch rewrite and remove
+// the direct-only keys, otherwise a rolled-back lane keeps a host-scoped
+// --direct helper and pushInsteadOf entries.
+func TestInstallBrokerRemoteRewriteRollbackRemovesDirectOnlyKeys(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	path := filepath.Join(t.TempDir(), "gitconfig")
+	if err := InstallCredentialHelperRewrite(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallBrokerRemoteRewrite(path, fakeBroker); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallDirectFetchRewrite(path, fakeBroker); err != nil {
+		t.Fatal(err)
+	}
+	prefix, _ := BrokerRemotePrefix(fakeBroker)
+	pushKey := "url." + prefix + ".pushInsteadOf"
+	const hostScope = "credential.https://github.com"
+	if got := gitConfigValues(path, pushKey); len(got) != 2 {
+		t.Fatalf("precondition pushInsteadOf = %v", got)
+	}
+	if got := gitConfigValues(path, hostScope+".helper"); len(got) != 1 || got[0] != "!"+HelperName+" --direct" {
+		t.Fatalf("precondition host helper = %v", got)
+	}
+	if got := gitConfigValues(path, hostScope+".useHttpPath"); len(got) != 1 || got[0] != "true" {
+		t.Fatalf("precondition useHttpPath = %v", got)
+	}
+	// An unrelated pushInsteadOf value must survive the cleanup.
+	if err := gitConfigSet(path, "--add", pushKey, "https://mirror.example/"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := InstallBrokerRemoteRewrite(path, fakeBroker); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitConfigValues(path, pushKey); len(got) != 1 || got[0] != "https://mirror.example/" {
+		t.Fatalf("rollback pushInsteadOf = %v, want only the unrelated mirror value", got)
+	}
+	if got := gitConfigValues(path, hostScope+".helper"); len(got) != 0 {
+		t.Fatalf("rollback left direct host helper = %v", got)
+	}
+	if got := gitConfigValues(path, hostScope+".useHttpPath"); len(got) != 0 {
+		t.Fatalf("rollback left useHttpPath = %v", got)
+	}
+	if err := verifyInsteadOf(path, prefix, gitHubURLPrefix, gitHubSSHPrefix); err != nil {
+		t.Fatalf("legacy rewrite not restored: %v", err)
+	}
+}
