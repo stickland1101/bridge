@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/stickland1101/bridge/internal/backendname"
 )
 
 // 决策结果。
@@ -1242,7 +1244,7 @@ func pinLocalOverflowAllowed(pol Policy, usage LocalUsage, localCost int64) bool
 
 func findCandidate(cs []Candidate, name string) (Candidate, bool) {
 	for _, c := range cs {
-		if c.Name == name {
+		if backendname.Equal(c.Name, name) {
 			return c, true
 		}
 	}
@@ -1563,7 +1565,7 @@ func (m *Manager) rejectReasons(cs []Candidate, remoteAllowed bool, estMB int64,
 // 命中它当前接棒的具名租约时也返回同一个档位。
 func (m *Manager) orderIndexWithRebind(c Candidate, order []string, now time.Time) int {
 	for i, name := range order {
-		if name == c.Name {
+		if backendname.Equal(name, c.Name) {
 			return i
 		}
 		if !IsGenericLeaseName(name, c.LeaseKind()) || m == nil || m.Colab == nil {
@@ -1731,7 +1733,7 @@ func orderByRuntimeTier(cs []Candidate) []Candidate {
 // routingTier 返回后端在 Order 中的层级；未列出的排最后（Order 长度）。
 func routingTier(order []string, name string) int {
 	for i, n := range order {
-		if n == name {
+		if backendname.Equal(n, name) {
 			return i
 		}
 	}

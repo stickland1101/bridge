@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/stickland1101/bridge/internal/backendname"
 )
 
 const (
@@ -129,7 +131,12 @@ func syncRelayAgentsTx(ctx context.Context, tx *sql.Tx, groups []ObservedRelayGr
 		return out
 	}
 	add := func(g ObservedRelayGroup, groupID string, name, backend, pool string) error {
-		name = strings.TrimSpace(name)
+		// One writable identity: legacy agent/unicom-win spellings are
+		// normalized before the unique key, so the mirror cannot hold two
+		// rows for the same resident backend. Raw names remain in relay-status
+		// (the authoritative source) until the alias exit date.
+		name = backendname.Canonical(name)
+		backend = backendname.Canonical(backend)
 		if name == "" {
 			return nil
 		}

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stickland1101/bridge/internal/backendname"
 	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/envsep"
 	"github.com/stickland1101/bridge/internal/pathmap"
@@ -254,6 +255,13 @@ func Load(path string) (*Router, error) {
 
 // normalizeConfig 填入缺省值并解析 token 来源，Load/LoadConfig 共用。
 func normalizeConfig(cfg *Config, path string) {
+	names := make([]string, 0, len(cfg.Backends))
+	for _, b := range cfg.Backends {
+		names = append(names, b.Name)
+	}
+	for _, c := range backendname.Conflicts(names) {
+		Logf("BACKEND-NAME-CONFLICT canonical=%s names=%v action=keep-all exit=2027-01-04", c.Canonical, c.Names)
+	}
 	for i := range cfg.Backends {
 		b := &cfg.Backends[i]
 		if b.Token == "" && b.TokenEnv != "" {
@@ -610,7 +618,7 @@ func routingOf(req Request) sched.RoutingPolicy {
 // preflight 与 CandidatesFor 共用同一分层，保证两处选端结果一致。
 func RoutingTier(order []string, name string) int {
 	for i, n := range order {
-		if n == name {
+		if backendname.Equal(n, name) {
 			return i
 		}
 	}
@@ -1279,13 +1287,24 @@ func (r *Router) cachedRowLocked(b client.Backend, now time.Time) Row {
 func (r *Router) Cached(name string) (client.Health, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c, ok := r.cache[name]
-	return c.h, ok
+	if c, ok := r.cache[name]; ok {
+		return c.h, true
+	}
+	for k, c := range r.cache {
+		if backendname.Equal(k, name) {
+			return c.h, true
+		}
+	}
+	return client.Health{}, false
 }
 
 // Invalidate 清掉某个后端的健康缓存，用于失败后立刻重探。
 func (r *Router) Invalidate(name string) {
 	r.mu.Lock()
-	delete(r.cache, name)
+	for k := range r.cache {
+		if backendname.Equal(k, name) {
+			delete(r.cache, k)
+		}
+	}
 	r.mu.Unlock()
 }

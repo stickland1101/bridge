@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/stickland1101/bridge/internal/backendname"
 )
 
 // Mode 是调度总开关。
@@ -282,7 +284,7 @@ func (r RoutingPolicy) FailoverOnDropEnabled() bool {
 // OrderIndex 返回后端在 Order 中的位置；未列出返回 -1（调用方排最后）。
 func (r RoutingPolicy) OrderIndex(name string) int {
 	for i, n := range r.Order {
-		if n == name {
+		if backendname.Equal(n, name) {
 			return i
 		}
 	}

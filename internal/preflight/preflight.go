@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stickland1101/bridge/internal/backendname"
 	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/executor"
 	"github.com/stickland1101/bridge/internal/router"
@@ -308,7 +309,7 @@ func Choose(ctx context.Context, rt *router.Router, mgr *sched.Manager, opts Opt
 	if want != "" {
 		found := false
 		for _, b := range rt.Config().Backends {
-			if b.Name == want {
+			if backendname.Equal(b.Name, want) {
 				found = true
 				break
 			}
@@ -345,7 +346,7 @@ func Choose(ctx context.Context, rt *router.Router, mgr *sched.Manager, opts Opt
 
 	for _, row := range rows {
 		b, h := row.Backend, row.Health
-		if want != "" && b.Name != want && !dynamic {
+		if want != "" && !backendname.Equal(b.Name, want) && !dynamic {
 			continue
 		}
 		if autoMode && b.Local {
@@ -671,7 +672,7 @@ func wantMatches(want string, b client.Backend, h client.Health) bool {
 		return false
 	}
 	lw := strings.ToLower(want)
-	if strings.EqualFold(b.Name, want) {
+	if backendname.Equal(b.Name, want) {
 		return true
 	}
 	if b.Kind != "" && strings.EqualFold(b.Kind, want) {
@@ -689,7 +690,7 @@ func oldPreflightShadow(ts []Target, rt *router.Router, rp sched.RoutingPolicy,
 	req router.Request, want string, autoMode bool) []string {
 	kept := make([]Target, 0, len(ts))
 	for _, t := range ts {
-		if want != "" && t.Backend.Name != want {
+		if want != "" && !backendname.Equal(t.Backend.Name, want) {
 			continue
 		}
 		kept = append(kept, t)
@@ -875,7 +876,7 @@ func livePoolLeaseByBackend(mgr *sched.Manager, kind string, now time.Time, back
 		return sched.ColabLease{}, false
 	}
 	for _, l := range mgr.Colab.LiveLeasesForPoolKind(kind, now) {
-		if strings.EqualFold(strings.TrimSpace(l.Backend), backend) {
+		if backendname.Equal(strings.TrimSpace(l.Backend), backend) {
 			return l, true
 		}
 	}
@@ -889,7 +890,7 @@ func livePoolLeaseByBackend(mgr *sched.Manager, kind string, now time.Time, back
 // 本就不相等），放行后由 pinLeaseForSampledRow 做代次与采样一致性校验。
 // 常驻行（kind=="")与无租约状态时不扩展，行为与改动前逐字一致。
 func strictPinAllowsBackendRow(mgr *sched.Manager, kind, rowName string, pin sched.PinLease, now time.Time) bool {
-	if strings.EqualFold(strings.TrimSpace(rowName), strings.TrimSpace(pin.Backend)) {
+	if backendname.Equal(strings.TrimSpace(rowName), strings.TrimSpace(pin.Backend)) {
 		return true
 	}
 	_, ok := livePoolLeaseByBackend(mgr, kind, now, pin.Backend)

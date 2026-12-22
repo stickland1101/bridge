@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stickland1101/bridge/internal/backendname"
 	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/executor"
 	"github.com/stickland1101/bridge/internal/sched"
@@ -1087,10 +1088,7 @@ func (c *Collector) collectServerCards(ctx context.Context, relay *RelayState, c
 	}
 	groups := map[string]*urlGroup{}
 	for name, s := range srcs {
-		key := s.url
-		if key == "" {
-			key = "\x00" + name // 没有 URL 的名字各自成组，别拿空串合并
-		}
+		key := serverGroupKey(name, s.url)
 		g, ok := groups[key]
 		if !ok {
 			g = &urlGroup{url: s.url}
@@ -1253,7 +1251,7 @@ func foldMember(names []string, want string) (string, bool) {
 		return "", false
 	}
 	for _, n := range names {
-		if strings.EqualFold(n, want) {
+		if backendname.Equal(n, want) {
 			return n, true
 		}
 	}

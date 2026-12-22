@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/stickland1101/bridge/internal/backendname"
 	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/executor"
 )
@@ -194,6 +195,15 @@ func (s *serverSource) residentKind() bool {
 	return false
 }
 
+// serverGroupKey 是「一台执行端一张卡」的分组键：URL 是运行事实，优先；
+// 没有 URL 时退回 canonical 身份，避免 agent / unicom-win / unicom 各算一张。
+func serverGroupKey(name, url string) string {
+	if u := strings.TrimSpace(url); u != "" {
+		return u
+	}
+	return "\x00" + backendname.Canonical(name)
+}
+
 // canonicalName 在同一 backend_url 的多个注册名里挑一个「代表名」：
 // 策略里有名字（配置事实）优先，其次 backends.json（派发事实），再其次
 // relay 成员；同级按字典序，保证每轮结果稳定（不会因 map 顺序抖动）。
@@ -212,6 +222,10 @@ func canonicalName(srcs map[string]*serverSource, names []string) string {
 			case s.inRelay:
 				rank = 2
 			}
+		}
+		// 同一来源层内优先 canonical 拼写；legacy 别名只做兼容读取。
+		if backendname.IsAlias(n) {
+			rank++
 		}
 		if rank < bestRank || (rank == bestRank && (best == "" || n < best)) {
 			best, bestRank = n, rank
@@ -346,7 +360,7 @@ func identityVerdict(cardName string, h client.Health, ok bool) (healthName stri
 	if healthName == "" {
 		return "", false
 	}
-	if strings.EqualFold(healthName, strings.TrimSpace(cardName)) {
+	if backendname.Equal(healthName, cardName) {
 		return healthName, false
 	}
 	return healthName, true
