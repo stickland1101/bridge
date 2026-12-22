@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import json
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "sync_pi_acp_dist.py"
@@ -241,7 +243,54 @@ rl.on("line", (line) => {
         assert r.returncode == 0 and "changed=0" in r.stdout, r.stdout
         assert "PASS remote published" in r.stdout, r.stdout
 
-    print("PASS test_pi_acp_dist_sync (10 scenarios)")
+        # 11) a 403 remote is classified as credential scope before any staging
+        deny_work = tmp / "publish-deny-work"
+        deny_work.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(deny_work)], check=True)
+        subprocess.run(["git", "-C", str(deny_work), "config", "user.email", "lane@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(deny_work), "config", "user.name", "lane"], check=True)
+        write(deny_work / "README.md", "deny fixture\n")
+        subprocess.run(["git", "-C", str(deny_work), "add", "README.md"], check=True)
+        subprocess.run(["git", "-C", str(deny_work), "commit", "-q", "-m", "init"], check=True)
+        head_before = subprocess.run(
+            ["git", "-C", str(deny_work), "rev-parse", "HEAD"],
+            stdout=subprocess.PIPE, check=True, text=True).stdout.strip()
+
+        class DenyGit(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(403)
+                self.end_headers()
+                self.wfile.write(b"denied")
+
+            def log_message(self, *args):
+                pass
+
+        deny_srv = http.server.HTTPServer(("127.0.0.1", 0), DenyGit)
+        deny_thread = threading.Thread(target=deny_srv.serve_forever, daemon=True)
+        deny_thread.start()
+        try:
+            denied_remote = f"http://user:sekret@127.0.0.1:{deny_srv.server_port}/bridge-artifacts.git"
+            r = run("publish", *pub_args, "--artifacts-root", str(deny_work),
+                    "--bundle", str(bundle), "--push", "--remote", denied_remote,
+                    "--branch", "main")
+        finally:
+            deny_srv.shutdown()
+            deny_srv.server_close()
+            deny_thread.join(timeout=5)
+        assert r.returncode != 0, r.stdout
+        assert "credential-scope" in r.stdout, r.stdout
+        assert "sekret" not in r.stdout, f"credential leaked: {r.stdout}"
+        head_after = subprocess.run(
+            ["git", "-C", str(deny_work), "rev-parse", "HEAD"],
+            stdout=subprocess.PIPE, check=True, text=True).stdout.strip()
+        status_after = subprocess.run(
+            ["git", "-C", str(deny_work), "status", "--porcelain"],
+            stdout=subprocess.PIPE, check=True, text=True).stdout
+        assert head_after == head_before, f"denied publish committed: {head_before} -> {head_after}"
+        assert status_after == "", f"denied publish left changes: {status_after}"
+        assert not (deny_work / "pi-acp-pkg.cjs").exists(), "denied publish staged bundle"
+
+    print("PASS test_pi_acp_dist_sync (11 scenarios)")
     return 0
 
 

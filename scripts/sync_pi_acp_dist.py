@@ -626,6 +626,78 @@ def cmd_check_published(args) -> int:
     return 0
 
 
+def redact_remote(remote: str) -> str:
+    """Return a display-only remote with userinfo/query secrets removed."""
+    try:
+        u = urllib.parse.urlsplit(remote)
+    except ValueError:
+        return remote
+    if not u.scheme or not u.netloc:
+        return remote
+    host = u.hostname or ""
+    if u.port:
+        host += f":{u.port}"
+    shown = f"{u.scheme}://{host}{u.path}"
+    if u.query:
+        shown += "?***"
+    return shown
+
+
+def remote_repo_label(remote: str) -> str:
+    """Best-effort owner/repo label for an error, never a credential."""
+    try:
+        path = urllib.parse.urlsplit(remote).path
+    except ValueError:
+        path = remote
+    parts = [p for p in path.replace("\\", "/").split("/") if p]
+    if len(parts) >= 2:
+        return "/".join(parts[-2:])
+    return path or remote
+
+
+def scrub_credentials(text: str) -> str:
+    """Remove URL userinfo from arbitrary git output before printing it."""
+    return re.sub(r"(https?://)[^/\s@]+@", r"\1***@", text or "")
+
+
+def preflight_push_remote(root: Path, remote: str, timeout: float) -> None:
+    """Fail before staging when the lane credential cannot reach the target.
+
+    The credential broker is exact-repo bound: a token issued for
+    stickland1101/bridge.git is refused (HTTP 403) for another repo. Probing
+    read-only first keeps a denied publish from leaving a commit/staged files
+    in the artifacts checkout and names the actual cause instead of a generic
+    push failure. The remote is always printed redacted.
+    """
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(root), "ls-remote", "--heads", remote],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        die(f"publish preflight timeout remote={redact_remote(remote)} after {timeout}s")
+    if r.returncode == 0:
+        return
+    out = (r.stdout or "") + (r.stderr or "")
+    shown = redact_remote(remote)
+    repo = remote_repo_label(remote)
+    denied = ("403", "401", "Authentication failed", "could not read Username")
+    if any(marker in out for marker in denied):
+        die(
+            "publish blocked: credential-scope "
+            f"remote={shown} repo={repo} rc={r.returncode}; "
+            "the lane capability is exact-repo bound and does not authorize this repo "
+            "(registry: deploy/lease-token-map.example.json); nothing staged"
+        )
+    die(f"publish preflight failed remote={shown} rc={r.returncode}: {scrub_credentials(out).strip()}")
+
+
 def verify_remote_bundle(root: Path, remote: str, branch: str, relpath: str, want: str) -> None:
     r = subprocess.run(
         ["git", "-C", str(root), "fetch", "--quiet", remote, branch],
@@ -653,6 +725,8 @@ def cmd_publish(args) -> int:
     manifest = load_manifest(manifest_path)
     check_source(repo_root, manifest)
     pub = manifest.get("publish") or {}
+    branch = args.branch or pub.get("branch") or "main"
+    remote = args.remote or pub.get("git_remote") or "origin"
     artifacts_root = Path(args.artifacts_root).resolve()
     if not artifacts_root.is_dir():
         die(f"artifacts root does not exist: {artifacts_root}")
@@ -663,6 +737,8 @@ def cmd_publish(args) -> int:
     ).returncode == 0
     if not is_git and not args.allow_non_git:
         die(f"artifacts root is not a git checkout: {artifacts_root} (use --allow-non-git to stage only)")
+    if args.push:
+        preflight_push_remote(artifacts_root, remote, args.timeout)
 
     ab = manifest["artifacts_bundle"]
     sidecar_name = manifest["bundle"]["sidecar"]
@@ -691,13 +767,11 @@ def cmd_publish(args) -> int:
     verify_published(manifest, published_root=artifacts_root, timeout=args.timeout)
     print(f"PUBLISH-STAGE artifacts_root={artifacts_root} changed={len(changed)} bundle={want}")
 
-    branch = args.branch or pub.get("branch") or "main"
-    remote = args.remote or pub.get("git_remote") or "origin"
     if not args.push:
         print("not pushed; main-session publish commands:")
         print(f"  git -C {artifacts_root} add -- {ab['path']} {sidecar_name}")
         print(f"  git -C {artifacts_root} commit -m {json.dumps(args.message or ('publish pi-acp-pkg ' + want[:12]))}")
-        print(f"  git -C {artifacts_root} push {remote} HEAD:{branch}")
+        print(f"  git -C {artifacts_root} push {redact_remote(remote)} HEAD:{branch}")
         print(f"  python3 scripts/sync_pi_acp_dist.py check-published --url {manifest['bundle']['url']}")
         return 0
 
@@ -727,11 +801,14 @@ def cmd_publish(args) -> int:
         print(r.stdout.strip().splitlines()[0] if r.stdout.strip() else "committed")
 
     push_cmd = ["git", "-C", str(artifacts_root), "push", remote, f"HEAD:{branch}"]
-    print("PUSH: " + " ".join(push_cmd))
+    print("PUSH: " + " ".join(["git", "-C", str(artifacts_root), "push", redact_remote(remote), f"HEAD:{branch}"]))
     r = subprocess.run(push_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if r.returncode != 0:
-        sys.stdout.write(r.stdout)
-        die(f"publish push failed rc={r.returncode}; rerun after credentials: {' '.join(push_cmd)}")
+        sys.stdout.write(scrub_credentials(r.stdout))
+        die(
+            f"publish push failed rc={r.returncode}; "
+            f"rerun after credentials: git -C {artifacts_root} push {redact_remote(remote)} HEAD:{branch}"
+        )
     print(r.stdout.strip())
     verify_remote_bundle(artifacts_root, remote, branch, ab["path"], want)
     if args.verify_url:
