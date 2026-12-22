@@ -247,6 +247,9 @@ type Config struct {
 	// DirectEntry is the broker git entry whose capabilities may call the mint
 	// endpoint. Defaults to "git/github" and must be a GitHub git entry.
 	DirectEntry string `json:"direct_entry,omitempty"`
+	// DirectKeyRef is the keystore reference holding the GitHub App private
+	// key (base64-encoded PEM). Defaults to "git/bridge-cred-direct".
+	DirectKeyRef string `json:"direct_key_ref,omitempty"`
 	// DirectAPIBase overrides the GitHub API base (tests/self-hosted proxies).
 	// Defaults to https://api.github.com.
 	DirectAPIBase string `json:"direct_api_base,omitempty"`
@@ -361,8 +364,11 @@ func (c *Config) Validate() error {
 		if !c.Keystore {
 			return fmt.Errorf("cred-broker: direct_mint requires keystore")
 		}
-		if !digitsOnly(strings.TrimSpace(c.DirectAppID)) || !digitsOnly(strings.TrimSpace(c.DirectInstallID)) {
-			return fmt.Errorf("cred-broker: direct_mint requires numeric direct_app_id and direct_install_id")
+		if _, err := canonicalDirectID(c.DirectAppID); err != nil {
+			return fmt.Errorf("cred-broker: direct_mint requires numeric direct_app_id without leading zeros")
+		}
+		if _, err := canonicalDirectID(c.DirectInstallID); err != nil {
+			return fmt.Errorf("cred-broker: direct_mint requires numeric direct_install_id without leading zeros")
 		}
 		entryName := strings.TrimSpace(c.DirectEntry)
 		if entryName == "" {

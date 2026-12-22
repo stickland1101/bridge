@@ -125,7 +125,7 @@ func newDirectMintFixture(t *testing.T) *directMintFixture {
 
 func (f *directMintFixture) issue(t *testing.T, ops []string) string {
 	t.Helper()
-	g := Grant{Entry: "git/github", Ops: ops, RefAllow: []string{"refs/heads/fix/*"}}
+	g := Grant{Entry: "git/github", Ops: ops}
 	token, _, err := f.store.Issue(IssueInput{
 		Trace: "tr-direct", Lane: "lane-direct", Session: "sess-direct",
 		Backend: "test", Lease: "lease-direct", Repo: "acme/demo.git",
@@ -156,6 +156,162 @@ func (f *directMintFixture) mint(token, body string) (int, map[string]any, strin
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
 	return resp.StatusCode, out, string(raw)
+}
+
+func (f *directMintFixture) issueGrant(t *testing.T, g Grant) string {
+	t.Helper()
+	token, _, err := f.store.Issue(IssueInput{
+		Trace: "tr-direct", Lane: "lane-direct", Session: "sess-direct",
+		Backend: "test", Lease: "lease-direct", Repo: "acme/demo.git",
+		TTL: 30 * time.Minute, Grants: []Grant{g},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func (f *directMintFixture) seedGrant(t *testing.T, grants []Grant) string {
+	t.Helper()
+	token, sum, err := newTokenWithPrefix(TokenPrefixGit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	cap := &Capability{
+		ID: sum[:12], TokenSHA256: sum, Kind: KindGit,
+		Trace: "tr-direct", Lane: "lane-direct", Session: "sess-direct",
+		Backend: "test", Lease: "lease-direct", Repo: "acme/demo.git",
+		Grants: cloneGrants(grants), IssuedAt: now,
+		ExpiresAt: now.Add(30 * time.Minute), MaxExpiresAt: now.Add(30 * time.Minute),
+		Status: StatusActive, Audience: "lane",
+	}
+	f.store.mu.Lock()
+	f.store.caps[sum] = cap
+	f.store.mu.Unlock()
+	return token
+}
+
+func TestDirectMintRejectsRefScopedGrants(t *testing.T) {
+	cases := []struct {
+		name  string
+		op    string
+		grant Grant
+		seed  bool
+	}{
+		{"ref_allow fetch", OpFetch, Grant{Entry: "git/github", Ops: []string{OpFetch}, RefAllow: []string{"refs/heads/fix/*"}}, false},
+		{"ref_allow push", OpPush, Grant{Entry: "git/github", Ops: []string{OpPush}, RefAllow: []string{"refs/heads/fix/*"}}, false},
+		{"ref_deny fetch", OpFetch, Grant{Entry: "git/github", Ops: []string{OpFetch}, RefDeny: []string{"refs/heads/main"}}, false},
+		{"merge_ref push", OpPush, Grant{Entry: "git/github", Ops: []string{OpPush}, MergeRef: MergeRefBeta}, false},
+		{"force push", OpPush, Grant{Entry: "git/github", Ops: []string{OpPush}, RefAllow: []string{"refs/heads/fix/*"}, Force: true}, false},
+		{"delete push", OpPush, Grant{Entry: "git/github", Ops: []string{OpPush}, RefAllow: []string{"refs/heads/fix/*"}, Delete: true}, false},
+		{"allow_integration push", OpPush, Grant{Entry: "git/github", Ops: []string{OpPush}, RefAllow: []string{MergeRefBeta}, AllowIntegration: true}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDirectMintFixture(t)
+			var tok string
+			if tc.seed {
+				tok = f.seedGrant(t, []Grant{tc.grant})
+			} else {
+				tok = f.issueGrant(t, tc.grant)
+			}
+			status, body, raw := f.mint(tok, `{"repo":"acme/demo","op":"`+tc.op+`"}`)
+			if status != http.StatusForbidden || body["code"] != string(CodeScopeExceeded) {
+				t.Fatalf("ref-scoped mint = %d %s, want 403 %s", status, raw, CodeScopeExceeded)
+			}
+			if len(f.requests()) != 0 {
+				t.Fatal("ref-scoped mint reached upstream")
+			}
+		})
+	}
+}
+
+func TestDirectMintRepoWideGrantsOnly(t *testing.T) {
+	f := newDirectMintFixture(t)
+	fetchTok := f.issueGrant(t, Grant{Entry: "git/github", Ops: []string{OpFetch}})
+	status, body, raw := f.mint(fetchTok, `{"repo":"acme/demo","op":"fetch"}`)
+	if status != http.StatusOK || body["op"] != "fetch" {
+		t.Fatalf("repo-wide fetch mint = %d %s", status, raw)
+	}
+	pushTok := f.seedGrant(t, []Grant{{Entry: "git/github", Ops: []string{OpPush}}})
+	status, body, raw = f.mint(pushTok, `{"repo":"acme/demo","op":"push"}`)
+	if status != http.StatusOK || body["op"] != "push" {
+		t.Fatalf("repo-wide push mint = %d %s", status, raw)
+	}
+}
+
+func TestDirectMintRejectsLeadingZeroIDs(t *testing.T) {
+	for _, cfg := range []DirectMintConfig{
+		{AppID: "0123456", InstallID: "789012"},
+		{AppID: "123456", InstallID: "0789012"},
+	} {
+		if _, err := NewDirectMint(&KeyStore{}, nil, cfg); err == nil {
+			t.Fatalf("NewDirectMint accepted leading-zero ids: %+v", cfg)
+		}
+	}
+}
+
+func TestDirectMintConfigRejectsLeadingZeroIDs(t *testing.T) {
+	base := Config{
+		AdminSocket: filepath.Join(t.TempDir(), "admin.sock"),
+		StateDir:    t.TempDir(),
+		Keystore:    true,
+		KeyFile:     "/tmp/master.key",
+		DirectMint:  true,
+		DirectAppID: "123456", DirectInstallID: "789012",
+		Entries: []Entry{{Name: "git/github", Upstream: "https://github.com", KeyRef: "git/github"}},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid direct-mint config rejected: %v", err)
+	}
+	badApp := base
+	badApp.DirectAppID = "0123456"
+	if err := badApp.Validate(); err == nil {
+		t.Fatal("config validation accepted leading-zero direct_app_id")
+	}
+	badInstall := base
+	badInstall.DirectInstallID = "0789012"
+	if err := badInstall.Validate(); err == nil {
+		t.Fatal("config validation accepted leading-zero direct_install_id")
+	}
+	customKey := base
+	customKey.DirectKeyRef = "git/custom-direct-key"
+	if err := customKey.Validate(); err != nil {
+		t.Fatalf("custom direct_key_ref rejected: %v", err)
+	}
+}
+
+func TestSignDirectAppJWTCanonicalIssAndErrors(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwt, err := signDirectAppJWT(key, "0123456", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("leading-zero numeric app id should normalize: %v", err)
+	}
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		t.Fatalf("jwt parts = %d", len(parts))
+	}
+	payRaw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawPay map[string]json.RawMessage
+	if err := json.Unmarshal(payRaw, &rawPay); err != nil {
+		t.Fatalf("jwt payload is not valid JSON: %v (%q)", err, payRaw)
+	}
+	if got := strings.TrimSpace(string(rawPay["iss"])); got != "123456" {
+		t.Fatalf("jwt iss raw = %q, want canonical number 123456", got)
+	}
+	if _, err := signDirectAppJWT(key, "not-a-number", time.Now().UTC()); err == nil {
+		t.Fatal("signDirectAppJWT accepted non-numeric app id")
+	}
+	if _, err := signDirectAppJWT(key, "99999999999999999999999999", time.Now().UTC()); err == nil {
+		t.Fatal("signDirectAppJWT accepted overflowing app id")
+	}
 }
 
 func (f *directMintFixture) requests() []directMintUpstreamReq {
@@ -190,7 +346,7 @@ func TestDirectMintRouteDefaultOff(t *testing.T) {
 func TestDirectMintFetchReadPushWriteSeparated(t *testing.T) {
 	f := newDirectMintFixture(t)
 	fetchTok := f.issue(t, []string{OpFetch})
-	pushTok := f.issue(t, []string{OpPush})
+	pushTok := f.seedGrant(t, []Grant{{Entry: "git/github", Ops: []string{OpPush}}})
 
 	// Fetch capability mints a read-only, single-repository token.
 	status, body, raw := f.mint(fetchTok, `{"repo":"acme/demo","op":"fetch"}`)
@@ -233,8 +389,22 @@ func TestDirectMintFetchReadPushWriteSeparated(t *testing.T) {
 	if err := json.Unmarshal(payRaw, &pay); err != nil {
 		t.Fatalf("jwt payload: %v", err)
 	}
-	if pay["iss"] != "123456" && pay["iss"] != float64(123456) {
-		t.Fatalf("jwt iss = %v, want app id", pay["iss"])
+	var rawPay map[string]json.RawMessage
+	if err := json.Unmarshal(payRaw, &rawPay); err != nil {
+		t.Fatalf("jwt payload raw: %v", err)
+	}
+	if got := strings.TrimSpace(string(rawPay["iss"])); got != "123456" {
+		t.Fatalf("jwt iss raw = %q, want JSON number 123456", got)
+	}
+	dec := json.NewDecoder(bytes.NewReader(payRaw))
+	dec.UseNumber()
+	var typedPay map[string]any
+	if err := dec.Decode(&typedPay); err != nil {
+		t.Fatalf("jwt payload typed: %v", err)
+	}
+	issNum, ok := typedPay["iss"].(json.Number)
+	if !ok || issNum.String() != "123456" {
+		t.Fatalf("jwt iss type = %T value=%v, want json.Number 123456", typedPay["iss"], typedPay["iss"])
 	}
 	iat, _ := pay["iat"].(float64)
 	exp, _ := pay["exp"].(float64)

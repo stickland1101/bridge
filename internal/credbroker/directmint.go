@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -64,10 +65,13 @@ func NewDirectMint(keys *KeyStore, audit *AuditLog, cfg DirectMintConfig) (*Dire
 	if keys == nil {
 		return nil, errors.New("cred-broker: direct mint requires the keystore")
 	}
-	appID := strings.TrimSpace(cfg.AppID)
-	installID := strings.TrimSpace(cfg.InstallID)
-	if !digitsOnly(appID) || !digitsOnly(installID) {
-		return nil, errors.New("cred-broker: direct mint requires numeric app id and installation id")
+	appID, err := canonicalDirectID(cfg.AppID)
+	if err != nil {
+		return nil, err
+	}
+	installID, err := canonicalDirectID(cfg.InstallID)
+	if err != nil {
+		return nil, err
 	}
 	entryName := strings.TrimSpace(cfg.Entry)
 	if entryName == "" {
@@ -123,6 +127,33 @@ func digitsOnly(s string) bool {
 		}
 	}
 	return true
+}
+
+// normalizeDirectID parses a decimal GitHub App/installation identifier and
+// returns its canonical decimal form. Leading zeros are normalized away here;
+// canonicalDirectID is the config-facing check that refuses them outright.
+func normalizeDirectID(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if !digitsOnly(s) {
+		return "", errors.New("cred-broker: direct mint requires numeric app id and installation id")
+	}
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return "", errors.New("cred-broker: direct mint id is out of range")
+	}
+	return strconv.FormatUint(n, 10), nil
+}
+
+func canonicalDirectID(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	canonical, err := normalizeDirectID(s)
+	if err != nil {
+		return "", err
+	}
+	if canonical != s {
+		return "", errors.New("cred-broker: direct mint ids must not have leading zeros")
+	}
+	return canonical, nil
 }
 
 type directMintRequest struct {
@@ -319,7 +350,24 @@ func (d *DirectMint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *DirectMint) storeAuthorize(token, entry, repo, op string) (*Capability, *Denial) {
-	return d.store.AuthorizeOp(token, entry, repo, op)
+	cap, denial := d.store.AuthorizeOp(token, entry, repo, op)
+	if denial != nil {
+		return cap, denial
+	}
+	g := cap.grant(entry)
+	if g == nil {
+		return cap, &Denial{Code: CodeEntryNotAllowed, Entry: entry, Op: op,
+			Hint: "entry is not in this capability"}
+	}
+	// Installation tokens are repository-wide and cannot encode ref or
+	// force/delete restrictions. Refuse any scoped grant instead of minting a
+	// broader contents:write token than the capability allows.
+	if len(g.RefAllow) > 0 || len(g.RefDeny) > 0 || strings.TrimSpace(g.MergeRef) != "" ||
+		g.AllowIntegration || g.Force || g.Delete {
+		return cap, &Denial{Code: CodeScopeExceeded, Entry: entry, Op: op, Scope: repo,
+			Hint: "direct mint cannot enforce ref-scoped or force/delete grants"}
+	}
+	return cap, nil
 }
 
 func parseDirectPrivateKey(raw string) (*rsa.PrivateKey, error) {
@@ -349,16 +397,22 @@ func parseDirectPrivateKey(raw string) (*rsa.PrivateKey, error) {
 }
 
 func signDirectAppJWT(key *rsa.PrivateKey, appID string, now time.Time) (string, error) {
-	head, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
-	var iss any = appID
-	if digitsOnly(appID) {
-		iss = json.Number(appID)
+	canonicalAppID, err := normalizeDirectID(appID)
+	if err != nil {
+		return "", err
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"iss": iss,
+	head, err := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
+	if err != nil {
+		return "", errors.New("cred-broker: direct app JWT header marshal failed")
+	}
+	payload, err := json.Marshal(map[string]any{
+		"iss": json.Number(canonicalAppID),
 		"iat": now.Add(-60 * time.Second).Unix(),
 		"exp": now.Add(directJWTMaxLifetime - time.Minute).Unix(),
 	})
+	if err != nil {
+		return "", errors.New("cred-broker: direct app JWT payload marshal failed")
+	}
 	enc := base64.RawURLEncoding
 	signing := enc.EncodeToString(head) + "." + enc.EncodeToString(payload)
 	digest := sha256.Sum256([]byte(signing))

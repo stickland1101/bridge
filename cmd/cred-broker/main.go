@@ -217,10 +217,11 @@ func main() {
 		log.Printf("cred-broker: encrypted keystore enabled (source=%s, keys_json_mirror=%v, entries=%d)",
 			source, source == "db" && !disableMirror, len(ks.List()))
 		if cfg.DirectMint {
+			keyRef := credDirectKeyRefFor(cfg)
 			// Fail fast on a missing direct-mint key without decrypting it here:
 			// the key is resolved and decoded only when minting a token.
-			if _, err := ks.Get(credDirectKeyRef); err != nil {
-				log.Printf("cred-broker: direct_mint key_ref %s: %v", credDirectKeyRef, err)
+			if _, err := ks.Get(keyRef); err != nil {
+				log.Printf("cred-broker: direct_mint key_ref %s: %v", keyRef, err)
 				os.Exit(1)
 			}
 			entryName := strings.TrimSpace(cfg.DirectEntry)
@@ -232,7 +233,7 @@ func main() {
 				os.Exit(1)
 			}
 			log.Printf("cred-broker: direct git mint enabled (entry=%s app_id=%s install_id=%s key_ref=%s)",
-				entryName, cfg.DirectAppID, cfg.DirectInstallID, credDirectKeyRef)
+				entryName, cfg.DirectAppID, cfg.DirectInstallID, keyRef)
 		}
 	}
 
@@ -294,9 +295,16 @@ func main() {
 
 const credDirectKeyRef = credbroker.DirectKeyRef
 
+func credDirectKeyRefFor(cfg *credbroker.Config) string {
+	if ref := strings.TrimSpace(cfg.DirectKeyRef); ref != "" {
+		return ref
+	}
+	return credDirectKeyRef
+}
+
 func credDirectMintConfig(cfg *credbroker.Config, entryName string) credbroker.DirectMintConfig {
 	return credbroker.DirectMintConfig{
 		AppID: cfg.DirectAppID, InstallID: cfg.DirectInstallID,
-		Entry: entryName, KeyRef: credDirectKeyRef, APIBase: cfg.DirectAPIBase,
+		Entry: entryName, KeyRef: credDirectKeyRefFor(cfg), APIBase: cfg.DirectAPIBase,
 	}
 }
