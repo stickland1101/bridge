@@ -302,6 +302,9 @@ type Snapshot struct {
 	// RelayAgents 是 relay_agents 真实行的只读新鲜度视图（by_pool）；
 	// stale=UNKNOWN 不带 by_pool，不探测 relay，不写库。
 	RelayAgents supplyread.RelayAgentsSummary `json:"relay_agents"`
+	// BranchMetrics 是统一 DB branch_metrics 快照的只读投影；
+	// 未观测时 status=no_data 且 metrics=null，绝不合成 0。
+	BranchMetrics *BranchMetricsView `json:"branch_metrics,omitempty"`
 }
 
 // SchedState 是面板用的调度快照。
@@ -768,6 +771,24 @@ func (c *Collector) Snapshot() Snapshot {
 		reg.Pruned = append([]PruneAction{}, c.snap.Registry.Pruned...)
 		out.Registry = &reg
 	}
+	if c.snap.BranchMetrics != nil {
+		v := *c.snap.BranchMetrics
+		if v.AgeS != nil {
+			age := *v.AgeS
+			v.AgeS = &age
+		}
+		if v.WatermarkRows != nil {
+			wm := *v.WatermarkRows
+			v.WatermarkRows = &wm
+		}
+		if v.Metrics != nil {
+			v.Metrics = make(map[string]int64, len(c.snap.BranchMetrics.Metrics))
+			for k, n := range c.snap.BranchMetrics.Metrics {
+				v.Metrics[k] = n
+			}
+		}
+		out.BranchMetrics = &v
+	}
 	if c.cfg.Placement != nil {
 		_ = c.cfg.Placement.Reload()
 		out.Pins = c.cfg.Placement.All()
@@ -1091,6 +1112,7 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 	}
 
 	out.TS = time.Now().Unix()
+	out.BranchMetrics = branchMetricsViewFrom(dbSources, out.TS)
 	out.Queue = readQueue(c.cfg.QueuePath)
 	out.Sched = schedState
 	out.Relay = relayState

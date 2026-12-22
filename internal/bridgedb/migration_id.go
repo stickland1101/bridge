@@ -91,9 +91,28 @@ func NextTimestampVersion(now time.Time, existingIDs []string) string {
 	return t.Format(TimestampMigrationIDLayout)
 }
 
+// compatibilityHighWater is the ledger high-water a registry can produce:
+// frozen legacy migrations are contiguous from 1..maxLegacy, and each
+// timestamp migration is allocated exactly one version above that. Deriving it
+// from the registry means a merge never hand-picks the next number.
+func compatibilityHighWater(list []migration) int {
+	maxLegacy, timestamp := 0, 0
+	for _, m := range list {
+		if m.ID != "" {
+			timestamp++
+			continue
+		}
+		if m.Version > maxLegacy {
+			maxLegacy = m.Version
+		}
+	}
+	return maxLegacy + timestamp
+}
+
 // registerTimestampMigration appends a generated timestamp migration to the
 // same registry the legacy migrations use. Generated files call this from
 // init, so adding a file needs no hand-edited registry list.
 func registerTimestampMigration(id, name, sqlText string) {
 	migrations = append(migrations, migration{ID: id, Name: name, SQL: sqlText})
+	CurrentSchemaVersion = compatibilityHighWater(migrations)
 }

@@ -40,6 +40,7 @@ func cmdDB(args []string) {
 	modelScopeLeasePath := fs.String("modelscope-lease", "", "import-dash/collect-dash: legacy modelscope-lease.json（只读；空=默认路径）")
 	modelScopeAILeasePath := fs.String("modelscope-ai-lease", "", "import-dash/collect-dash: legacy modelscope 国际池租约（只读；空=不观测）")
 	sessionsPath := fs.String("sessions", "", "import-dash/collect-dash: legacy session-events.jsonl（只读；空=默认路径）")
+	branchRepo := fs.String("branch-repo", os.Getenv("BRIDGE_BRANCH_METRICS_REPO"), "collect-dash: 分支指标扫描的 git 仓库（只读本地 refs；空=不采集）")
 	collectInterval := fs.Duration("interval", 10*time.Second, "collect-dash: 采集间隔")
 	collectOnce := fs.Bool("once", false, "collect-dash: 只采集一轮后退出")
 	collectLockTimeout := fs.Duration("lock-timeout", envDuration("BRIDGE_DASH_COLLECT_LOCK_TIMEOUT", dashcollect.DefaultLockTimeout), "collect-dash: 写锁/owner 重试上限（<=0 快速失败；env BRIDGE_DASH_COLLECT_LOCK_TIMEOUT）")
@@ -164,7 +165,8 @@ func cmdDB(args []string) {
 		dbCollectDash(dashCollectCLIOptions{
 			dbPath: *dbPath, socket: *socket, backendsPath: *backendsPath, leasesPath: lp,
 			colabLease: cp, kaggleLease: kp, modelScopeLease: mp, modelScopeAILease: mapi,
-			sessionsPath: sp, relayStatusPath: *statusPath, interval: *collectInterval, once: *collectOnce,
+			sessionsPath: sp, relayStatusPath: *statusPath, branchRepo: *branchRepo,
+			interval: *collectInterval, once: *collectOnce,
 			jsonOut: *jsonOut, lockTimeout: *collectLockTimeout,
 		})
 	case "cred-events":

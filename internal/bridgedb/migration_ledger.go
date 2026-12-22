@@ -168,20 +168,23 @@ func (s *Store) applyMigrations(ctx context.Context, tx *sql.Tx, list []migratio
 		}
 		version := int64(m.Version)
 		if m.ID != "" {
-			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0)+1 FROM schema_migrations`).Scan(&version); err != nil {
-				return fmt.Errorf("bridgedb: allocate compatibility version for %s: %w", id, err)
-			}
-			// Timestamp migrations always sort above every frozen legacy
-			// version. CurrentSchemaVersion is the binary's expected
-			// high-water, not a floor applied on top of the ledger.
+			// Compatibility versions are allocated above the frozen legacy
+			// high-water, reusing the lowest free slot. Re-applying a
+			// migration whose ledger row was lost must land back in its gap,
+			// not above newer migrations: that keeps MAX(version) equal to the
+			// registry-derived high-water instead of growing on every repair.
 			legacyMax := int64(0)
 			for _, candidate := range list {
 				if int64(candidate.Version) > legacyMax {
 					legacyMax = int64(candidate.Version)
 				}
 			}
-			if version <= legacyMax {
-				version = legacyMax + 1
+			version = legacyMax + 1
+			for {
+				if _, used := byVersion[version]; !used {
+					break
+				}
+				version++
 			}
 			if version <= 0 {
 				return fmt.Errorf("%w: compatibility version overflow for %s", ErrInvalid, id)

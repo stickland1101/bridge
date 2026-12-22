@@ -22,7 +22,7 @@ const (
 	// WriteEnv disables writes with 0/false/off even when a domain is enabled.
 	WriteEnv = "BRIDGE_DB_WRITE"
 	// ReadEnv is a comma-separated reader allowlist:
-	// relay,lane_queue,components,leases,sessions,events,all.
+	// relay,lane_queue,components,leases,sessions,events,branch_metrics,all.
 	ReadEnv = "BRIDGE_DB_READ"
 )
 
@@ -90,7 +90,7 @@ func ConfiguredPath(domain string) string {
 		// dash reads both the lane/relay mirrors and the dash collection
 		// tables written by `bridge db collect-dash`. Any requested domain
 		// points it at the same default DB the collector writes.
-		for _, d := range []string{"lane_queue", "relay", "components", "leases", "sessions", "events"} {
+		for _, d := range []string{"lane_queue", "relay", "components", "leases", "sessions", "events", "branch_metrics"} {
 			if EnabledFor(d) || ReadRequestedFor(d) {
 				return DefaultPath()
 			}

@@ -111,6 +111,11 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Name:        "docs_index_state",
 		Columns:     []string{"index_path", "content_sha256", "doc_count", "generated_at_ms", "lag_ms"},
 	},
+	{
+		MigrationID: "20261222113628_branch_metrics",
+		Name:        "branch_metrics",
+		Columns:     []string{"metric", "value", "observed_at_ms", "metadata_json"},
+	},
 }
 
 var requiredSchemaIndexes = []schemaIndexRequirement{
@@ -145,6 +150,7 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{Version: trunkQueueGateSchemaVersion, MigrationID: "20261222000000_trunk_queue_gate", Name: "idx_branch_refs_repo_updated"},
 	{Version: docsChannelSchemaVersion, MigrationID: "20261222065500_docs_channel", Name: "idx_docs_numbers_path"},
 	{Version: docsChannelSchemaVersion, MigrationID: "20261222065500_docs_channel", Name: "idx_docs_index_state_generated"},
+	{MigrationID: "20261222113628_branch_metrics", Name: "idx_branch_metrics_observed"},
 }
 
 type schemaQueryer interface {
@@ -191,23 +197,24 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 		}
 	}
 	for _, req := range requiredSchemaTables {
-		if req.Version > limit {
-			continue
+		version, ok, err := requirementVersion(ctx, q, req.Version, req.MigrationID)
+		if err != nil {
+			return err
 		}
-		if req.MigrationID != "" && !registryHasMigrationID(migrations, req.MigrationID) {
+		if !ok || version > limit {
 			continue
 		}
 		var n int
 		if err := q.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, req.Name).Scan(&n); err != nil {
-			return fmt.Errorf("bridgedb: verify schema v%d table %s: %w", req.Version, req.Name, err)
+			return fmt.Errorf("bridgedb: verify schema v%d table %s: %w", version, req.Name, err)
 		}
 		if n != 1 {
-			return fmt.Errorf("%w: version %d missing table %s", ErrSchemaIncomplete, req.Version, req.Name)
+			return fmt.Errorf("%w: version %d missing table %s", ErrSchemaIncomplete, version, req.Name)
 		}
 		rows, err := q.QueryContext(ctx, `PRAGMA table_info(`+req.Name+`)`)
 		if err != nil {
-			return fmt.Errorf("bridgedb: verify schema v%d columns %s: %w", req.Version, req.Name, err)
+			return fmt.Errorf("bridgedb: verify schema v%d columns %s: %w", version, req.Name, err)
 		}
 		present := map[string]bool{}
 		for rows.Next() {
@@ -216,35 +223,36 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 			var dflt sql.NullString
 			if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
 				_ = rows.Close()
-				return fmt.Errorf("bridgedb: verify schema v%d columns %s: %w", req.Version, req.Name, err)
+				return fmt.Errorf("bridgedb: verify schema v%d columns %s: %w", version, req.Name, err)
 			}
 			present[name] = true
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
-			return fmt.Errorf("bridgedb: verify schema v%d columns %s: %w", req.Version, req.Name, err)
+			return fmt.Errorf("bridgedb: verify schema v%d columns %s: %w", version, req.Name, err)
 		}
 		_ = rows.Close()
 		for _, col := range req.Columns {
 			if !present[col] {
-				return fmt.Errorf("%w: version %d table %s missing column %s", ErrSchemaIncomplete, req.Version, req.Name, col)
+				return fmt.Errorf("%w: version %d table %s missing column %s", ErrSchemaIncomplete, version, req.Name, col)
 			}
 		}
 	}
 	for _, req := range requiredSchemaIndexes {
-		if req.Version > limit {
-			continue
+		version, ok, err := requirementVersion(ctx, q, req.Version, req.MigrationID)
+		if err != nil {
+			return err
 		}
-		if req.MigrationID != "" && !registryHasMigrationID(migrations, req.MigrationID) {
+		if !ok || version > limit {
 			continue
 		}
 		var n int
 		if err := q.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, req.Name).Scan(&n); err != nil {
-			return fmt.Errorf("bridgedb: verify schema v%d index %s: %w", req.Version, req.Name, err)
+			return fmt.Errorf("bridgedb: verify schema v%d index %s: %w", version, req.Name, err)
 		}
 		if n != 1 {
-			return fmt.Errorf("%w: version %d missing index %s", ErrSchemaIncomplete, req.Version, req.Name)
+			return fmt.Errorf("%w: version %d missing index %s", ErrSchemaIncomplete, version, req.Name)
 		}
 	}
 	if limit > laneEventsSchemaVersion {
@@ -268,11 +276,22 @@ func verifySchema(ctx context.Context, q schemaQueryer, diskVersion int) error {
 	return nil
 }
 
-func registryHasMigrationID(list []migration, id string) bool {
-	for _, m := range list {
-		if m.ID == id {
-			return true
-		}
+// requirementVersion resolves one schema requirement's compatibility version.
+// A MigrationID requirement is derived from the applied ledger: when the row is
+// absent the migration has not been applied on this database, so the object is
+// not required yet. That keeps new requirements free of hand-written high-water
+// numbers while still failing closed for a half-applied schema.
+func requirementVersion(ctx context.Context, q schemaQueryer, pinned int, migrationID string) (int, bool, error) {
+	if migrationID == "" {
+		return pinned, true, nil
 	}
-	return false
+	var version int
+	err := q.QueryRowContext(ctx, `SELECT version FROM schema_migrations WHERE name=?`, migrationID).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("bridgedb: resolve migration %s version: %w", migrationID, err)
+	}
+	return version, true, nil
 }

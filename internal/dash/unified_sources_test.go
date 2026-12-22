@@ -47,9 +47,15 @@ func TestUnifiedDashSourcesObservedAndMissingNoData(t *testing.T) {
 	if _, err := st.RecordDashLaneQueueObservation(ctx, 1000); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.SyncDashBranchMetrics(ctx, []bridgedb.DashBranchMetric{
+		{Metric: "branches_local", Value: 2},
+		{Metric: "branches_stale", Value: 0},
+	}, 1000); err != nil {
+		t.Fatal(err)
+	}
 	st.Close()
 
-	t.Setenv(bridgedb.ReadEnv, "components,leases,sessions,events,lane_queue")
+	t.Setenv(bridgedb.ReadEnv, "components,leases,sessions,events,lane_queue,branch_metrics")
 	cfg := Config{
 		History: 5, BridgeDBPath: dbPath, LegacySQLiteReads: true,
 		SessionEventsPath: filepath.Join(dir, "missing-events.jsonl"),
@@ -74,10 +80,15 @@ func TestUnifiedDashSourcesObservedAndMissingNoData(t *testing.T) {
 		statusBySource[e.Source] = e.Status
 		obsBySource[e.Source] = e.Observed
 	}
-	for _, src := range []string{"components", "leases", "sessions", "events", "lane_queue"} {
+	for _, src := range []string{"components", "leases", "sessions", "events", "lane_queue", "branch_metrics"} {
 		if statusBySource[src] != DataSourceStatusOK || !obsBySource[src] {
 			t.Errorf("source %s = %q observed=%v", src, statusBySource[src], obsBySource[src])
 		}
+	}
+
+	if snap.BranchMetrics == nil || !snap.BranchMetrics.Observed ||
+		snap.BranchMetrics.Metrics["branches_local"] != 2 || snap.BranchMetrics.Metrics["branches_stale"] != 0 {
+		t.Fatalf("unified branch metrics=%+v", snap.BranchMetrics)
 	}
 
 	// Missing DB => enabled domains are no_data, never synthetic zero/ok.
@@ -92,7 +103,7 @@ func TestUnifiedDashSourcesObservedAndMissingNoData(t *testing.T) {
 	}
 	for _, e := range snap2.DataSources {
 		switch e.Source {
-		case "components", "leases", "sessions", "events", "lane_queue":
+		case "components", "leases", "sessions", "events", "lane_queue", "branch_metrics":
 			if e.Status != DataSourceStatusNoData || e.Observed {
 				t.Errorf("missing db source %s status=%q observed=%v", e.Source, e.Status, e.Observed)
 			}

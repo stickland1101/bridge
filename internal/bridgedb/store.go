@@ -37,8 +37,6 @@ const (
 
 	sqliteBusyTimeoutMS = 5000
 	sqliteReadBusyTOMS  = 2000
-	// CurrentSchemaVersion is the largest migration this binary understands.
-	CurrentSchemaVersion = docsChannelSchemaVersion
 
 	defaultLaneTTL       = 45 * time.Minute
 	defaultGrantLease    = 2 * time.Minute
@@ -46,6 +44,13 @@ const (
 	maxLanePayloadBytes  = 1 << 20
 	maxEventPayloadBytes = 16 << 10
 )
+
+// CurrentSchemaVersion is the largest compatibility version the registered
+// migrations can produce: the frozen legacy maximum plus one ledger-allocated
+// version per timestamp migration. It is derived from the registry instead of
+// being hand-picked, and registerTimestampMigration refreshes it as generated
+// migrations init, so merging another branch never renumbers this by hand.
+var CurrentSchemaVersion = compatibilityHighWater(migrations)
 
 var (
 	ErrInvalid           = errors.New("bridgedb: invalid input")
