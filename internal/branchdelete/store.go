@@ -424,3 +424,54 @@ func (s *SQLStore) ReadShadowMetrics(ctx context.Context, repo, manifestID strin
 	}
 	return out, rows.Err()
 }
+
+// RecordShadowApplyMetrics persists the metrics of one shadow-apply plan. It
+// writes only metrics_samples rows (source=branch-delete-shadow-apply): no ref
+// is touched, no manifest row changes state and no branch event is appended.
+// The labels carry the decision digest, so repeating the same decision is
+// idempotent.
+func (s *SQLStore) RecordShadowApplyMetrics(ctx context.Context, d ShadowApplyDecision) (int, error) {
+	if err := s.validate(); err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(d.ManifestID) == "" || strings.TrimSpace(d.Repo) == "" {
+		return 0, errors.New("branchdelete: shadow-apply metrics require manifest_id and repo")
+	}
+	observed := d.ManifestCreatedAt
+	if observed.IsZero() {
+		observed = d.DecidedAt
+	}
+	if observed.IsZero() {
+		observed = s.now()
+	}
+	observedMS := observed.UTC().UnixMilli()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	inserted := 0
+	for _, m := range ShadowApplyMetrics(d) {
+		labels, err := json.Marshal(m.Labels)
+		if err != nil {
+			return 0, err
+		}
+		if len(labels) > 1024 {
+			return 0, fmt.Errorf("branchdelete: metric %s labels exceed 1024 bytes", m.Metric)
+		}
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO metrics_samples
+			(observed_at, source, subject, metric, value, unit, labels_json)
+			VALUES (?,?,?,?,?,?,?)`,
+			observedMS, ShadowApplyMetricSource, d.Repo, m.Metric, m.Value, "count", string(labels))
+		if err != nil {
+			return 0, fmt.Errorf("branchdelete: insert apply metric %s: %w", m.Metric, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			inserted++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return inserted, nil
+}

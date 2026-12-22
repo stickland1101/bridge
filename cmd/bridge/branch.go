@@ -61,6 +61,8 @@ func branchMain(args []string, stdout, stderr io.Writer) int {
 		return branchGateMain(args[1:], stdout, stderr)
 	case "merged-gate":
 		return branchMergedGateMain(args[1:], stdout, stderr)
+	case "shadow-apply":
+		return branchShadowApplyMain(args[1:], stdout, stderr)
 	default:
 		branchUsage(stderr)
 		return 2
@@ -398,7 +400,19 @@ func printBranchCleanup(w io.Writer, res branchcleanup.Result) {
 }
 
 func branchUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow|gate|merged-gate> [flags]
+	fmt.Fprint(w, `用法: bridge branch <cleanup|precheck|classify|sla|preserve|reconcile|shadow|gate|merged-gate|shadow-apply> [flags]
+
+shadow-apply（branch-delete 已合支 shadow 计划应用；默认关；零删除）:
+  bridge branch shadow-apply -input GATE_INPUT.json [-db PATH] [-apply] [-json]
+  默认 BRANCH_DELETE_ENABLED 未开时拒绝并退出 4（不读输入、不写任何行）。
+  开启后复用六门（shadow 对账/祖先核/protected 清单/403 清单/回滚/
+  审计真行）与 tier-B-only 选择，为每个候选输出 would-delete 或 hold，
+  并列出实际生效的 protected 清单与 403 清单。BRANCH_DELETE_TRUE_SWITCH
+  只记录、不要求；即使六门全过也输出 execute=false。
+  -apply 仅写 metrics_samples（source=branch-delete-shadow-apply），
+  不改 manifest/event，不 push/delete/force 更新任何 ref。
+  退出码: 0 计划 eligible（仅 shadow）；3 有门或分类被拦；4 shadow 开关未开；
+           2 参数/输入错误；1 读取或指标写入失败。
 
 merged-gate（branch-delete 已合支 shadow 判定；不要求真开关，零删除）:
   bridge branch merged-gate -input GATE_INPUT.json [-json]
