@@ -92,7 +92,8 @@
 
 ## 分支与自核
 
-- 仅提交并推送本 fix 分支 `fix/cred-mint-audit-fix-20261223`；不推送 main，不直接推送 beta（按 merge grant 规则最多尝试一次 beta 合并推送并如实记录 403）。
-- 分支头以推送后 `git ls-remote origin refs/heads/fix/cred-mint-audit-fix-20261223` 与本地 `git rev-parse HEAD` 对照自核（见 lane_notify done）。
+- 仅提交并推送本 fix 分支 `fix/cred-mint-audit-fix-20261223`；不推送 main，不删除任何分支。
+- 合并尝试（仅此一次，未 force、未重试）：`git push origin HEAD:refs/heads/beta` -> `rc=1`，`! [rejected] HEAD -> beta (non-fast-forward)`；推送后 `git ls-remote origin refs/heads/beta` = `65f01cae4bc65b455ecce0aa336663b3e07cf82f`（未变）。未发生写入；交 keeper/merge lane 合批。
+- 分支头自核：`git ls-remote origin refs/heads/fix/cred-mint-audit-fix-20261223` 与本地 `git rev-parse HEAD` 对照一致（最终头见 lane_notify done 的 commit 字段）。
 - 合并状态：**已结算，待合并**（合批由 keeper/merge lane 处理）。
 - Marker: `CRED-MINT-AUDIT-FIX-DONE`。
