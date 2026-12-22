@@ -436,7 +436,7 @@ func queryDurationMS(r *http.Request, key string, def time.Duration, nowMS int64
 
 func (c *Collector) credsViewList() credsView {
 	v := credsView{OK: true, Enabled: c.credsEnabled(),
-		Kinds:   []string{credbroker.KindGit, credbroker.KindAI, credbroker.KindAPI, credbroker.KeyKindSite},
+		Kinds:   []string{credbroker.KindGit, credbroker.KindGitApp, credbroker.KindAI, credbroker.KindAPI, credbroker.KeyKindSite},
 		Entries: []credsEntryView{}}
 	if !v.Enabled {
 		return v

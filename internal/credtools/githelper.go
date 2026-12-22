@@ -50,11 +50,14 @@ package credtools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -70,6 +73,11 @@ const EnvCredUsername = "BRIDGE_CRED_USERNAME"
 
 // EnvCredURL is the broker base URL; its host is the only host a cbt_ may be handed to.
 const EnvCredURL = "BRIDGE_CRED_URL"
+
+// Direct GitHub App mode is opt-in per process/lane; default off.
+const EnvDirectGit = "BRIDGE_CRED_DIRECT_GIT"
+const EnvDirectEntry = "BRIDGE_CRED_DIRECT_ENTRY"
+const directMintEndpointPath = "/v1/direct/git/mint"
 
 // DefaultBrokerURL is the canonical capability broker base used when a lane
 // has no BRIDGE_CRED_URL. The broker is shared lane infrastructure, not a
@@ -414,6 +422,132 @@ func tokenAllowedForRequest(token string, req gitCredRequest, brokerURL string) 
 	return true
 }
 
+func directGitEnabled(getenv func(string) string) bool {
+	if getenv == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(getenv(EnvDirectGit))) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
+
+func directGitHubRepo(req gitCredRequest) (string, bool) {
+	if !strings.EqualFold(strings.TrimSpace(req.Protocol), "https") {
+		return "", false
+	}
+	if !strings.EqualFold(strings.TrimSpace(req.Host), GitHubHost) {
+		return "", false
+	}
+	path := strings.TrimSpace(req.Path)
+	path = strings.TrimPrefix(path, "/")
+	path = strings.TrimSuffix(path, "/")
+	if path == "" || strings.ContainsAny(path, "?#\\") {
+		return "", false
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) != 2 {
+		return "", false
+	}
+	repo := strings.TrimSuffix(parts[1], ".git")
+	owner := parts[0]
+	if !validOwnerRepoPart(owner) || !validOwnerRepoPart(repo) || repo == "" {
+		return "", false
+	}
+	return strings.ToLower(owner) + "/" + strings.ToLower(repo), true
+}
+
+func credentialSafeToken(tok string) bool {
+	if tok == "" || len(tok) > 4096 {
+		return false
+	}
+	for _, r := range tok {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	if isCapabilityToken(tok) {
+		return false
+	}
+	return true
+}
+
+// fetchDirectInstallationToken exchanges the lane capability for a one-repo
+// fetch/read installation token through the broker. The token is returned in
+// memory only and is never persisted.
+func fetchDirectInstallationToken(req gitCredRequest, getenv func(string) string) (string, string, bool) {
+	capTok := strings.TrimSpace(getenv(EnvCredToken))
+	if capTok == "" {
+		return "", "", false
+	}
+	repo, ok := directGitHubRepo(req)
+	if !ok {
+		return "", "", false
+	}
+	brokerRaw := strings.TrimSpace(getenv(EnvCredURL))
+	brokerURL := EffectiveBrokerURL(brokerRaw)
+	u, ok := parseBrokerURL(brokerURL)
+	if !ok {
+		return "", "", false
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + directMintEndpointPath
+	u.RawQuery = ""
+	body, _ := json.Marshal(map[string]string{
+		"entry": strings.TrimSpace(getenv(EnvDirectEntry)),
+		"repo":  repo,
+		"op":    OpFetchDirect,
+	})
+	httpReq, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return "", "", false
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+capTok)
+	httpReq.Header.Set("Content-Type", "application/json")
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	client := &http.Client{Transport: tr, Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return "", "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))
+	if err != nil || len(raw) > 64<<10 {
+		return "", "", false
+	}
+	var out struct {
+		Token  string `json:"token"`
+		Repo   string `json:"repo"`
+		Op     string `json:"op"`
+		Access string `json:"access"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", "", false
+	}
+	if !credentialSafeToken(out.Token) || out.Token == capTok {
+		return "", "", false
+	}
+	if strings.ToLower(strings.TrimSpace(out.Op)) != OpFetchDirect ||
+		strings.ToLower(strings.TrimSpace(out.Access)) != "read" {
+		return "", "", false
+	}
+	if out.Repo != "" && !strings.EqualFold(strings.TrimSpace(out.Repo), repo) {
+		return "", "", false
+	}
+	user := strings.TrimSpace(getenv(EnvCredUsername))
+	if user == "" {
+		user = DefaultCredUsername
+	}
+	return user, out.Token, true
+}
+
+const OpFetchDirect = "fetch"
+
 // RunGitHelper implements the git credential-helper protocol; a token that must not go to the requesting host yields silence (exit 0).
 func RunGitHelper(args []string, getenv func(string) string, stdin io.Reader, stdout io.Writer) int {
 	op := ""
@@ -460,6 +594,19 @@ func RunGitHelper(args []string, getenv func(string) string, stdin io.Reader, st
 				}
 			}
 		}
+	}
+	if directGitEnabled(getenv) {
+		// store/erase are deliberate no-ops: direct credentials live in memory
+		// for the single git request and are never written to disk.
+		if op != "get" {
+			return 0
+		}
+		duser, dtok, ok := fetchDirectInstallationToken(req, getenv)
+		if !ok {
+			return 0
+		}
+		fmt.Fprintf(stdout, "username=%s\npassword=%s\n", duser, dtok)
+		return 0
 	}
 	switch op {
 	case "get":

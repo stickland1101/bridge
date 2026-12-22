@@ -29,6 +29,12 @@ type Entry struct {
 	// does not use it behaves exactly as before.
 	KeyRef string `json:"key_ref,omitempty"`
 
+	// GitHub App direct-mint coordinates. Kind git_app uses these plus a
+	// key_ref to the App private key; APIBase optionally overrides the REST root.
+	AppID     int64  `json:"app_id,omitempty"`
+	InstallID int64  `json:"install_id,omitempty"`
+	APIBase   string `json:"api_base,omitempty"`
+
 	// Headers is the generic-plane (Stage3) injection spec: which upstream
 	// headers the broker sets, and where each value comes from. It is only
 	// meaningful for kind=api; git and ai entries inject a fixed header shape
@@ -160,10 +166,33 @@ func (e Entry) KindOrDefault() string {
 // entry migrated to the keystore cannot silently keep using a stale staged
 // copy. A key_ref without a bound keystore is a hard error, never a fallback.
 func (e Entry) Secret() (string, error) {
+	if e.KindOrDefault() == KindGitApp {
+		return "", fmt.Errorf("cred-broker: entry %q kind git_app has no static secret; use AppPrivateKey and mint", e.Name)
+	}
 	if ref := strings.TrimSpace(e.KeyRef); ref != "" {
 		return e.keySecret(ref)
 	}
 	return e.fileSecret()
+}
+
+// AppPrivateKey resolves a git_app entry's private key from the encrypted
+// keystore only. There is deliberately no env/file fallback.
+func (e Entry) AppPrivateKey() (string, error) {
+	if e.KindOrDefault() != KindGitApp {
+		return "", fmt.Errorf("cred-broker: entry %q is not kind git_app", e.Name)
+	}
+	ref := strings.TrimSpace(e.KeyRef)
+	if ref == "" {
+		return "", fmt.Errorf("cred-broker: entry %q has no key_ref", e.Name)
+	}
+	secret, err := e.keySecret(ref)
+	if err != nil {
+		return "", err
+	}
+	if _, err := parseRSAPrivateKeyPEM(secret); err != nil {
+		return "", fmt.Errorf("cred-broker: entry %q App private key invalid: %w", e.Name, err)
+	}
+	return secret, nil
 }
 
 // keySecret resolves a key_ref through the bound keystore.
@@ -242,6 +271,8 @@ type Config struct {
 	// KeyFile is the path to the 32-byte master key (0600). Required when
 	// Keystore is on; there is no default and no plaintext fallback.
 	KeyFile string `json:"key_file,omitempty"`
+	// DirectGit enables the opt-in GitHub App direct-mint plane. Off by default.
+	DirectGit bool `json:"direct_git,omitempty"`
 }
 
 // KeyRefs returns the distinct, trimmed keystore entry names this config
@@ -334,6 +365,9 @@ func (c *Config) Validate() error {
 		// and defaulting to an unencrypted store would defeat the point.
 		return fmt.Errorf("cred-broker: keystore requires key_file")
 	}
+	if c.DirectGit && !c.Keystore {
+		return fmt.Errorf("cred-broker: direct_git requires keystore")
+	}
 	if c.CapabilityOnly && !c.Keystore {
 		// Capability-only is the static-PAT retirement mode. Without the
 		// keystore the production GitHub entry could still point at an env var or
@@ -360,6 +394,27 @@ func (c *Config) Validate() error {
 			if len(e.Headers) > 0 {
 				return fmt.Errorf("cred-broker: entry %q kind %q does not inject custom headers", e.Name, e.KindOrDefault())
 			}
+		case KindGitApp:
+			if !c.DirectGit {
+				return fmt.Errorf("cred-broker: entry %q kind git_app requires direct_git=true", e.Name)
+			}
+			if !c.Keystore {
+				return fmt.Errorf("cred-broker: entry %q kind git_app requires keystore=true", e.Name)
+			}
+			if strings.TrimSpace(e.KeyRef) == "" || strings.TrimSpace(e.TokenEnv) != "" || strings.TrimSpace(e.TokenFile) != "" {
+				return fmt.Errorf("cred-broker: entry %q kind git_app must reference the App private key via key_ref only", e.Name)
+			}
+			if e.AppID <= 0 || e.InstallID <= 0 {
+				return fmt.Errorf("cred-broker: entry %q kind git_app needs positive app_id and install_id", e.Name)
+			}
+			if len(e.Headers) > 0 {
+				return fmt.Errorf("cred-broker: entry %q kind git_app does not inject custom headers", e.Name)
+			}
+			apiBase, err := c.effectiveAppAPIBase(e)
+			if err != nil {
+				return err
+			}
+			c.Entries[i].APIBase = apiBase
 		case KindAPI:
 			// A generic entry is defined by its injection spec: at least one
 			// header, each with a resolvable secret reference.
@@ -381,7 +436,7 @@ func (c *Config) Validate() error {
 				return err
 			}
 		default:
-			return fmt.Errorf("cred-broker: entry %q kind must be %q, %q or %q", e.Name, KindGit, KindAI, KindAPI)
+			return fmt.Errorf("cred-broker: entry %q kind must be %q, %q, %q or %q", e.Name, KindGit, KindAI, KindAPI, KindGitApp)
 		}
 		if err := checkUpstreamHost(e); err != nil {
 			return err
@@ -422,6 +477,38 @@ func isGitHubEntry(e Entry) bool {
 	}
 	host := strings.ToLower(u.Hostname())
 	return host == "github.com" || strings.HasSuffix(host, ".github.com")
+}
+
+func (c *Config) effectiveAppAPIBase(e Entry) (string, error) {
+	raw := strings.TrimSpace(e.APIBase)
+	if raw == "" {
+		u, err := url.Parse(e.Upstream)
+		if err != nil || u.Hostname() == "" {
+			return "", fmt.Errorf("cred-broker: entry %q upstream is not a valid URL", e.Name)
+		}
+		host := strings.ToLower(u.Hostname())
+		if host == "github.com" {
+			return "https://api.github.com", nil
+		}
+		return "https://" + strings.TrimSuffix(u.Host, "/") + "/api/v3", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("cred-broker: entry %q api_base is not a valid URL", e.Name)
+	}
+	host := strings.ToLower(u.Hostname())
+	isLoopback := host == "localhost"
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		isLoopback = true
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopback) {
+		return "", fmt.Errorf("cred-broker: entry %q api_base must be https (http allowed only on loopback for tests)", e.Name)
+	}
+	if host == "metadata" || host == "metadata.google.internal" {
+		return "", fmt.Errorf("cred-broker: entry %q api_base host is a metadata endpoint; refusing", e.Name)
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u.String(), nil
 }
 
 // checkUpstreamHost refuses an upstream that points at a cloud metadata

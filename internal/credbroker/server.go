@@ -41,6 +41,8 @@ type Server struct {
 	// is set, the issue routes check every grant against the entry policy, so a
 	// capability can never reach further than the credential itself allows.
 	Keys *KeyStore
+	// DirectGit is the opt-in GitHub App direct-mint plane (nil/off default).
+	DirectGit *DirectGit
 
 	entries map[string]Entry
 }
@@ -133,6 +135,9 @@ func (s *Server) DataHandler() http.Handler {
 	mux.Handle(GitPathPrefix, s.Git)
 	mux.Handle("/v1/ai/", s.AI)
 	mux.Handle("/v1/api/", s.API)
+	if s.DirectGit != nil {
+		mux.Handle(directMintPath, s.DirectGit)
+	}
 	if s.Bundle != nil {
 		// Stage5, explicit opt-in only. Registering it conditionally keeps the
 		// disabled broker byte-for-byte identical in behaviour: the catch-all

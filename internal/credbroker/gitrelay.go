@@ -59,6 +59,7 @@ type GitRelay struct {
 	cacheMu   sync.Mutex
 	cacheDirs map[string]string
 	fetchMu   sync.Mutex
+	direct    *DirectGit
 }
 
 // NewGitRelay builds the relay over a capability store and a set of entries.
@@ -342,8 +343,29 @@ func (g *GitRelay) forwardAdvertise(w http.ResponseWriter, r *http.Request, rt *
 // Content-Encoding is intentionally absent from that set: callers must hand
 // over a decoded body (fetch via decodeRequestBody, push via readPushBody),
 // never compressed bytes paired with a stripped header.
+func (g *GitRelay) upstreamCredential(ctx context.Context, rt *gitRoute) (string, error) {
+	return g.upstreamCredentialForOp(ctx, rt, rt.op)
+}
+
+func (g *GitRelay) upstreamCredentialForOp(ctx context.Context, rt *gitRoute, op string) (string, error) {
+	if rt.entry.KindOrDefault() != KindGitApp {
+		return rt.entry.Secret()
+	}
+	if g.direct == nil {
+		return "", fmt.Errorf("direct git mint plane is not enabled")
+	}
+	if op == "" {
+		op = rt.op
+	}
+	token, deny := g.direct.MintForRelay(ctx, rt.entryName, rt.repo, op)
+	if deny != nil {
+		return "", fmt.Errorf("direct git credential denied: %s", deny.Code)
+	}
+	return token, nil
+}
+
 func (g *GitRelay) upstreamRequest(r *http.Request, rt *gitRoute, body []byte) (*http.Request, string, error) {
-	secret, err := rt.entry.Secret()
+	secret, err := g.upstreamCredentialForOp(r.Context(), rt, rt.op)
 	if err != nil {
 		return nil, "", err
 	}
@@ -511,7 +533,7 @@ func (g *GitRelay) checkAncestry(ctx context.Context, rt *gitRoute, cmds []pushC
 	ctx, cancel := context.WithTimeout(ctx, ancestryOverallTimeout)
 	defer cancel()
 
-	secret, err := rt.entry.Secret()
+	secret, err := g.upstreamCredentialForOp(ctx, rt, OpPush)
 	if err != nil {
 		return &Denial{Code: "upstream-error", Entry: rt.entryName, Op: OpPush, Hint: "upstream credential unavailable"}
 	}

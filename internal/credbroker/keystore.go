@@ -452,13 +452,13 @@ func validateKeyInput(in KeyInput) (KeyInput, error) {
 		return in, fmt.Errorf("cred-keystore: name %q must match %s", in.Name, keyNamePattern)
 	}
 	switch in.Kind {
-	case KindGit, KindAI, KindAPI, KeyKindSite:
+	case KindGit, KindGitApp, KindAI, KindAPI, KeyKindSite:
 	case "":
-		return in, fmt.Errorf("cred-keystore: name %q needs a kind (git|ai|api|site)", in.Name)
+		return in, fmt.Errorf("cred-keystore: name %q needs a kind (git|git_app|ai|api|site)", in.Name)
 	default:
-		return in, fmt.Errorf("cred-keystore: name %q: unknown kind %q (git|ai|api|site)", in.Name, in.Kind)
+		return in, fmt.Errorf("cred-keystore: name %q: unknown kind %q (git|git_app|ai|api|site)", in.Name, in.Kind)
 	}
-	if err := checkKeySecret(in.Secret); err != nil {
+	if err := checkKeySecret(in.Kind, in.Secret); err != nil {
 		return in, fmt.Errorf("cred-keystore: name %q: %w", in.Name, err)
 	}
 	if in.RotateAfterDays < 0 {
@@ -478,12 +478,18 @@ func validateKeyInput(in KeyInput) (KeyInput, error) {
 // checkKeySecret rejects the shapes that would break a header or a URL: a
 // value with a newline cannot be injected and a value with whitespace padding
 // is a copy/paste bug worth surfacing at import time, not at request time.
-func checkKeySecret(secret string) error {
+func checkKeySecret(kind, secret string) error {
 	if secret == "" {
 		return fmt.Errorf("no secret value supplied")
 	}
 	if len(secret) > 64<<10 {
 		return fmt.Errorf("secret value is larger than 64 KiB")
+	}
+	if kind == KindGitApp {
+		if _, err := parseRSAPrivateKeyPEM(secret); err != nil {
+			return fmt.Errorf("invalid git_app RSA private key: %w", err)
+		}
+		return nil
 	}
 	if strings.ContainsAny(secret, "\r\n") {
 		return fmt.Errorf("secret value must be a single line")
@@ -506,7 +512,7 @@ func normalizePolicy(kind, name string, p KeyPolicy) (KeyPolicy, error) {
 	p.Hosts = normList(p.Hosts, false)
 	p.Models = normList(p.Models, false)
 	switch kind {
-	case KindGit:
+	case KindGit, KindGitApp:
 		if len(p.Ops) == 0 {
 			p.Ops = []string{OpFetch, OpPush}
 		}
@@ -677,15 +683,15 @@ func (k *KeyStore) Put(actor string, in KeyInput, replace bool) (*KeyEntry, erro
 // save; there is no history of credential values on disk by design.
 func (k *KeyStore) Rotate(actor, name, newSecret string) (*KeyEntry, error) {
 	name = strings.TrimSpace(name)
-	if err := checkKeySecret(newSecret); err != nil {
-		return nil, fmt.Errorf("cred-keystore: name %q: %w", name, err)
-	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	actor = defaultKeyActor(actor)
 	rec, ok := k.recs[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrKeyNotFound, name)
+	}
+	if err := checkKeySecret(rec.Kind, newSecret); err != nil {
+		return nil, fmt.Errorf("cred-keystore: name %q: %w", name, err)
 	}
 	prev := *rec
 	rec.Version++
@@ -883,7 +889,7 @@ func (k *KeyStore) CheckGrant(name, kind, repo string, g Grant) error {
 		return &Denial{Code: CodeTokenExpired, Entry: name, Op: "issue",
 			Hint: "keystore entry passed its expiry; rotate it before issuing"}
 	}
-	if kind != "" && entryKind != kind {
+	if kind != "" && entryKind != kind && !(entryKind == KindGitApp && kind == KindGit) {
 		return fmt.Errorf("cred-keystore: entry %s is a %s credential, capability is %s", name, entryKind, kind)
 	}
 	if entryKind == KeyKindSite {
@@ -893,7 +899,7 @@ func (k *KeyStore) CheckGrant(name, kind, repo string, g Grant) error {
 		return fmt.Errorf("cred-keystore: grant entry %q does not match %s", g.Entry, name)
 	}
 	switch entryKind {
-	case KindGit:
+	case KindGit, KindGitApp:
 		for _, op := range g.Ops {
 			if !containsOp(entry.Policy.Ops, op) {
 				return &Denial{Code: CodeOpNotAuthorized, Entry: name, Op: op,
@@ -1295,6 +1301,12 @@ func fmtExpiry(t time.Time) string {
 // single-line rule as import. It exists so the CLI can read stdin without ever
 // putting a value in argv.
 func ReadKeySecretFrom(r io.Reader) (string, error) {
+	return ReadKeySecretFromKind(r, KindGit)
+}
+
+// ReadKeySecretFromKind reads a secret for the given kind. "auto" defers kind
+// validation to the keystore (used by rotate where the kind is already stored).
+func ReadKeySecretFromKind(r io.Reader, kind string) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, 64<<10+1))
 	if err != nil {
 		return "", fmt.Errorf("cred-keystore: read secret: %w", err)
@@ -1303,7 +1315,13 @@ func ReadKeySecretFrom(r io.Reader) (string, error) {
 		return "", fmt.Errorf("cred-keystore: secret value is larger than 64 KiB")
 	}
 	v := strings.TrimRight(string(raw), "\r\n")
-	return v, checkKeySecret(v)
+	if v == "" {
+		return "", fmt.Errorf("no secret value supplied")
+	}
+	if kind == "auto" {
+		return v, nil
+	}
+	return v, checkKeySecret(kind, v)
 }
 
 // FormatExpiry renders an entry expiry for the CLI and the dash: "never" for

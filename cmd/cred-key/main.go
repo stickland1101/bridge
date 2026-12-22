@@ -150,13 +150,13 @@ func cmdInitKey(args []string) error {
 
 // readSecret reads the value from -in FILE or from stdin. It refuses a TTY:
 // an interactive paste would land in the terminal scrollback.
-func readSecret(in string) (string, error) {
+func readSecret(in, kind string) (string, error) {
 	if in != "" && in != "-" {
 		raw, _, err := credbroker.ReadStagedFile(in)
 		if err != nil {
 			return "", err
 		}
-		return credbroker.ReadKeySecretFrom(strings.NewReader(string(raw)))
+		return credbroker.ReadKeySecretFromKind(strings.NewReader(string(raw)), kind)
 	}
 	fi, err := os.Stdin.Stat()
 	if err != nil {
@@ -165,7 +165,7 @@ func readSecret(in string) (string, error) {
 	if fi.Mode()&os.ModeCharDevice != 0 {
 		return "", fmt.Errorf("refusing to read a secret from a terminal; pipe it in or use -in FILE")
 	}
-	return credbroker.ReadKeySecretFrom(os.Stdin)
+	return credbroker.ReadKeySecretFromKind(os.Stdin, kind)
 }
 
 func parseExpiry(s string) (time.Time, error) {
@@ -198,7 +198,7 @@ func cmdImport(args []string, replace bool) error {
 	in := &credbroker.KeyInput{}
 	var ops, repos, refs, hosts, models stringList
 	fs.StringVar(&in.Name, "name", "", "entry name (e.g. git/github, ai/openai, api/stripe, site/example)")
-	fs.StringVar(&in.Kind, "kind", "", "git|ai|api|site")
+	fs.StringVar(&in.Kind, "kind", "", "git|git_app|ai|api|site")
 	fs.StringVar(&in.Username, "username", "", "git basic-auth user or site account name")
 	fs.StringVar(&in.Upstream, "upstream", "", "upstream base URL (default https://<host> from the source)")
 	fs.Var(&ops, "ops", "allowed operations: git fetch,push / api HTTP methods / ai chat,models")
@@ -220,7 +220,7 @@ func cmdImport(args []string, replace bool) error {
 	in.ExpiresAt = t
 	in.RotateAfterDays = *rotate
 
-	secret, err := readSecret(*secretIn)
+	secret, err := readSecret(*secretIn, in.Kind)
 	if err != nil {
 		return err
 	}
@@ -247,7 +247,7 @@ func cmdRotate(args []string) error {
 	if *name == "" {
 		return fmt.Errorf("-name is required")
 	}
-	secret, err := readSecret(*in)
+	secret, err := readSecret(*in, "auto")
 	if err != nil {
 		return err
 	}

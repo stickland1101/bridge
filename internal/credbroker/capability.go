@@ -33,6 +33,10 @@ const (
 	// bound to (host, path prefix, method) and injects the upstream's own
 	// authentication headers. The lane never holds the upstream credential.
 	KindAPI = "api"
+	// KindGitApp is a git credential whose value is a GitHub App private key.
+	// The broker signs an App JWT and mints short-lived installation tokens; it
+	// is never injected as a static secret and requires direct_git+keystore.
+	KindGitApp = "git_app"
 )
 
 // Token prefixes. The prefix is a routing hint for the relays and for humans;

@@ -105,6 +105,11 @@ func main() {
 		srv.EnableLeaseBootstrap()
 		log.Printf("cred-broker: lease-bootstrap issuance enabled (admin socket only)")
 	}
+	if cfg.DirectGit {
+		// Opt-in GitHub App direct-mint plane; default off.
+		srv.EnableDirectGit()
+		log.Printf("cred-broker: direct git mint plane enabled (fetch/read lane tokens; push/write broker-internal)")
+	}
 	if cfg.CapabilityOnly {
 		// Stage8: every capability must be bound to a lease; an unbound
 		// /v1/capability request is refused instead of minting a token that
