@@ -723,7 +723,7 @@
       ]
     },
     "reconciler-owner": {
-      "container_hash": "5e353c5870a24fdc9e94ef7be7ebd63e410c50b574996a7e4a38305da549c9ad",
+      "container_hash": "cea988b0ffb4744b5d5dfa9b05df49cdc9c95659e125bd72cd67f4633f63b656",
       "container_name": "bridge-reconciler-owner",
       "default_enabled": true,
       "definition": {
@@ -734,6 +734,8 @@
           "/usr/local/bin/entrypoint-reconciler-owner.sh"
         ],
         "environment": {
+          "BRIDGE_BRANCH_METRICS": "${BRIDGE_BRANCH_METRICS:-1}",
+          "BRIDGE_BRANCH_METRICS_ROOT": "${BRIDGE_BRANCH_METRICS_ROOT:-/work}",
           "BRIDGE_DB": "${BRIDGE_RECONCILER_DB:-/home/bridge/.local/state/bridge/bridge.db}",
           "BRIDGE_DISPATCH_LEDGER": "${BRIDGE_RECONCILER_DISPATCH_LEDGER:-/home/bridge/.local/state/bridge/dispatches.jsonl}",
           "BRIDGE_LANE_INBOX": "${BRIDGE_RECONCILER_INBOX:-/home/bridge/.local/state/bridge/lane-inbox}",
@@ -780,11 +782,14 @@
         "user": "1000:1000",
         "volumes": [
           "/home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw",
-          "/home/collin/.local/share/codeg:/home/bridge/.local/share/codeg:ro"
+          "/home/collin/.local/share/codeg:/home/bridge/.local/share/codeg:ro",
+          "/work:/work:ro"
         ]
       },
       "env_files": [],
       "environment_keys": [
+        "BRIDGE_BRANCH_METRICS",
+        "BRIDGE_BRANCH_METRICS_ROOT",
         "BRIDGE_DB",
         "BRIDGE_DISPATCH_LEDGER",
         "BRIDGE_LANE_INBOX",
@@ -806,7 +811,8 @@
       "service": "reconciler-owner",
       "volumes": [
         "/home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw",
-        "/home/collin/.local/share/codeg:/home/bridge/.local/share/codeg:ro"
+        "/home/collin/.local/share/codeg:/home/bridge/.local/share/codeg:ro",
+        "/work:/work:ro"
       ]
     },
     "relay": {
