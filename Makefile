@@ -22,6 +22,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	lint vuln dist specs sec-check test-lane-notify test-lane-image test-control-image test-transcript-retention \
 	test-session-backups-retention test-session-archive-retention test-disk-watermark-governor test-image-retention \
 	test-disk-retention test-disk-retention-cron test-disk-retention-wiring \
+	test-session-git-next \
 	test-disk-retention-apply-gate test-retention-apply-r2 test-retention-enable-r2 \
 	disk-retention-cron-install disk-retention-cron-check \
 	disk-retention-cron-apply-install disk-retention-cron-apply-check \
@@ -110,6 +111,10 @@ test-disk-watermark-governor:
 # 统一分级保留策略：policy JSON 单一真相源、dry-run 清单、归档校验后删原、备份、session-git 已合判定、cap/lock/escape。
 test-disk-retention:
 	python3 deploy/test_disk_retention.py
+
+# session-git next slice: source-gone age/size gates, dry-run counts, escape, real-row evidence.
+test-session-git-next:
+	python3 deploy/test_session_git_next_acceptance.py
 
 # 统一保留 cron 安装器：默认 dry-run、幂等/原子覆盖、漂移检查、部署脚本接线。
 test-disk-retention-cron:

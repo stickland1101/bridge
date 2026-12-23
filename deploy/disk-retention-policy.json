@@ -84,6 +84,9 @@
     "history_max_bytes": 67108864,
     "settled_after_hours": 24,
     "latest_max_age_hours": 72,
+    "source_gone_after_hours": 168,
+    "source_gone_keep_per_session": 1,
+    "session_max_age_hours": 720,
     "integration_refs": [
       "refs/remotes/origin/main",
       "refs/remotes/origin/beta",
@@ -92,8 +95,8 @@
       "refs/remotes/origin/master",
       "refs/heads/master"
     ],
-    "metric": "newest-first contiguous history capped by count (8) and apparent bytes (64MiB default; newest snapshot always kept; 0 disables byte cap)",
-    "in_flight": "recent snapshot, dirty worktree, missing repo/head, or branch not verifiably merged/pushed; uncertain is kept"
+    "metric": "newest-first contiguous history capped by count (8) and apparent bytes (64MiB default; newest snapshot always kept; 0 disables byte cap); when every recorded repo path is gone (executor lease reclaimed) history beyond the newest source_gone_keep_per_session is reclaimable after source_gone_after_hours, and a whole session after session_max_age_hours",
+    "in_flight": "recent snapshot, dirty worktree, missing repo/head, branch not verifiably merged/pushed, or source-gone snapshot inside its age grace; uncertain is kept"
   },
   "lane_inbox": {
     "root": "~/.local/state/bridge/lane-inbox",
