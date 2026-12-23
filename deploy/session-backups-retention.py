@@ -50,6 +50,7 @@ Exit codes: 0 ok (including dry-run), 2 bad --root / usage,
 3 --apply refused because the settled-session migration gate is closed.
 """
 import argparse
+import importlib.util
 import os
 import re
 import shutil
@@ -257,7 +258,10 @@ def _one_line(summary, deleted_paths):
             "deleted=%d would_delete=%d deleted_by_age=%d "
             "deleted_by_count=%d deleted_by_bytes=%d skipped=%d "
             "deleted_bytes=%d remaining_bytes=%d max_count=%d "
-            "max_age_hours=%g max_total_bytes=%d deleted_paths=%s"
+            "max_age_hours=%g max_total_bytes=%d archived=%d "
+            "archive_failed=%d archive_blobs_new=%d archive_bytes_new=%d "
+            "archive_gc_deleted=%d archive_gc_blobs_deleted=%d "
+            "archive_gc_bytes=%d deleted_paths=%s"
             % (summary["mode"], summary["root"], summary["gate"],
                summary["gate_reason"], summary["backups"],
                summary["kept"], summary["deleted"], summary["would_delete"],
@@ -265,8 +269,27 @@ def _one_line(summary, deleted_paths):
                summary["deleted_by_bytes"], summary["skipped"],
                summary["deleted_bytes"], summary["remaining_bytes"],
                summary["max_count"], summary["max_age_hours"],
-               summary["max_total_bytes"],
+               summary["max_total_bytes"], summary.get("archived", 0),
+               summary.get("archive_failed", 0),
+               summary.get("archive_blobs_new", 0),
+               summary.get("archive_bytes_new", 0),
+               summary.get("archive_gc_deleted", 0),
+               summary.get("archive_gc_blobs_deleted", 0),
+               summary.get("archive_gc_bytes", 0),
                ",".join(deleted_paths) if deleted_paths else "-"))
+
+
+def _load_archive_module():
+    """Load the sibling zstd archive tool (filename has dashes)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "session-backups-archive.py")
+    spec = importlib.util.spec_from_file_location(
+        "bridge_session_backups_archive", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load %s" % path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def plan(root, cfg, now=None, gate_path=None):
@@ -295,6 +318,13 @@ def plan(root, cfg, now=None, gate_path=None):
         "max_count": cfg.max_count,
         "max_age_hours": cfg.max_age_hours,
         "max_total_bytes": cfg.max_total_bytes,
+        "archived": 0,
+        "archive_failed": 0,
+        "archive_blobs_new": 0,
+        "archive_bytes_new": 0,
+        "archive_gc_deleted": 0,
+        "archive_gc_blobs_deleted": 0,
+        "archive_gc_bytes": 0,
     }
     real_root = os.path.realpath(root)
     records = []
@@ -394,8 +424,13 @@ def plan(root, cfg, now=None, gate_path=None):
             "planned": planned, "live": live}
 
 
-def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
+def run(root, cfg, apply=False, out=print, now=None, gate_path=None,
+        archive_root=None, archive_level=None, archive_gc=False,
+        archive_cfg=None):
     now = time.time() if now is None else now
+    archive_mod = None
+    if archive_root:
+        archive_mod = _load_archive_module()
     p = plan(root, cfg, now=now, gate_path=gate_path)
     summary = p["summary"]
     summary["mode"] = "apply" if apply else "dry-run"
@@ -418,20 +453,34 @@ def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
         if reason not in ("age", "count", "bytes"):
             # details reason text is age=.../count>.../bytes>...; normalize
             reason = rec["reason"]
-        summary["deleted_by_" + reason] += 1
         if not apply:
+            summary["deleted_by_" + reason] += 1
             deleted_paths.append(rec["path"])
             deleted_set.add(rec["path"])
             continue
         if not _safe_candidate(real_root, rec["path"], rec):
             summary["skipped"] += 1
             continue
+        if archive_mod is not None:
+            # Fail closed: never delete a snapshot that was not archived.
+            try:
+                asum = archive_mod.archive_snapshot(
+                    rec["path"], archive_root, level=archive_level)
+            except Exception:
+                summary["archive_failed"] += 1
+                summary["skipped"] += 1
+                continue
+            summary["archived"] += 1
+            summary["archive_blobs_new"] += int(asum.get("blobs_new", 0))
+            summary["archive_bytes_new"] += int(
+                asum.get("blob_bytes_new", 0))
         try:
             shutil.rmtree(rec["path"])
             _fsync_dir(real_root)
         except OSError:
             summary["skipped"] += 1
             continue
+        summary["deleted_by_" + reason] += 1
         summary["deleted"] += 1
         summary["deleted_bytes"] += rec["size"]
         deleted_paths.append(rec["path"])
@@ -445,6 +494,19 @@ def run(root, cfg, apply=False, out=print, now=None, gate_path=None):
         remaining = [r for r in records if r["path"] not in deleted_set]
         summary["kept"] = len(remaining)
         summary["remaining_bytes"] = sum(r["size"] for r in remaining)
+        if archive_mod is not None and archive_gc:
+            try:
+                gsum = archive_mod.gc(archive_root, apply=True,
+                                      out=lambda _line: None,
+                                      **(archive_cfg or {}))
+                summary["archive_gc_deleted"] = int(
+                    gsum.get("deleted", 0))
+                summary["archive_gc_blobs_deleted"] = int(
+                    gsum.get("blobs_deleted", 0))
+                summary["archive_gc_bytes"] = int(
+                    gsum.get("blob_bytes_deleted", 0))
+            except Exception:
+                summary["archive_gc_failed"] = 1
     out(_one_line(summary, deleted_paths))
     return summary
 
@@ -470,6 +532,20 @@ def main(argv=None, out=print):
     parser.add_argument("--apply", action="store_true",
                         help="actually delete snapshots (default dry-run; "
                              "requires open migration gate)")
+    parser.add_argument(
+        "--archive-root", default=os.environ.get(
+            "BRIDGE_SESSION_BACKUPS_ARCHIVE_ROOT"),
+        help="incremental zstd archive root; when set, --apply archives "
+             "each snapshot before deleting it and keeps it on archive "
+             "failure (env BRIDGE_SESSION_BACKUPS_ARCHIVE_ROOT)")
+    parser.add_argument("--archive-level", default=None,
+                        help="zstd level 1-19 for archived snapshots")
+    parser.add_argument("--archive-gc", action="store_true",
+                        help="after apply, expire archived snapshots by "
+                             "archive retention (count/age/bytes)")
+    parser.add_argument("--archive-max-count", default=None)
+    parser.add_argument("--archive-max-age-hours", default=None)
+    parser.add_argument("--archive-max-total-bytes", default=None)
     args = parser.parse_args(argv)
 
     cfg = resolve_config(args.max_count, args.max_age_hours,
@@ -482,8 +558,18 @@ def main(argv=None, out=print):
         print("refusing bad --root: %r (must be an existing directory, "
               "not / or a symlink)" % root, file=sys.stderr)
         return 2
+    archive_cfg = {}
+    if args.archive_max_count is not None:
+        archive_cfg["max_count"] = int(args.archive_max_count)
+    if args.archive_max_age_hours is not None:
+        archive_cfg["max_age_hours"] = float(args.archive_max_age_hours)
+    if args.archive_max_total_bytes is not None:
+        archive_cfg["max_total_bytes"] = int(args.archive_max_total_bytes)
     summary = run(root, cfg, apply=args.apply, out=out,
-                  gate_path=args.migration_gate)
+                  gate_path=args.migration_gate,
+                  archive_root=args.archive_root,
+                  archive_level=args.archive_level,
+                  archive_gc=args.archive_gc, archive_cfg=archive_cfg)
     if args.apply and summary.get("gate") != "open":
         print("refusing --apply: settled-session migration gate closed (%s); "
               "no snapshots deleted. After confirming settled sessions are "

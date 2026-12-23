@@ -20,7 +20,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	docker-build docker-relay docker-executor docker-lane docker-control \
 	docker-smoke docker-smoke-lane docker-smoke-control-cred \
 	lint vuln dist specs sec-check test-lane-notify test-lane-image test-control-image test-transcript-retention \
-	test-session-backups-retention test-session-archive-retention test-disk-watermark-governor test-image-retention \
+	test-session-backups-retention test-session-backups-archive test-session-archive-retention test-disk-watermark-governor test-image-retention \
 	test-disk-retention test-disk-retention-cron test-disk-retention-wiring \
 	test-disk-retention-apply-gate test-retention-apply-r2 test-retention-enable-r2 \
 	disk-retention-cron-install disk-retention-cron-check \
@@ -98,6 +98,11 @@ test-transcript-retention:
 # session-backups 保留治理：限份数/限龄/总字节、迁移门 fail-closed、dry-run 零写、只删根内目录、单行日志。
 test-session-backups-retention:
 	python3 deploy/test_session_backups_retention.py
+
+# session-backups zstd 增量归档：zstd frame/无 gzip/体积小于 gzip、跨快照 blob 复用、
+# 恢复校验、retention 出口 gc、坏 blob/穿越拒绝、逃生开关、与保留治理接线。
+test-session-backups-archive:
+	python3 deploy/test_session_backups_archive.py
 
 # 会话归档保留（ACP+.pi）：14d 默认/7d 强保护/在飞跳过/gzip+索引/逃生开关。
 test-session-archive-retention:

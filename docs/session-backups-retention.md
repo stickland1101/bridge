@@ -14,6 +14,11 @@ The control-plane snapshot writer is outside this repository:
 `bridge` therefore ships an independent governor in
 `deploy/session-backups-retention.py`; it does not modify colab-lab.
 
+Incremental zstd archiving + restore + archive retention exit live in
+`deploy/session-backups-archive.py` (see `docs/session-backups-archive.md`);
+the governor can archive each snapshot before deleting it with
+`--archive-root DIR` and expire archives with `--archive-gc`.
+
 ## Policy
 
 - Default limits: max **3** snapshots (2026-12-22 metric correction from 6; delete-one-add-one keeps the newest 3), max age **24h**, max total **1 GiB**
