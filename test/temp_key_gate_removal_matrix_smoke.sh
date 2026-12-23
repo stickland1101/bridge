@@ -34,6 +34,12 @@ class H(BaseHTTPRequestHandler):
 HTTPServer(('127.0.0.1',18994),H).serve_forever()
 PY
 python3 "$D/upstream.py" & UP=$!
+# The mock upstream must be listening before the first add probes it; a
+# connection-refused probe would make the add request fail with HTTP 500.
+for _ in $(seq 1 100); do
+  curl -s -o /dev/null http://127.0.0.1:18994/ && break
+  sleep 0.05
+done
 trap 'kill ${DASH:-} $UP 2>/dev/null || true; wait 2>/dev/null || true' EXIT
 
 start_dash() {
