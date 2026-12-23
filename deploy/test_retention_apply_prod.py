@@ -10,6 +10,7 @@ Covers the lane deliverables that were not pinned by existing unit tests:
   * enable package: install.sh --enable --apply renders the active apply cron
     line with ack + heartbeat, while default --enable stays dry-run.
 """
+import fcntl
 import gzip
 import hashlib
 import json
@@ -520,6 +521,196 @@ else:
         self.assertEqual(self.idx.read_bytes(), idx_before)
         for p in (self.evidence, self.lock, self.state, self.heartbeat):
             self.assertFalse(p.exists(), "refused apply wrote %s" % p)
+
+    def install_apply_cron(self, target, log):
+        proc = subprocess.run(
+            ["bash", str(INSTALLER), "--enable", "--apply",
+             "--apply-ack", ACK, "--cron-file", str(target),
+             "--log", str(log), "--no-smoke"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_wrapper_rollback_stops_apply_and_preserves_open_watermark_alert(self):
+        cron = self.tmp / "cron-apply"
+        log = self.tmp / "disk-retention.log"
+        self.install_apply_cron(cron, log)
+        self.assertIn("--apply", cron.read_text(encoding="utf-8"))
+
+        lane = self.lane_inbox / "disk-watermark-alerts"
+        lane.mkdir(parents=True)
+        alert = lane / "1-blocked-20261223T000000Z.json"
+        alert.write_text(json.dumps({
+            "v": 1, "lane_id": "disk-watermark-alerts",
+            "external_id": "disk-retention", "seq": 1, "kind": "blocked",
+            "marker": "DISK-WATERMARK-CRITICAL-ALERT",
+            "ts": "2026-12-23T00:00:00Z", "summary": "critical fixture",
+        }) + "\n", encoding="utf-8")
+        alert_before = alert.read_bytes()
+        tree_before = tree_digest(self.tree)
+        idx_before = self.idx.read_bytes()
+
+        proc, ev = self.run_wrapper(
+            "--rollback", "--cron-file", str(cron), "--log", str(log),
+            "--evidence", str(self.evidence))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(cron.exists(), "rollback must stop the apply schedule")
+        s = last_event(ev, "summary")
+        self.assertEqual(s.get("mode"), "rollback")
+        self.assertEqual(s.get("writes"), 0)
+        self.assertEqual(s.get("reclaimed_bytes"), 0)
+        doc = json.loads(self.evidence.read_text(encoding="utf-8"))
+        self.assertEqual(doc.get("schema"), "retention-rollback-evidence/v1")
+        self.assertEqual(doc["disable"]["rc"], 0)
+        self.assertEqual(doc.get("active_apply_lines"), [])
+        self.assertTrue(doc.get("quiescent"))
+        # Rollback must not close or rewrite the still-open watermark alert.
+        self.assertEqual(alert.read_bytes(), alert_before)
+        self.assertEqual([p.name for p in lane.iterdir()], [alert.name])
+        self.assertEqual(tree_digest(self.tree), tree_before)
+        self.assertEqual(self.idx.read_bytes(), idx_before)
+
+        # Idempotent second rollback: nothing installed is still success.
+        ev2 = self.tmp / "evidence-rollback-2.json"
+        proc, ev = self.run_wrapper(
+            "--rollback", "--cron-file", str(cron), "--log", str(log),
+            "--evidence", str(ev2))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        doc2 = json.loads(ev2.read_text(encoding="utf-8"))
+        self.assertEqual(doc2["disable"]["rc"], 0)
+        self.assertTrue(doc2.get("quiescent"))
+
+    def test_wrapper_rollback_to_dry_run_keeps_only_safe_preview(self):
+        cron = self.tmp / "cron-apply"
+        log = self.tmp / "disk-retention.log"
+        self.install_apply_cron(cron, log)
+
+        proc, ev = self.run_wrapper(
+            "--rollback", "--rollback-to-dry-run",
+            "--cron-file", str(cron), "--log", str(log),
+            "--evidence", str(self.evidence))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(cron.exists(), "dry-run preview should be restored")
+        active = [line for line in cron.read_text(encoding="utf-8").splitlines()
+                  if line.strip() and not line.lstrip().startswith("#")
+                  and "--apply" in line.split()]
+        self.assertEqual(active, [], "rollback-to-dry-run must not leave --apply")
+        chk = subprocess.run(
+            ["bash", str(INSTALLER), "--check", "--cron-file", str(cron),
+             "--log", str(log), "--no-smoke"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            check=False)
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        doc = json.loads(self.evidence.read_text(encoding="utf-8"))
+        self.assertEqual(doc.get("active_apply_lines"), [])
+        self.assertTrue(doc.get("quiescent"))
+
+    def test_wrapper_rollback_refuses_active_modes_zero_writes(self):
+        cron = self.tmp / "cron-apply"
+        log = self.tmp / "disk-retention.log"
+        self.install_apply_cron(cron, log)
+        before = cron.read_bytes()
+        for i, extra in enumerate((["--apply", "--apply-ack", ACK],
+                                   ["--install-schedule"], ["--converge"])):
+            ev = self.tmp / ("evidence-refused-%d.json" % i)
+            proc, events = self.run_wrapper(
+                "--rollback", *extra, "--cron-file", str(cron),
+                "--log", str(log), "--evidence", str(ev))
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertFalse(ev.exists(), "refused rollback wrote evidence")
+            self.assertEqual(cron.read_bytes(), before)
+            self.assertEqual(last_event(events, "summary").get("rollback"),
+                             "refused")
+
+    def test_wrapper_rollback_reports_nonquiescent_when_apply_lock_held(self):
+        cron = self.tmp / "cron-apply"
+        log = self.tmp / "disk-retention.log"
+        self.install_apply_cron(cron, log)
+        fd = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        proc, ev = self.run_wrapper(
+            "--rollback", "--cron-file", str(cron), "--log", str(log),
+            "--evidence", str(self.evidence))
+        self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+        self.assertFalse(cron.exists(), "schedule must still be stopped")
+        doc = json.loads(self.evidence.read_text(encoding="utf-8"))
+        self.assertTrue(doc["lock"]["held"])
+        self.assertFalse(doc.get("quiescent"))
+
+    def test_wrapper_rollback_installer_failure_is_loud_and_evidence_kept(self):
+        # A directory at the managed cron path makes install.sh --disable fail.
+        target = self.tmp / "cron-is-a-dir"
+        target.mkdir()
+        proc, ev = self.run_wrapper(
+            "--rollback", "--cron-file", str(target),
+            "--log", str(self.tmp / "disk-retention.log"),
+            "--evidence", str(self.evidence))
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        doc = json.loads(self.evidence.read_text(encoding="utf-8"))
+        self.assertNotEqual(doc["disable"]["rc"], 0)
+        self.assertFalse(doc.get("quiescent"))
+        self.assertEqual(last_event(ev, "summary").get("rollback"), "failed")
+
+    def test_wrapper_rollback_systemd_disables_timer_and_removes_units(self):
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        calls = self.tmp / "systemctl.log"
+        fake = bindir / "systemctl"
+        fake.write_text("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\nexit 0\n"
+                        % calls, encoding="utf-8")
+        os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
+        sd = self.tmp / "systemd"
+        log = self.tmp / "disk-retention.log"
+        inst = subprocess.run(
+            ["bash", str(INSTALLER), "--enable", "--apply",
+             "--apply-ack", ACK, "--systemd-dir", str(sd),
+             "--log", str(log), "--no-smoke"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            check=False)
+        self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
+        self.assertTrue((sd / "bridge-disk-retention.service").exists())
+        env = {"PATH": str(bindir) + os.pathsep + self.base_env.get("PATH", "")}
+
+        proc, ev = self.run_wrapper(
+            "--rollback", "--systemd-dir", str(sd), "--log", str(log),
+            "--evidence", str(self.evidence), env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse((sd / "bridge-disk-retention.service").exists())
+        self.assertFalse((sd / "bridge-disk-retention.timer").exists())
+        logged = calls.read_text(encoding="utf-8")
+        self.assertIn("--user disable --now bridge-disk-retention.timer", logged)
+        self.assertIn("--user daemon-reload", logged)
+        doc = json.loads(self.evidence.read_text(encoding="utf-8"))
+        self.assertEqual(doc["systemctl"]["disable"]["rc"], 0)
+        self.assertTrue(doc.get("quiescent"))
+
+    def test_wrapper_rollback_systemd_disable_failure_is_loud(self):
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        fake = bindir / "systemctl"
+        fake.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
+        sd = self.tmp / "systemd"
+        log = self.tmp / "disk-retention.log"
+        inst = subprocess.run(
+            ["bash", str(INSTALLER), "--enable", "--apply",
+             "--apply-ack", ACK, "--systemd-dir", str(sd),
+             "--log", str(log), "--no-smoke"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            check=False)
+        self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
+        env = {"PATH": str(bindir) + os.pathsep + self.base_env.get("PATH", "")}
+
+        proc, ev = self.run_wrapper(
+            "--rollback", "--systemd-dir", str(sd), "--log", str(log),
+            "--evidence", str(self.evidence), env=env)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        doc = json.loads(self.evidence.read_text(encoding="utf-8"))
+        self.assertEqual(doc["systemctl"]["disable"]["rc"], 1)
+        self.assertEqual(doc["rollback"]["status"], "failed")
+        self.assertEqual(last_event(ev, "summary").get("rollback"), "failed")
 
     def test_wrapper_image_escape_skips_image_delete_only(self):
         bindir, docker_log = self.install_fake_docker()

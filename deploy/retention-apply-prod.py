@@ -16,6 +16,7 @@ image retention tool (deploy/image-retention.py) so an operator/cron run:
     writers via deploy/retention-converge.sh.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -32,6 +33,9 @@ DEFAULT_POLICY = os.path.join(HERE, "disk-retention-policy.json")
 DEFAULT_ACK_ENV = "BRIDGE_DISK_RETENTION_APPLY_ACK"
 DEFAULT_DISK_ESCAPE_ENV = "BRIDGE_DISK_RETENTION_DISABLED"
 WRAPPER_ESCAPE_ENV = "BRIDGE_RETENTION_APPLY_DISABLED"
+DEFAULT_CRON_FILE = "/etc/cron.d/bridge-disk-retention"
+SYSTEMD_UNITS = ("bridge-disk-retention.service",
+                 "bridge-disk-retention.timer")
 
 
 def _truthy(raw):
@@ -232,6 +236,187 @@ def _file_sha256(path):
         return None
 
 
+def _file_identity(path):
+    """Small stable identity for quiescence evidence (never file contents)."""
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return {"path": path, "exists": True,
+                "mtime_ns": st.st_mtime_ns, "size": st.st_size}
+    except OSError:
+        return {"path": path, "exists": False}
+
+
+def _lock_held(path):
+    """True when an apply currently holds the retention flock."""
+    if not path:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return "unknown"
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+    finally:
+        os.close(fd)
+
+
+def _active_apply_lines(kind, target):
+    """Non-comment schedule lines that would still request a real apply."""
+    paths = ([target] if kind == "cron" else
+             [os.path.join(target, u) for u in SYSTEMD_UNITS])
+    lines, errors = [], []
+    for path in paths:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if "--apply" in line.split():
+                        lines.append(line)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            errors.append("%s: %s" % (path, exc))
+    return lines, errors
+
+
+def _rollback(args, out):
+    """Stop the managed writer, prove quiescence; never run retention.
+
+    This is the enable-gate rollback path, not another destructive mode:
+    no disk/image child is started and no retained data is touched.  The
+    still-open watermark alert is deliberately left alone so rollback cannot
+    mask a critical disk condition with a false recovery event.
+    """
+    conflicts = [flag for flag, on in (
+        ("--apply", args.apply),
+        ("--install-schedule", args.install_schedule),
+        ("--converge", args.converge),
+        ("--image-inventory", args.image_inventory is not None)) if on]
+    if conflicts:
+        _emit(out, "error", error="rollback-conflict", flags=conflicts)
+        _emit(out, "summary", wrapper="retention-apply-prod",
+              mode="rollback", rollback="refused", halted=True, writes=0,
+              reclaimed_bytes=0, conflicts=conflicts)
+        return 2
+
+    kind = "systemd" if args.systemd_dir else "cron"
+    target = args.systemd_dir if kind == "systemd" \
+        else (args.cron_file or DEFAULT_CRON_FILE)
+    unit_present = kind == "systemd" and any(
+        os.path.exists(os.path.join(target, u)) for u in SYSTEMD_UNITS)
+    heartbeat_before = _file_identity(args.heartbeat)
+    evidence = {
+        "schema": "retention-rollback-evidence/v1",
+        "generated_at": int(time.time()),
+        "mode": "rollback",
+        "target": target,
+        "target_kind": kind,
+        "to_dry_run": bool(args.rollback_to_dry_run),
+        "policy": args.config,
+        "heartbeat": {"before": heartbeat_before},
+        "steps": [],
+    }
+
+    cmd = ["bash", INSTALLER, "--disable", "--policy", args.config]
+    if args.cron_file is not None:
+        cmd += ["--cron-file", args.cron_file]
+    if args.systemd_dir is not None:
+        cmd += ["--systemd-dir", args.systemd_dir]
+    if args.log is not None:
+        cmd += ["--log", args.log]
+    rc, so, se = _run(cmd)
+    evidence["disable"] = {"rc": rc, "tail": (so + se).strip()[-600:]}
+    evidence["steps"].append({"name": "disable", "rc": rc})
+
+    systemctl = {"attempted": False, "disable": {"rc": None},
+                 "daemon_reload": {"rc": None}}
+    if kind == "systemd" and unit_present and not args.no_systemctl:
+        systemctl["attempted"] = True
+        s_rc, s_out, s_err = _run(
+            ["systemctl", "--user", "disable", "--now",
+             "bridge-disk-retention.timer"])
+        systemctl["disable"] = {"rc": s_rc,
+                                "tail": (s_out + s_err).strip()[-400:]}
+        evidence["steps"].append({"name": "systemctl-disable",
+                                  "rc": s_rc})
+        d_rc, d_out, d_err = _run(["systemctl", "--user", "daemon-reload"])
+        systemctl["daemon_reload"] = {
+            "rc": d_rc, "tail": (d_out + d_err).strip()[-400:]}
+        evidence["steps"].append({"name": "systemctl-daemon-reload",
+                                  "rc": d_rc})
+    evidence["systemctl"] = systemctl
+
+    reinstall_rc = None
+    if args.rollback_to_dry_run and rc == 0:
+        cmd = ["bash", INSTALLER, "--enable", "--policy", args.config]
+        if args.cron_file is not None:
+            cmd += ["--cron-file", args.cron_file]
+        if args.systemd_dir is not None:
+            cmd += ["--systemd-dir", args.systemd_dir]
+        if args.log is not None:
+            cmd += ["--log", args.log]
+        if args.heartbeat is not None:
+            cmd += ["--heartbeat", args.heartbeat]
+        reinstall_rc, r_out, r_err = _run(cmd)
+        evidence["dry_run_reinstall"] = {
+            "rc": reinstall_rc, "tail": (r_out + r_err).strip()[-600:]}
+        evidence["steps"].append({"name": "dry-run-reinstall",
+                                  "rc": reinstall_rc})
+
+    active, errors = _active_apply_lines(kind, target)
+    held = _lock_held(args.lock)
+    heartbeat_after = _file_identity(args.heartbeat)
+    heartbeat_changed = (heartbeat_before is not None
+                         and heartbeat_before != heartbeat_after)
+    evidence["active_apply_lines"] = active
+    evidence["verification_errors"] = errors
+    evidence["lock"] = {"path": args.lock, "held": held}
+    evidence["heartbeat"]["after"] = heartbeat_after
+    evidence["heartbeat"]["changed"] = heartbeat_changed
+    quiescent = (not active and not errors and held not in (True, "unknown")
+                 and not heartbeat_changed)
+    evidence["quiescent"] = quiescent
+
+    failed = (rc != 0 or (reinstall_rc is not None and reinstall_rc != 0)
+              or systemctl["disable"]["rc"] not in (None, 0)
+              or systemctl["daemon_reload"]["rc"] not in (None, 0))
+    if failed:
+        status, final_rc = "failed", (rc or reinstall_rc
+                                     or systemctl["disable"]["rc"]
+                                     or systemctl["daemon_reload"]["rc"] or 1)
+    elif not quiescent:
+        status, final_rc = "not-quiescent", 3
+    else:
+        status, final_rc = "ok", 0
+    evidence["rollback"] = {"rc": final_rc, "status": status}
+
+    if args.evidence:
+        try:
+            _write_evidence(args.evidence, evidence)
+        except OSError as exc:
+            _emit(out, "error", error="evidence-write-failed:%s" % exc)
+            if final_rc == 0:
+                final_rc = 1
+    _emit(out, "summary", wrapper="retention-apply-prod", mode="rollback",
+          rollback=status, halted=final_rc != 0, writes=0,
+          reclaimed_bytes=0, target=target, target_kind=kind,
+          active_apply_lines=len(active), quiescent=quiescent,
+          evidence=args.evidence)
+    return final_rc
+
+
 def main(argv=None, out=print):
     parser = argparse.ArgumentParser(
         description="Retention apply/enable wrapper: dry-run by default, "
@@ -273,7 +458,19 @@ def main(argv=None, out=print):
     parser.add_argument("--systemd-dir", default=None)
     parser.add_argument("--log", default=None)
     parser.add_argument("--converge", action="store_true")
+    parser.add_argument("--rollback", action="store_true")
+    parser.add_argument("--rollback-to-dry-run", action="store_true")
+    parser.add_argument("--no-systemctl", action="store_true")
     args = parser.parse_args(argv)
+
+    if args.rollback or args.rollback_to_dry_run:
+        if args.rollback_to_dry_run and not args.rollback:
+            _emit(out, "error", error="rollback-to-dry-run-requires-rollback")
+            _emit(out, "summary", wrapper="retention-apply-prod",
+                  mode="rollback", rollback="refused", halted=True,
+                  writes=0, reclaimed_bytes=0)
+            return 2
+        return _rollback(args, out)
 
     policy = _load_policy(args.config)
     escape_on = _escape_on(policy, args)

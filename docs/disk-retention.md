@@ -135,7 +135,11 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
   state/heartbeat/evidence，不启动子进程/不调用 docker）；每次运行记录 `df` 前后可用字节、
   disk/image 子命令 summary 与各步 rc 到 0600 原子 evidence JSON；`--install-schedule` 经
   `install.sh` 安装（默认 dry-run 行；`--apply` 才渲染带 ack+heartbeat 的活跃 apply 行），
-  `--converge` 调 `retention-converge.sh` 退役旧双写手。
+  `--converge` 调 `retention-converge.sh` 退役旧双写手；`--rollback` 只停受管调度
+  （cron 文件或 systemd units，unit 存在时同时 `systemctl --user disable --now`），校验无活跃
+  `--apply` 行、apply flock 未被占用、heartbeat 未变化后写 0600 evidence（rc=3 表示已停写但
+  未证明静默），`--rollback-to-dry-run` 再装回无 `--apply` 的预览行，`--no-systemctl` 仅用于
+  非 owner 的自定义 unit 目录；rollback 不运行 retention、不写水位恢复事件。
 - **旧双写手收敛**：`deploy/retention-converge.sh` 幂等停用旧
   `bridge-session-archive-retention.timer`、`bridge-session-backups-retention.timer`、
   `bridge-disk-watermark-governor.timer`、`bridge-transcript-retention.timer`，移除对应
@@ -199,7 +203,9 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
    日志无 `apply-failed`/错误/不一致，并跑第二轮验证接近幂等（无新候选时
    `reclaimed_bytes=0`）；出现任何异常立即设 `BRIDGE_DISK_RETENTION_DISABLED=1`（或
    `--disabled`）全停零写入（`escape=on`、`halted=true`），并在 ≤24h 内回滚到 dry-run
-   （`install.sh --enable` 不带 `--apply`）。2026-12-28 为 hard expiry：届时必须已完成
+   （`install.sh --enable` 不带 `--apply`，或 `retention-apply-prod.py --rollback
+   --rollback-to-dry-run --cron-file …` / `--systemd-dir …` 停止调度并留下 evidence）。
+   rollback 后仍保留已打开的 critical 告警事件，不得用假 `done` 掩盖磁盘水位。2026-12-28 为 hard expiry：届时必须已完成
    切流或删除 cron/units，禁止开放式 shadow。
 
 ## 5. 生产启用序列与预期回收估算方法
