@@ -145,6 +145,16 @@ var requiredSchemaTables = []schemaTableRequirement{
 			"isolate_reason", "consecutive_failures", "quality_failures",
 			"last_failure_at_ms", "retire_at_ms", "created_at_ms", "updated_at_ms"},
 	},
+	{
+		MigrationID: "20261223170324_ibx_sched_shadow",
+		Name:        "ibx_shadow_candidates",
+		Columns:     []string{"candidate_id", "provider", "backend", "source", "runtime_kind", "lease_id", "cred_ref", "registered_at_ms", "exit_at_ms", "applied", "state", "conclusion", "concluded_at_ms", "reason"},
+	},
+	{
+		MigrationID: "20261223170324_ibx_sched_shadow",
+		Name:        "ibx_shadow_usage",
+		Columns:     []string{"candidate_id", "observed_at_ms", "sessions", "max_sessions", "cpu_cores", "mem_total_mb", "mem_avail_mb", "load1", "lease_remaining_s", "decision", "applied"},
+	},
 }
 
 var requiredSchemaIndexes = []schemaIndexRequirement{
@@ -188,6 +198,8 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{MigrationID: "20261222192632_channel_probe_ticker", Name: "idx_channel_probe_ticks_created"},
 	{MigrationID: "20261222192632_channel_probe_ticker", Name: "idx_channel_probe_results_channel"},
 	{MigrationID: "20261222185341_temp_key_pool", Name: "idx_temp_key_pool_updated"},
+	{MigrationID: "20261223170324_ibx_sched_shadow", Name: "idx_ibx_shadow_candidates_state"},
+	{MigrationID: "20261223170324_ibx_sched_shadow", Name: "idx_ibx_shadow_usage_candidate"},
 }
 
 type schemaQueryer interface {

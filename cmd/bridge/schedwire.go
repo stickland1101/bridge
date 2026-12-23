@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/stickland1101/bridge/internal/bridgedb"
 	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/executor"
 	"github.com/stickland1101/bridge/internal/router"
@@ -145,7 +147,68 @@ func buildSchedCandidates(ctx context.Context, rt *router.Router, agent string, 
 		}
 		out = append(out, c)
 	}
+	if dbPath := ibxShadowDBFromEnv(); dbPath != "" {
+		observeIBXShadow(ctx, dbPath, out, now)
+	}
 	return out
+}
+
+// InstaBox scheduler shadow is opt-in and fail-open. With BRIDGE_IBX_SHADOW
+// unset/0 the dispatch path is byte-for-byte unchanged; when enabled, rows are
+// written with applied=false and no candidate is mutated.
+const (
+	ibxShadowEnv   = "BRIDGE_IBX_SHADOW"
+	ibxShadowDBEnv = "BRIDGE_IBX_SHADOW_DB"
+)
+
+func ibxShadowDBFromEnv() string {
+	v := strings.TrimSpace(os.Getenv(ibxShadowEnv))
+	if v == "" || v == "0" || strings.EqualFold(v, "false") || strings.EqualFold(v, "off") {
+		return ""
+	}
+	if db := strings.TrimSpace(os.Getenv(ibxShadowDBEnv)); db != "" {
+		return db
+	}
+	return bridgedb.DefaultPath()
+}
+
+// observeIBXShadow registers InstaBox candidates and meters their usage in
+// the shadow ledger. Any DB error is dropped on purpose: the shadow must
+// never block or change a scheduling decision.
+func observeIBXShadow(ctx context.Context, dbPath string, cands []sched.Candidate, now time.Time) {
+	n := 0
+	for _, c := range cands {
+		if c.IsInstaBox() {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	store, err := bridgedb.Open(ctx, bridgedb.Options{Path: dbPath, Role: "sched-ibx-shadow"})
+	if err != nil {
+		return
+	}
+	defer store.Close()
+	for _, c := range cands {
+		cand, usage, ok := sched.IBXShadowFromCandidate(c, now)
+		if !ok || cand.Validate() != nil || usage.Validate() != nil {
+			continue
+		}
+		if _, err := store.RegisterIBXShadowCandidate(ctx, bridgedb.IBXShadowCandidate{
+			CandidateID: cand.CandidateID, Provider: cand.Provider, Backend: cand.Backend,
+			Source: cand.Source, RuntimeKind: cand.RuntimeKind, LeaseID: cand.LeaseID,
+			CredRef: cand.CredRef, RegisteredAtMS: now.UnixMilli(), ExitAtMS: sched.IBXExitAt().UnixMilli(),
+		}); err != nil {
+			continue
+		}
+		_ = store.RecordIBXShadowUsage(ctx, bridgedb.IBXShadowUsage{
+			CandidateID: usage.CandidateID, ObservedAtMS: usage.ObservedAt.UnixMilli(),
+			Sessions: usage.Sessions, MaxSessions: usage.MaxSessions, CPUCores: usage.CPUCores,
+			MemTotalMB: usage.MemTotalMB, MemAvailMB: usage.MemAvailMB, Load1: usage.Load1,
+			LeaseRemainingS: usage.LeaseRemainingS, Decision: usage.Decision,
+		})
+	}
 }
 
 // executorTierMap 从 executors/*.json 读执行端档位（name -> tier）。

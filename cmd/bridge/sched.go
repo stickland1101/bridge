@@ -43,12 +43,16 @@ func normalizeSchedKey(k string) string {
 //	bridge sched drain <backend>   排空：停止接新会话（-for 30m -reason ...）
 //	bridge sched resume <backend>  取消排空
 func cmdSched(args []string) {
-	const usage = "用法: bridge sched status|policy|leases|affinity|colab|why <key>|clear <key>|forget <key>|gc|drain <backend>|resume <backend>|reap [-dry-run] [-min-age 300s] [-scope wrapper|tree] [-watch] [-config PATH]|close-zombies [-apply] [-stalled-min-age 6h] [-sample-window 30s]"
+	const usage = "用法: bridge sched status|policy|leases|affinity|colab|why <key>|clear <key>|forget <key>|gc|drain <backend>|resume <backend>|reap [-dry-run] [-min-age 300s] [-scope wrapper|tree] [-watch] [-config PATH]|close-zombies [-apply] [-stalled-min-age 6h] [-sample-window 30s]|ibx-shadow register|record|status|exit"
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 	sub := args[0]
+	if sub == "ibx-shadow" {
+		cmdSchedIBXShadow(args[1:])
+		return
+	}
 	if sub == "reap" {
 		cmdSchedReap(args[1:])
 		return
