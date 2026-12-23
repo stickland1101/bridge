@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -59,6 +60,9 @@ type GitRelay struct {
 	cacheMu   sync.Mutex
 	cacheDirs map[string]string
 	fetchMu   sync.Mutex
+	// mirror is the optional per-repository bare mirror (CRED_MIRROR). Nil
+	// keeps the relay on the byte-for-byte upstream proxy path.
+	mirror *GitMirror
 }
 
 // NewGitRelay builds the relay over a capability store and a set of entries.
@@ -86,6 +90,30 @@ func NewGitRelay(store *Store, audit *AuditLog, entries map[string]Entry) *GitRe
 		gitBin:    bin,
 		cacheDirs: map[string]string{},
 	}
+}
+
+// EnableGitMirror attaches the broker-side mirror. It is explicit opt-in:
+// while it is not called (or Mode is off) every git exchange keeps the legacy
+// upstream proxy behaviour byte-for-byte.
+func (g *GitRelay) EnableGitMirror(cfg MirrorConfig) error {
+	m, err := NewGitMirror(cfg)
+	if err != nil {
+		return err
+	}
+	g.mirror = m
+	return nil
+}
+
+// SetMirrorLogger routes mirror disk/alarm messages into the broker log.
+func (g *GitRelay) SetMirrorLogger(f func(format string, args ...any)) {
+	if g.mirror != nil {
+		g.mirror.SetLogger(f)
+	}
+}
+
+// MirrorStatus snapshots mirror freshness/stale state for observability.
+func (g *GitRelay) MirrorStatus() []MirrorRepoStatus {
+	return g.mirror.Status()
 }
 
 type gitRoute struct {
@@ -167,6 +195,7 @@ func (g *GitRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// One post-transfer row per authorized exchange carries the byte
 	// baseline. The pre-transfer allow row above stays fail-closed and
 	// byte-free; aggregation is scoped to Event=traffic.git.
+	var mnote *mirrorNote
 	defer func() {
 		ev := eventFor(cap)
 		ev.Event = "traffic.git"
@@ -179,6 +208,14 @@ func (g *GitRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ev.Result = "error"
 		}
 		ev.Detail = fmt.Sprintf("repo=%s endpoint=%s status=%d", rt.repo, rt.tail, cw.status)
+		if mnote != nil {
+			// Shadow mode does not serve, so the response bytes this exchange
+			// pulled from upstream are exactly what the mirror would have saved.
+			if mnote.State == "shadow_hit" {
+				mnote.WouldSave = cw.n
+			}
+			ev.Detail += " " + mnote.detail()
+		}
 		if cr != nil {
 			ev.BytesIn = cr.n
 		}
@@ -226,6 +263,12 @@ func (g *GitRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.deny(w, cap, d, r)
 			return
 		}
+		if served, note := g.tryMirror(w, r, rt, body); note != nil {
+			mnote = note
+			if served {
+				return
+			}
+		}
 		g.forward(w, r, rt, body)
 	}
 }
@@ -270,7 +313,25 @@ func (g *GitRelay) handleReceivePack(w http.ResponseWriter, r *http.Request, rt 
 		g.deny(w, cap, d, r)
 		return
 	}
-	g.forward(w, r, rt, body)
+	// The mirror never serves receive-pack, but a successful push changes
+	// what it must advertise. Invalidate before forwarding (a concurrent
+	// clone must not keep serving the pre-push head) and again after the
+	// receipt, then write through in the background: the push response is
+	// never delayed by the mirror refresh.
+	mkey := ""
+	if g.mirror != nil && g.mirror.Mode() != MirrorOff {
+		mkey = mirrorKey(rt.entryName, rt.repo)
+		g.mirror.MarkStale(mkey)
+	}
+	status := g.forward(w, r, rt, body)
+	if mkey != "" {
+		g.mirror.MarkStale(mkey)
+		if status == http.StatusOK {
+			if env, err := g.upstreamGitEnv(rt); err == nil {
+				g.mirror.RefreshAsync(mkey, mirrorUpstream(rt.entry, rt.repoEsc), env)
+			}
+		}
+	}
 }
 
 // route splits /v1/git/<entry>/<owner>/<repo>.git/<tail>. The entry may be
@@ -344,8 +405,10 @@ func (g *GitRelay) route(r *http.Request) (*gitRoute, *Denial) {
 }
 
 // forward performs the outbound request with the upstream credential injected.
-// The lane's Authorization (its capability token) is never forwarded.
-func (g *GitRelay) forward(w http.ResponseWriter, r *http.Request, rt *gitRoute, body []byte) {
+// The lane's Authorization (its capability token) is never forwarded. It
+// returns the upstream HTTP status (0 when nothing was received) so callers
+// like receive-pack can decide whether a write-through refresh is warranted.
+func (g *GitRelay) forward(w http.ResponseWriter, r *http.Request, rt *gitRoute, body []byte) int {
 	req, secret, err := g.upstreamRequest(r, rt, body)
 	if err != nil {
 		_ = g.audit.Write(Event{Actor: "lane", Event: "use.git", Entry: rt.entryName,
@@ -353,7 +416,7 @@ func (g *GitRelay) forward(w http.ResponseWriter, r *http.Request, rt *gitRoute,
 			Detail: "upstream credential unavailable"})
 		writeDenial(w, http.StatusBadGateway, &Denial{Code: "upstream-error", Entry: rt.entryName,
 			Op: rt.op, Hint: "upstream credential unavailable"})
-		return
+		return 0
 	}
 	_ = secret
 
@@ -364,12 +427,117 @@ func (g *GitRelay) forward(w http.ResponseWriter, r *http.Request, rt *gitRoute,
 			Detail: "upstream request failed"})
 		writeDenial(w, http.StatusBadGateway, &Denial{Code: "upstream-error", Entry: rt.entryName,
 			Op: rt.op, Hint: "upstream request failed"})
-		return
+		return 0
 	}
 	defer resp.Body.Close()
 	copyResponseHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+	return resp.StatusCode
+}
+
+// upstreamGitEnv is the credential environment for broker-spawned git
+// processes (ancestry checks and mirror fetches). The secret arrives through
+// the environment, never argv, so it cannot leak through ps.
+func (g *GitRelay) upstreamGitEnv(rt *gitRoute) ([]string, error) {
+	secret, err := rt.entry.Secret()
+	if err != nil {
+		return nil, err
+	}
+	user := rt.entry.Username
+	if user == "" {
+		user = "x-access-token"
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte(user + ":" + secret))
+	return append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ASKPASS=",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.extraHeader",
+		"GIT_CONFIG_VALUE_0=Authorization: Basic "+basic,
+	), nil
+}
+
+// tryMirror attempts to serve an upload-pack/info-refs exchange from the
+// broker mirror. served=false means the caller must proxy upstream; note is
+// always non-nil when the mirror was consulted so the traffic row can carry
+// cache_hit/upstream_bytes (UNKNOWN when unmeasured, never a silent 0).
+func (g *GitRelay) tryMirror(w http.ResponseWriter, r *http.Request, rt *gitRoute, body []byte) (served bool, note *mirrorNote) {
+	m := g.mirror
+	if m == nil || m.Mode() == MirrorOff {
+		return false, nil
+	}
+	if !m.Allowed(rt.repo) {
+		return false, &mirrorNote{State: "bypass", CacheHit: "UNKNOWN", UpstreamBytes: "UNKNOWN"}
+	}
+	key := mirrorKey(rt.entryName, rt.repo)
+	upstream := mirrorUpstream(rt.entry, rt.repoEsc)
+	env, err := g.upstreamGitEnv(rt)
+	if err != nil {
+		return false, &mirrorNote{State: "bypass", CacheHit: "UNKNOWN", UpstreamBytes: "UNKNOWN"}
+	}
+
+	if m.Mode() == MirrorShadow {
+		hit, fetched, ferr := m.ensure(r.Context(), key, upstream, env)
+		n := &mirrorNote{State: "shadow_miss", CacheHit: "false", UpstreamBytes: "UNKNOWN"}
+		if ferr == nil {
+			n.UpstreamBytes = strconv.FormatInt(fetched, 10)
+			if hit {
+				n.State, n.CacheHit = "shadow_hit", "true"
+			}
+		}
+		return false, n
+	}
+
+	hit, fetched, ferr := m.ensure(r.Context(), key, upstream, env)
+	n := &mirrorNote{State: "miss", CacheHit: "false", UpstreamBytes: strconv.FormatInt(fetched, 10)}
+	if ferr != nil {
+		if errors.Is(ferr, errMirrorDiskFull) {
+			n.State = "degraded"
+		} else {
+			n.State = "stale"
+		}
+		n.CacheHit, n.UpstreamBytes = "UNKNOWN", "UNKNOWN"
+		return false, n
+	}
+	if hit {
+		n.State, n.CacheHit = "hit", "true"
+	}
+
+	proto := r.Header.Get("Git-Protocol")
+	if rt.tail == "info/refs" {
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		w.Header().Set("Cache-Control", "no-cache")
+		if err := m.Advertise(r.Context(), key, proto, w); err != nil {
+			// Advertise buffers before writing, so a failing child leaves the
+			// response untouched and the upstream proxy can still answer.
+			m.logf("cred-broker: mirror advertise failed for %s: %v; proxying upstream", key, err)
+			n.State, n.CacheHit = "bypass", "false"
+			return false, n
+		}
+		return true, n
+	}
+
+	// A promisor/arbitrary-OID want that the mirror cannot resolve must go
+	// back to the upstream proxy, never become a bare upload-pack 400.
+	if missing, merr := m.WantsMissing(r.Context(), key, body); merr != nil || len(missing) > 0 {
+		n.State, n.CacheHit = "bypass", "false"
+		return false, n
+	}
+	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+	w.Header().Set("Cache-Control", "no-cache")
+	started, serr := m.UploadPack(r.Context(), key, proto, body, w)
+	if !started {
+		n.State, n.CacheHit = "bypass", "false"
+		return false, n
+	}
+	if serr != nil {
+		// The response is already committed; report the failure in the
+		// traffic row instead of attempting an impossible second reply.
+		n.UpstreamBytes = "UNKNOWN"
+	}
+	return true, n
 }
 
 // forwardAdvertise buffers the receive-pack advertisement, drops the thin-pack
@@ -576,23 +744,10 @@ func (g *GitRelay) checkAncestry(ctx context.Context, rt *gitRoute, cmds []pushC
 	ctx, cancel := context.WithTimeout(ctx, ancestryOverallTimeout)
 	defer cancel()
 
-	secret, err := rt.entry.Secret()
+	env, err := g.upstreamGitEnv(rt)
 	if err != nil {
 		return &Denial{Code: "upstream-error", Entry: rt.entryName, Op: OpPush, Hint: "upstream credential unavailable"}
 	}
-	user := rt.entry.Username
-	if user == "" {
-		user = "x-access-token"
-	}
-	basic := base64.StdEncoding.EncodeToString([]byte(user + ":" + secret))
-	env := append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ASKPASS=",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=http.extraHeader",
-		"GIT_CONFIG_VALUE_0=Authorization: Basic "+basic,
-	)
 	upstream := strings.TrimSuffix(rt.entry.Upstream, "/") + "/" + rt.repoEsc
 
 	// Phase 0: tip OIDs only (ls-remote, no object transfer). A scratch

@@ -94,6 +94,31 @@ func main() {
 
 	entries := cfg.EntryMap()
 	srv := credbroker.NewServer(store, audit, entries)
+	// Broker-side mirror (CRED_MIRROR): env overrides config, default off.
+	// It only ever serves upload-pack; pushes keep the upstream ref policy.
+	mirrorMode := strings.TrimSpace(os.Getenv("CRED_MIRROR"))
+	if mirrorMode == "" {
+		mirrorMode = cfg.Mirror
+	}
+	if mirrorMode != "" && strings.ToLower(mirrorMode) != "off" {
+		mirrorDir := cfg.MirrorDir
+		if mirrorDir == "" {
+			mirrorDir = filepath.Join(cfg.StateDir, "git-mirror")
+		}
+		if err := srv.Git.EnableGitMirror(credbroker.MirrorConfig{
+			Mode:      mirrorMode,
+			Dir:       mirrorDir,
+			TTL:       time.Duration(cfg.MirrorTTLSeconds) * time.Second,
+			MaxBytes:  cfg.MirrorMaxBytes,
+			Retention: time.Duration(cfg.MirrorRetentionSeconds) * time.Second,
+			Repos:     cfg.MirrorRepos,
+		}); err != nil {
+			log.Printf("cred-broker: git mirror: %v", err)
+			os.Exit(2)
+		}
+		srv.Git.SetMirrorLogger(log.Printf)
+		log.Printf("cred-broker: git mirror enabled mode=%s dir=%s", mirrorMode, mirrorDir)
+	}
 	if cfg.BundlePush {
 		// Stage5 banner: the bundle-push plane is opt-in and logged so an
 		// operator can see exactly which broker has it open.

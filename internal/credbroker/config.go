@@ -269,6 +269,27 @@ type Config struct {
 	// empty in production (https://api.github.com); only a loopback/private
 	// test fixture should set it.
 	DirectFetchAPIBase string `json:"direct_fetch_api_base,omitempty"`
+
+	// Mirror selects the broker-side per-repository mirror (gitmirror.go)
+	// for the closed-set repositories: "off" (default), "shadow" (refresh
+	// and meter only, still proxy upstream) or "on" (serve upload-pack from
+	// the mirror). CRED_MIRROR overrides it at process start. receive-pack is
+	// never mirrored: pushes keep the upstream + ref-policy path and only
+	// invalidate the mirror.
+	Mirror string `json:"mirror,omitempty"`
+	// MirrorDir overrides the mirror root (default StateDir/git-mirror).
+	MirrorDir string `json:"mirror_dir,omitempty"`
+	// MirrorTTLSeconds is the freshness window; an expired repository is
+	// refreshed once per singleflight and concurrent requests wait on it.
+	MirrorTTLSeconds int `json:"mirror_ttl_seconds,omitempty"`
+	// MirrorMaxBytes caps the whole mirror root. Over the cap the relay
+	// degrades to the direct upstream proxy instead of filling the disk.
+	MirrorMaxBytes int64 `json:"mirror_max_bytes,omitempty"`
+	// MirrorRetentionSeconds drops mirror repositories unused for that long.
+	MirrorRetentionSeconds int `json:"mirror_retention_seconds,omitempty"`
+	// MirrorRepos overrides the closed set (repo names without .git). Empty
+	// means the production five-repository set.
+	MirrorRepos []string `json:"mirror_repos,omitempty"`
 }
 
 // KeyRefs returns the distinct, trimmed keystore entry names this config
@@ -379,6 +400,19 @@ func (c *Config) Validate() error {
 			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf("cred-broker: direct_fetch_api_base must be an http(s) URL without credentials, query or fragment")
 		}
+	}
+	if c.Mirror != "" {
+		mode := normalizeMirrorMode(c.Mirror)
+		if mode == "" {
+			return fmt.Errorf("cred-broker: unknown mirror mode %q (want off, shadow or on)", c.Mirror)
+		}
+		c.Mirror = mode
+	}
+	if c.MirrorDir != "" && !filepath.IsAbs(c.MirrorDir) {
+		return fmt.Errorf("cred-broker: mirror_dir must be absolute")
+	}
+	if c.MirrorTTLSeconds < 0 || c.MirrorMaxBytes < 0 || c.MirrorRetentionSeconds < 0 {
+		return fmt.Errorf("cred-broker: mirror_ttl_seconds, mirror_max_bytes and mirror_retention_seconds must not be negative")
 	}
 	if c.DirectMint {
 		if !c.Keystore {

@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -149,20 +152,21 @@ func TestTokenFromRequest(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 type e2e struct {
-	t       *testing.T
-	gitBin  string
-	root    string // upstream project root (contains owner/demo.git)
-	bare    string
-	relay   *httptest.Server
-	upstrm  *httptest.Server
-	store   *Store
-	server  *Server
-	audit   *AuditLog
-	auditFn string
-	token   string
-	cap     *Capability
-	env     []string
-	url     string
+	t         *testing.T
+	gitBin    string
+	root      string // upstream project root (contains owner/demo.git)
+	bare      string
+	relay     *httptest.Server
+	upstrm    *httptest.Server
+	store     *Store
+	server    *Server
+	audit     *AuditLog
+	auditFn   string
+	token     string
+	cap       *Capability
+	env       []string
+	url       string
+	upFetches int32
 }
 
 func requireGit(t *testing.T) string {
@@ -272,7 +276,18 @@ func newE2E(t *testing.T, grants []Grant) *e2e {
 			"HOME=" + filepath.Join(tmp, "home"),
 		},
 	}
-	e.upstrm = httptest.NewServer(h)
+	e.upstrm = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
+			// Count fetch commands (not the cheap ls-refs/ls-remote POSTs):
+			// that is the "upstream fetch 次数" the mirror must collapse.
+			b, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			if bytes.Contains(b, []byte("command=fetch")) {
+				atomic.AddInt32(&e.upFetches, 1)
+			}
+		}
+		h.ServeHTTP(w, r)
+	}))
 	t.Cleanup(e.upstrm.Close)
 
 	const upstreamSecret = "upstream-secret-value-1234567890"
