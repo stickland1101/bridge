@@ -30,13 +30,20 @@ func TestTempKeyGateSweepDoesNotReprojectIsolatedSibling(t *testing.T) {
 	mutateTempKeyRow(t, c, "iso", func(row *bridgedb.TempKeyPoolEntry) {
 		row.ProbeStatus, row.ConsecutiveFailures = "auth_disabled", 1
 	})
+	// Isolate in its own sweep: the fixture must not depend on the map
+	// iteration order of two decisions in one tick.
+	if errs := c.tempKeyGateSweep(context.Background()); len(errs) != 0 {
+		t.Fatalf("isolation sweep errors = %v", errs)
+	}
+	if _, ok := readTempKeyModels(t, modelsPath)["temp-key-iso"]; ok {
+		t.Fatal("isolated key stayed in models.json")
+	}
 	mutateTempKeyRow(t, c, "exp", func(row *bridgedb.TempKeyPoolEntry) {
 		row.CreatedAtMS = time.Now().Add(-25 * time.Hour).UnixMilli()
 		row.ExpiresAtMS = time.Now().Add(-time.Hour).UnixMilli()
 	})
-
 	if errs := c.tempKeyGateSweep(context.Background()); len(errs) != 0 {
-		t.Fatalf("sweep errors = %v", errs)
+		t.Fatalf("removal sweep errors = %v", errs)
 	}
 	models := readTempKeyModels(t, modelsPath)
 	if _, ok := models["temp-key-exp"]; ok {
