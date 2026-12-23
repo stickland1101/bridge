@@ -2,6 +2,8 @@ package sessionclient
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -143,6 +145,30 @@ func TestExitCodeOfSources(t *testing.T) {
 		}
 		if n == nil || *n != tc.want {
 			t.Fatalf("%s: got %v want %d", tc.raw, n, tc.want)
+		}
+	}
+}
+
+// 灰度开关走配置文件热读：32KiB -> 16KiB -> 关闭，无需重启。
+func TestCapConfigFileHotValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tool-cap.json")
+	t.Setenv("BRIDGE_ACP_TOOL_RESULT_CONFIG", path)
+	cases := []struct {
+		body     string
+		max      int
+		disabled bool
+	}{
+		{`{"max_bytes":32768,"enabled":true}`, 32768, false},
+		{`{"max_bytes":16384,"enabled":true}`, 16384, false},
+		{`{"enabled":false}`, 16384, true},
+	}
+	for _, tc := range cases {
+		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := resultCapConfigFromEnv()
+		if cfg.MaxBytes != tc.max || cfg.Disabled != tc.disabled {
+			t.Fatalf("%s -> max=%d disabled=%v", tc.body, cfg.MaxBytes, cfg.Disabled)
 		}
 	}
 }
