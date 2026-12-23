@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -13,21 +14,31 @@ import (
 )
 
 type taskDBFlags struct {
-	db       string
-	lane     string
-	title    string
-	owner    string
-	token    string
-	epoch    int64
-	ttl      time.Duration
-	sla      time.Duration
-	to       string
-	reason   string
-	state    string
-	out      string
-	openOnly bool
-	jsonOut  bool
-	limit    int
+	db            string
+	lane          string
+	title         string
+	owner         string
+	token         string
+	epoch         int64
+	ttl           time.Duration
+	sla           time.Duration
+	to            string
+	reason        string
+	state         string
+	out           string
+	openOnly      bool
+	jsonOut       bool
+	limit         int
+	limitExplicit bool
+	category      string
+	priority      int64
+	readyAt       int64
+	dependsOn     string
+	blocked       bool
+	metadata      string
+	mode          string
+	key           string
+	since         int64
 }
 
 func openTasksDB(ctx context.Context, f taskDBFlags) (*bridgedb.Store, error) {
@@ -198,9 +209,14 @@ func runTasksDBSub(sub string, rest []string, f taskDBFlags) {
 		if f.sla > 0 {
 			slaDeadline = time.Now().Add(f.sla).UnixMilli()
 		}
+		meta, err := taskAdmissionMetadataJSON(f)
+		if err != nil {
+			taskExit(err)
+		}
 		task, err := st.CreateTask(ctx, bridgedb.TaskCreate{
 			TaskID: rest[0], Title: title, LaneID: strings.TrimSpace(f.lane),
 			Source: "bridge", SLADeadlineAt: slaDeadline,
+			State: strings.TrimSpace(f.state), MetadataJSON: meta,
 		})
 		if err != nil {
 			taskExit(err)
@@ -361,6 +377,98 @@ func runTasksDBSub(sub string, rest []string, f taskDBFlags) {
 		if !rec.OK {
 			os.Exit(1)
 		}
+	case "admit", "admission":
+		st, err := openTasksDB(ctx, f)
+		if err != nil {
+			taskExit(err)
+		}
+		defer st.Close()
+		key := strings.TrimSpace(f.key)
+		if key == "" {
+			if strings.TrimSpace(f.mode) == bridgedb.TaskAdmissionModeClaim {
+				taskExit(fmt.Errorf("claim 模式必须提供 -key（幂等/防双派）"))
+			}
+			key = fmt.Sprintf("shadow-%d", time.Now().UnixNano())
+		}
+		limit := f.limit
+		if !f.limitExplicit {
+			limit = 0
+		}
+		round, err := st.AdmitTasks(ctx, bridgedb.TaskAdmissionOptions{
+			Mode: f.mode, RoundKey: key, Owner: taskOwner(f), Limit: limit, TTL: f.ttl,
+		})
+		if err != nil {
+			taskExit(err)
+		}
+		if f.jsonOut {
+			writeJSON(os.Stdout, round)
+			return
+		}
+		fmt.Fprintf(os.Stdout, "round_id=%d key=%s mode=%s outcome=%s limit=%d selected=%d infra=%d claimed=%d replayed=%t hash=%s\n",
+			round.RoundID, round.RoundKey, round.Mode, round.Outcome, round.Limit, round.SelectedN, round.InfraN, round.ClaimedN, round.Replayed, round.RoundHash)
+		for _, d := range round.Decision.Selected {
+			extra := ""
+			if d.Token != "" {
+				extra = " token=" + d.Token
+			}
+			if d.Reason != "" {
+				extra += " reason=" + d.Reason
+			}
+			fmt.Fprintf(os.Stdout, "  rank=%d task_id=%s category=%s score=%d fence_epoch=%d claimed=%t owner=%s expires_at=%d%s\n",
+				d.Rank, d.TaskID, d.Category, d.Score, d.FenceEpoch, d.Claimed, d.ClaimOwner, d.ClaimExpiresAt, extra)
+		}
+	case "admit-log", "admission-log":
+		st, err := openTasksDB(ctx, f)
+		if err != nil {
+			taskExit(err)
+		}
+		defer st.Close()
+		rounds, err := st.ListTaskAdmissionRounds(ctx, f.limit)
+		if err != nil {
+			taskExit(err)
+		}
+		if f.jsonOut {
+			writeJSON(os.Stdout, rounds)
+			return
+		}
+		for _, r := range rounds {
+			fmt.Fprintf(os.Stdout, "round=%d key=%s mode=%s outcome=%s selected=%d infra=%d claimed=%d at=%s\n",
+				r.RoundID, r.RoundKey, r.Mode, r.Outcome, r.SelectedN, r.InfraN, r.ClaimedN, fmtTaskTime(r.CreatedAt))
+		}
+	case "admit-replay", "admission-replay":
+		st, err := openTasksDB(ctx, f)
+		if err != nil {
+			taskExit(err)
+		}
+		defer st.Close()
+		rep, err := st.ReplayTaskAdmission(ctx)
+		if err != nil {
+			taskExit(err)
+		}
+		if f.jsonOut {
+			writeJSON(os.Stdout, rep)
+		} else {
+			fmt.Fprintf(os.Stdout, "ok=%t rounds=%d claimed=%d errors=%v\n", rep.OK, rep.Rounds, rep.Claimed, rep.Errors)
+		}
+		if !rep.OK {
+			os.Exit(1)
+		}
+	case "admit-diff", "admission-diff":
+		st, err := openTasksDB(ctx, f)
+		if err != nil {
+			taskExit(err)
+		}
+		defer st.Close()
+		diff, err := st.DiffTaskAdmission(ctx, f.since)
+		if err != nil {
+			taskExit(err)
+		}
+		if f.jsonOut {
+			writeJSON(os.Stdout, diff)
+			return
+		}
+		fmt.Fprintf(os.Stdout, "agreement=%d admission_only=%v manual_only=%v epoch_mismatch=%v\n",
+			diff.Agreement, diff.AdmissionOnly, diff.ManualOnly, diff.EpochMismatch)
 	case "plan", "export":
 		st, err := openTasksDB(ctx, f)
 		if err != nil {
@@ -389,8 +497,46 @@ func runTasksDBSub(sub string, rest []string, f taskDBFlags) {
 		}
 		fmt.Fprint(os.Stdout, plan)
 	default:
-		taskExit(fmt.Errorf("未知 tasks db 子命令 %q（支持 list|show|events|snapshot|create|enqueue|claim|start|transition|settle|merge|deploy|canary|done|renew|reap|demote|reconcile|plan|export）", sub))
+		taskExit(fmt.Errorf("未知 tasks db 子命令 %q（支持 list|show|events|snapshot|create|enqueue|claim|start|transition|settle|merge|deploy|canary|done|renew|reap|demote|reconcile|plan|export|admit|admit-log|admit-replay|admit-diff）", sub))
 	}
+}
+
+func taskAdmissionMetadataJSON(f taskDBFlags) (string, error) {
+	m := map[string]any{}
+	if raw := strings.TrimSpace(f.metadata); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			return "", fmt.Errorf("metadata 不是 JSON object: %w", err)
+		}
+	}
+	if v := strings.TrimSpace(f.category); v != "" {
+		m["category"] = v
+	}
+	if f.priority != 0 {
+		m["priority"] = f.priority
+	}
+	if f.readyAt != 0 {
+		m["ready_at"] = f.readyAt
+	}
+	if v := strings.TrimSpace(f.dependsOn); v != "" {
+		deps := []string{}
+		for _, d := range strings.Split(v, ",") {
+			if d = strings.TrimSpace(d); d != "" {
+				deps = append(deps, d)
+			}
+		}
+		m["depends_on"] = deps
+	}
+	if f.blocked {
+		m["blocked"] = true
+	}
+	if len(m) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 func writeTaskEvents(w *os.File, events []bridgedb.TaskEvent) {

@@ -36,16 +36,29 @@ func cmdTasks(args []string) {
 	sla := fs.Duration("sla", 0, "新建任务 SLA deadline 时长（0=不设置）")
 	to := fs.String("to", "", "transition 目标状态 / demote 目标 background|attachment")
 	reason := fs.String("reason", "", "事件/降格原因")
-	state := fs.String("state", "", "list/plan 过滤状态")
+	state := fs.String("state", "", "list/plan 过滤状态 / create 初始状态")
 	out := fs.String("out", "", "plan 输出文件（空/- 为 stdout）")
 	openOnly := fs.Bool("open", false, "plan 只导出未 done 任务")
+	category := fs.String("category", "", "admission 类别 cred|infrastructure|project")
+	priority := fs.Int64("priority", 0, "admission 优先级（越大越先）")
+	readyAt := fs.Int64("ready-at", 0, "admission 就绪时间（unix ms，0=立即）")
+	dependsOn := fs.String("depends-on", "", "admission 依赖 task_id（逗号分隔，全部 done 才就绪）")
+	blocked := fs.Bool("blocked", false, "admission 标记 blocked")
+	metadata := fs.String("metadata", "", "create 额外 metadata JSON")
+	mode := fs.String("mode", "shadow", "admission 模式 shadow|claim")
+	key := fs.String("key", "", "admission round 幂等 key（claim 必填）")
+	since := fs.Int64("since", 0, "admission diff 起始 unix ms（0=全部）")
 	// 允许 flags 出现在子命令前后（tasks list -limit 2 与 tasks -limit 2 list）。
-	flagArgs, rest := splitFlags(args, "json", "open")
+	flagArgs, rest := splitFlags(args, "json", "open", "blocked")
 	fs.Parse(flagArgs)
 	dbExplicit := false
+	limitExplicit := false
 	fs.Visit(func(fl *flag.Flag) {
 		if fl.Name == "db" {
 			dbExplicit = true
+		}
+		if fl.Name == "limit" {
+			limitExplicit = true
 		}
 	})
 	sub := "list"
@@ -56,19 +69,23 @@ func cmdTasks(args []string) {
 	dbFlags := taskDBFlags{
 		db: *dbPath, lane: *lane, title: *title, owner: *owner, token: *token,
 		epoch: *epoch, ttl: *ttl, sla: *sla, to: *to, reason: *reason,
-		state: *state, out: *out, openOnly: *openOnly, jsonOut: *jsonOut, limit: *limit,
+		state: *state, out: *out, openOnly: *openOnly, jsonOut: *jsonOut, limit: *limit, limitExplicit: limitExplicit,
+		category: *category, priority: *priority, readyAt: *readyAt, dependsOn: *dependsOn,
+		blocked: *blocked, metadata: *metadata, mode: *mode, key: *key, since: *since,
 	}
 	dbActions := map[string]bool{
 		"state": true, "events": true, "snapshot": true, "create": true, "enqueue": true,
 		"claim": true, "start": true, "transition": true, "settle": true, "merge": true,
 		"deploy": true, "deployed": true, "canary": true, "done": true, "renew": true,
 		"reap": true, "demote": true, "reconcile": true, "plan": true, "export": true,
-		"export-plan": true,
+		"export-plan": true, "admit": true, "admission": true,
+		"admit-log": true, "admission-log": true, "admit-replay": true,
+		"admission-replay": true, "admit-diff": true, "admission-diff": true,
 	}
 	if sub == "db" || dbActions[sub] {
 		if sub == "db" {
 			if len(rest) == 0 {
-				fmt.Fprintln(os.Stderr, "用法: bridge tasks db <list|show|events|snapshot|create|enqueue|claim|start|transition|settle|merge|deploy|canary|done|renew|reap|demote|reconcile|plan|export> ...")
+				fmt.Fprintln(os.Stderr, "用法: bridge tasks db <list|show|events|snapshot|create|enqueue|claim|start|transition|settle|merge|deploy|canary|done|renew|reap|demote|reconcile|plan|export|admit|admit-log|admit-replay|admit-diff> ...")
 				os.Exit(2)
 			}
 			action := rest[0]
