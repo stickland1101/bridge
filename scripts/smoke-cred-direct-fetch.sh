@@ -26,7 +26,7 @@ mkdir -p "$T/state"
 # Fake key for smoke only (never the production App key); never print it.
 openssl genrsa -traditional 2048 2>/dev/null | base64 -w0 | "$T/cred-key" import -store "$T/state" -key-file "$T/master.key" -name git/bridge-cred-direct -kind git -username 'app:6345853/installation:196115378' -upstream https://github.com -ops fetch -repos stickland1101/bridge -in - >/dev/null
 cat > "$T/fake_github.py" <<'PY'
-import json, sys, time
+import json, os, sys, time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 port = int(sys.argv[1]); log = sys.argv[2]
 state = {'mints': 0, 'deletes': 0, 'mint_requests': []}
@@ -43,6 +43,11 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length', '0'))
         body = self.rfile.read(n).decode()
         if self.path == '/app/installations/196115378/access_tokens':
+            if os.path.exists(log + '.throttle'):
+                state['throttled'] = state.get('throttled', 0) + 1
+                self._log()
+                self.send_response(429); self.send_header('Retry-After','1'); self.send_header('Content-Length','0'); self.end_headers()
+                return
             state['mints'] += 1
             auth = self.headers.get('Authorization', '')
             state['mint_requests'].append({'body': json.loads(body), 'auth_is_bearer_jwt': auth.startswith('Bearer ey')})
@@ -91,6 +96,27 @@ done
 [ -S "$T/admin.sock" ] || { echo "no admin socket"; cat "$T/broker.log"; exit 8; }
 ISSUE=$(curl -sS --unix-socket "$T/admin.sock" -X POST http://localhost/v1/capability -H 'Content-Type: application/json' -d '{"lane":"lane-smoke-direct","repo":"stickland1101/bridge","ttl_s":120,"grants":[{"entry":"git/bridge-cred-direct","ops":["fetch"],"repos":["stickland1101/bridge"]}]}')
 CAP=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' <<<"$ISSUE")
+# Upstream throttle: GitHub 429 must cool the broker down instead of being
+# retried as a generic 502, and must not mint more tokens.
+touch "$T/fake_log.json.throttle"
+BODY0=$(curl -sS -w '\n%{http_code}' -X POST "http://127.0.0.1:$DP/v1/capability/direct-fetch" -H "Authorization: Bearer $CAP" -H 'Content-Type: application/json' -d '{"repo":"stickland1101/bridge"}')
+CODE0=$(tail -n1 <<<"$BODY0")
+RESP0=$(sed '$d' <<<"$BODY0")
+echo "smoke throttle http_code=$CODE0"
+BODY0B=$(curl -sS -w '\n%{http_code}' -X POST "http://127.0.0.1:$DP/v1/capability/direct-fetch" -H "Authorization: Bearer $CAP" -H 'Content-Type: application/json' -d '{"repo":"stickland1101/bridge"}')
+CODE0B=$(tail -n1 <<<"$BODY0B")
+echo "smoke throttle_cooldown http_code=$CODE0B"
+python3 - <<PY
+import json
+r=json.loads('''$RESP0''')
+assert r.get('code')=='quota-exceeded', r
+assert r.get('retry_after_s',0)>0, r
+fl=json.load(open('$T/fake_log.json'))
+assert fl.get('throttled')==1, fl
+assert fl['mints']==0, fl
+PY
+rm -f "$T/fake_log.json.throttle"
+sleep 1.2
 BODY=$(curl -sS -w '\n%{http_code}' -X POST "http://127.0.0.1:$DP/v1/capability/direct-fetch" -H "Authorization: Bearer $CAP" -H 'Content-Type: application/json' -d '{"repo":"stickland1101/bridge"}')
 CODE1=$(tail -n1 <<<"$BODY")
 RESP1=$(sed '$d' <<<"$BODY")
@@ -125,6 +151,7 @@ d=json.load(open('$T/revoked.json'))
 assert d.get('code')=='token-revoked', d
 fl=json.load(open('$T/fake_log.json'))
 assert fl['mints']==1, fl
+assert fl.get('throttled')==1, fl
 assert fl['deletes']==1, fl
 req=fl['mint_requests'][0]
 assert req['body']=={'repository_ids':[1463997650],'permissions':{'contents':'read','metadata':'read'}}, req
