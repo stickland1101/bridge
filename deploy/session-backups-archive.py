@@ -38,8 +38,10 @@ Exit codes: 0 ok (including dry-run/disabled), 2 bad arguments/root,
 3 archive integrity or restore verification failure.
 """
 import argparse
+import contextlib
 import ctypes
 import ctypes.util
+import fcntl
 import hashlib
 import json
 import os
@@ -282,6 +284,30 @@ def _load_json(path):
         return json.load(fh)
 
 
+@contextlib.contextmanager
+def _root_lock(root, exclusive=True):
+    """flock the archive root: archive/gc-apply serialize, readers share."""
+    path = os.path.join(root, ".lock")
+    if exclusive:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        mode = fcntl.LOCK_EX
+    else:
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except FileNotFoundError:
+            yield
+            return
+        mode = fcntl.LOCK_SH
+    try:
+        fcntl.flock(fd, mode)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def _manifest_path(root, name):
     return os.path.join(root, "snapshots", name + ".json")
 
@@ -467,7 +493,18 @@ def _store_blob(root, entry, file_path, level):
 # ---------------------------------------------------------------------------
 def archive_snapshot(snapshot_path, archive_root, level=DEFAULT_LEVEL,
                      now=None, index=True, disabled=False):
-    """Archive one snapshot dir incrementally. Returns a summary dict."""
+    """Archive one snapshot dir incrementally (flock-serialized)."""
+    if disabled:
+        return {"disabled": True, "snapshot": os.path.basename(
+            os.path.abspath(snapshot_path or "."))}
+    root = _check_archive_root(archive_root, create=True)
+    with _root_lock(root, exclusive=True):
+        return _archive_locked(snapshot_path, archive_root, level=level,
+                               now=now, index=index)
+
+
+def _archive_locked(snapshot_path, archive_root, level=DEFAULT_LEVEL,
+                    now=None, index=True, disabled=False):
     if disabled:
         return {"disabled": True, "snapshot": os.path.basename(
             os.path.abspath(snapshot_path or "."))}
@@ -794,7 +831,25 @@ def gc(archive_root, max_count=DEFAULT_MAX_COUNT,
        max_age_hours=DEFAULT_MAX_AGE_HOURS,
        max_total_bytes=DEFAULT_MAX_TOTAL_BYTES, apply=False, now=None,
        out=None, disabled=False):
-    """Retention exit for archive manifests + unreferenced blobs."""
+    """Retention exit for archive manifests + unreferenced blobs (locked)."""
+    missing = not os.path.exists(os.path.expanduser(archive_root or ""))
+    if disabled or missing:
+        return _gc_locked(archive_root, max_count=max_count,
+                          max_age_hours=max_age_hours,
+                          max_total_bytes=max_total_bytes, apply=apply,
+                          now=now, out=out, disabled=disabled)
+    root = _check_archive_root(archive_root)
+    with _root_lock(root, exclusive=bool(apply)):
+        return _gc_locked(archive_root, max_count=max_count,
+                          max_age_hours=max_age_hours,
+                          max_total_bytes=max_total_bytes, apply=apply,
+                          now=now, out=out, disabled=disabled)
+
+
+def _gc_locked(archive_root, max_count=DEFAULT_MAX_COUNT,
+               max_age_hours=DEFAULT_MAX_AGE_HOURS,
+               max_total_bytes=DEFAULT_MAX_TOTAL_BYTES, apply=False, now=None,
+               out=None, disabled=False):
     now = time.time() if now is None else now
     if not disabled and not os.path.exists(os.path.expanduser(
             archive_root or "")):

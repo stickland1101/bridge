@@ -303,6 +303,24 @@ class SessionBackupsArchiveTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertFalse(self.arch.exists())
 
+    def test_concurrent_archive_same_snapshot_is_safe(self):
+        files = {"f%d.jsonl" % i: _jsonl_payload("conc-%d" % i, rows=400)
+                 for i in range(4)}
+        snap = self.make_snapshot("20261223-131313", files)
+        procs = [subprocess.Popen(
+            [sys.executable, str(_SCRIPT), "archive", "--snapshot", str(snap),
+             "--archive-root", str(self.arch)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for _ in range(3)]
+        for proc in procs:
+            _out, err = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, err)
+        summary = self.mod.verify_archive(str(self.arch))
+        self.assertEqual(summary["errors"], [])
+        dest = self.base / "concurrent-restored"
+        self.mod.restore_snapshot(str(self.arch), "20261223-131313", str(dest))
+        self.assertEqual(self.snapshot_tree(dest), self.snapshot_tree(snap))
+
     # --- CLI smoke ----------------------------------------------------------
     def test_cli_archive_then_restore_smoke(self):
         snap = self.make_snapshot("20261223-090909",

@@ -33,6 +33,9 @@ comes from a real snapshot directory scan and unsupported inodes fail closed.
   rejected (`changed during archive`) instead of storing a torn archive.
 - Re-archiving the same snapshot name from the same source is idempotent
   (`already_archived=1`); the same name from a different source is refused.
+- `archive` and `gc --apply` take an exclusive `flock` on
+  `<archive-root>/.lock`, so concurrent writers serialize; `restore`/`verify`
+  take a shared lock when the lock file already exists.
 
 ## Restore and verification
 
