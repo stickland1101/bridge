@@ -2,25 +2,22 @@ package sessionclient
 
 // 工具结果回传面瘦身（隧道前）。
 //
-// 背景：relay/cloudflared 转录与工具回传突发 250-334MB/min。executor 上
-// acp-remote 的 stdout 会经隧道回传控制面/模型，工具结果（文件读、命令输出、
-// 图片 base64）是其中最大的一块。控制面侧已经做了落盘结算，本文件在回传
-// **之前**再做一次有界化：
+// 背景：relay/cloudflared 转录与工具回传突发 250-334MB/min。acp-remote 的
+// stdout 会经隧道回传控制面/模型，工具结果（文件读、命令输出、图片 base64）
+// 是其中最大的一块。控制面侧已经做了落盘结算，本文件在回传 **之前**再做一次
+// 有界化：
 //
-//   - 超过阈值的文本/图片工具结果：截断 + 摘要 + 落盘引用（原文完整写到
-//     会话临时目录，摘要里带 sha256 与路径，可回取）；
+//   - 超过阈值的文本/图片/JSON 工具结果：结构化截断（默认 16KiB，分工具
+//     cap），全文按 sha256 落到会话 artifact 目录，信封里带 artifact_id 与
+//     可读路径；详见 toolresult.go 与 toolartifact.go。
 //   - usage_update 高频小包：按“值变化 + 最小间隔”降频，首条、满额、回退
 //     （新 turn）必发，其余最多每 interval 一条。心跳（proto.TypeHeartbeat）
 //     不在这里，保持原节拍，判活信号不受影响。
 //
-// 解析失败、非目标类型一律不改写，绝不丢行。
+// 解析失败、非目标类型一律不改写，绝不丢行。未截断结果与今天逐字节相同。
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -30,14 +27,10 @@ import (
 )
 
 const (
-	// defaultToolResultMaxBytes 是单个工具结果回传的默认上限（64KiB）。
-	//
-	// 依据（2026-12-23 执行端 3 个真实会话转录抽样）：toolResult 占转录
-	// 72.5%（671KB/926KB），120 条工具结果里 6 条 ≥16KiB、1 条 ≥64KiB。
-	// 64KiB 已约等于 16K tokens，单条工具结果再大对模型收益递减；按此
-	// 默认值抽样中 119/120 条完全不受影响，只对最大的 1 条做截断+落盘。
-	// BRIDGE_ACP_TOOL_RESULT_MAX_BYTES 可覆盖。
-	defaultToolResultMaxBytes = 64 << 10
+	// defaultToolResultMaxBytes 是单个工具结果的默认上限（16KiB）。
+	// 分工具 cap 见 toolresult.go：grep/search/list 8KiB，read 带显式
+	// offset/limit/range 时 64KiB。BRIDGE_ACP_TOOL_RESULT_MAX_BYTES 可覆盖。
+	defaultToolResultMaxBytes = defaultToolResultBaseBytes
 	// defaultUsageMinInterval 是 usage_update 的最小回传间隔：1s。
 	// usage 是上下文占用表，不是判活信号；1s 足够 UI 平滑，又能把
 	// token 级更新压到每秒一条。BRIDGE_ACP_USAGE_MIN_INTERVAL 可覆盖。
@@ -49,20 +42,61 @@ const (
 // resultCapConfig 是回传瘦身的可调参数（零值取默认）。
 type resultCapConfig struct {
 	MaxBytes         int
+	SearchBytes      int
+	ReadBytes        int
+	ReadExemptBytes  int
+	HeadPercent      int
+	JSONMaxDepth     int
+	JSONMaxArray     int
+	JSONMaxString    int
+	ArtifactTTL      time.Duration
+	Disabled         bool // kill switch：true 时整行不改写
+	Hot              bool // true 时每条结果重新读 env/配置文件（热调）
 	SpoolDir         string
 	UsageMinInterval time.Duration
 	Now              func() time.Time
 }
 
-// resultCapConfigFromEnv 读取环境变量并补齐默认值。
+// resultCapConfigFromEnv 读取环境变量并补齐默认值。Hot=true 让调用方在同一个
+// 进程里热切 cap（32KB -> 16KB）或关掉（BRIDGE_ACP_TOOL_RESULT_CAP=off）。
 func resultCapConfigFromEnv() resultCapConfig {
 	cfg := resultCapConfig{
 		MaxBytes:         defaultToolResultMaxBytes,
+		SearchBytes:      defaultToolResultSearchBytes,
+		ReadBytes:        defaultToolResultReadBytes,
+		ReadExemptBytes:  defaultToolResultReadExemptBytes,
+		HeadPercent:      defaultToolResultHeadPercent,
+		JSONMaxDepth:     defaultToolJSONMaxDepth,
+		JSONMaxArray:     defaultToolJSONMaxArray,
+		JSONMaxString:    defaultToolJSONMaxString,
+		ArtifactTTL:      artifactTTLFromEnv(),
 		UsageMinInterval: defaultUsageMinInterval,
+		Hot:              true,
 	}
-	if v := strings.TrimSpace(os.Getenv("BRIDGE_ACP_TOOL_RESULT_MAX_BYTES")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.MaxBytes = n
+	if v := strings.TrimSpace(os.Getenv("BRIDGE_ACP_TOOL_RESULT_CAP")); v != "" {
+		switch strings.ToLower(v) {
+		case "off", "0", "false", "no", "disabled":
+			cfg.Disabled = true
+		}
+	}
+	for _, f := range []struct {
+		env string
+		dst *int
+	}{
+		{"BRIDGE_ACP_TOOL_RESULT_MAX_BYTES", &cfg.MaxBytes},
+		{"BRIDGE_ACP_TOOL_RESULT_SEARCH_BYTES", &cfg.SearchBytes},
+		{"BRIDGE_ACP_TOOL_RESULT_READ_BYTES", &cfg.ReadBytes},
+		{"BRIDGE_ACP_TOOL_RESULT_READ_EXEMPT_BYTES", &cfg.ReadExemptBytes},
+	} {
+		if v := strings.TrimSpace(os.Getenv(f.env)); v != "" {
+			if n, ok := parseByteSize(v); ok && n > 0 {
+				*f.dst = n
+			}
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("BRIDGE_ACP_TOOL_RESULT_HEAD_PERCENT")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n < 100 {
+			cfg.HeadPercent = n
 		}
 	}
 	if v := strings.TrimSpace(os.Getenv("BRIDGE_ACP_USAGE_MIN_INTERVAL")); v != "" {
@@ -71,12 +105,13 @@ func resultCapConfigFromEnv() resultCapConfig {
 		}
 	}
 	cfg.SpoolDir = defaultToolResultSpoolDir()
+	cfg = applyCapConfigFile(cfg)
 	return cfg
 }
 
-// defaultToolResultSpoolDir 选原文落盘目录：
+// defaultToolResultSpoolDir 选原文落盘根目录：
 // 显式 BRIDGE_ACP_TOOL_SPOOL_DIR > 会话专属临时目录（BRIDGE_SESSION_TMP，
-// 随租约清理）> 系统临时目录。
+// 随租约清理）> 系统临时目录。真正文件在 <root>/<session>/artifacts/。
 func defaultToolResultSpoolDir() string {
 	if v := strings.TrimSpace(os.Getenv("BRIDGE_ACP_TOOL_SPOOL_DIR")); v != "" {
 		return v
@@ -92,6 +127,18 @@ func (c resultCapConfig) withDefaults() resultCapConfig {
 	if c.MaxBytes <= 0 {
 		c.MaxBytes = defaultToolResultMaxBytes
 	}
+	if c.SearchBytes <= 0 {
+		c.SearchBytes = defaultToolResultSearchBytes
+	}
+	if c.ReadBytes <= 0 {
+		c.ReadBytes = defaultToolResultReadBytes
+	}
+	if c.ReadExemptBytes <= 0 {
+		c.ReadExemptBytes = defaultToolResultReadExemptBytes
+	}
+	if c.HeadPercent <= 0 || c.HeadPercent >= 100 {
+		c.HeadPercent = defaultToolResultHeadPercent
+	}
 	if c.SpoolDir == "" {
 		c.SpoolDir = defaultToolResultSpoolDir()
 	}
@@ -104,172 +151,221 @@ func (c resultCapConfig) withDefaults() resultCapConfig {
 	return c
 }
 
-// resultCapper 对单行 update 做有界化；状态只有落盘序号。
+// resultCapper 对单行 update 做有界化；热调时 cfg 只是构造时的快照。
 type resultCapper struct {
-	cfg resultCapConfig
-	seq uint64
+	cfg     resultCapConfig
+	hot     bool
+	metrics *toolCapMetrics
 }
 
 func newResultCapper(cfg resultCapConfig) *resultCapper {
-	return &resultCapper{cfg: cfg.withDefaults()}
+	cfg = cfg.withDefaults()
+	return &resultCapper{
+		cfg: cfg, hot: cfg.Hot,
+		metrics: newToolCapMetrics(!cfg.Disabled),
+	}
+}
+
+// configNow 在热调模式下每条结果重新读 env/JSON 配置；否则用构造快照。
+// MetricsSnapshot 暴露按工具类聚合的计数（dash/测试消费）。
+func (c *resultCapper) MetricsSnapshot() map[string]ToolCapStats {
+	if c == nil || c.metrics == nil {
+		return nil
+	}
+	return c.metrics.Snapshot()
+}
+
+func (c *resultCapper) configNow() resultCapConfig {
+	if c == nil {
+		return resultCapConfig{}.withDefaults()
+	}
+	if c.hot {
+		cfg := resultCapConfigFromEnv().withDefaults()
+		// 构造时的 SpoolDir 可能已带 pump 子目录；热调只重读 cap/开关，
+		// 不把落盘作用域退回全局根。
+		if c.cfg.SpoolDir != "" {
+			cfg.SpoolDir = c.cfg.SpoolDir
+		}
+		return cfg
+	}
+	return c.cfg
 }
 
 // capUpdate 原地瘦身 upd 的 content / rawOutput，返回是否有改动。
-// 只处理工具结果字段：rawInput（请求）不动。
-func (c *resultCapper) capUpdate(upd map[string]json.RawMessage) bool {
+// 只处理工具结果字段：rawInput（请求）、toolCallId、status、_meta 不动。
+func (c *resultCapper) capUpdate(sessionID string, upd map[string]json.RawMessage) bool {
 	if c == nil || upd == nil {
 		return false
 	}
+	cfg := c.configNow()
+	if c.metrics != nil {
+		c.metrics.setEnabled(!cfg.Disabled)
+	}
+	if cfg.Disabled {
+		return false
+	}
+	info := classifyTool(upd)
+	capBytes := capBytesForTool(cfg, info)
+	exit := exitCodeOf(upd)
+	before, after := 0, 0
 	changed := false
 
 	if raw, ok := upd["content"]; ok {
+		before += len(raw)
 		var items []json.RawMessage
 		if json.Unmarshal(raw, &items) == nil {
-			out := make([]json.RawMessage, 0, len(items))
-			for _, it := range items {
-				nit, itemChanged := c.capContentItem(it)
-				if itemChanged {
-					changed = true
-				}
-				out = append(out, nit)
-			}
-			if changed {
+			out, itemChanged := c.capContent(cfg, sessionID, info, capBytes, exit, items)
+			if itemChanged {
 				if b, err := json.Marshal(out); err == nil {
 					upd["content"] = b
+					changed = true
 				}
 			}
 		}
+		after += len(upd["content"])
 	}
 
-	if raw, ok := upd["rawOutput"]; ok && len(raw) > c.cfg.MaxBytes {
-		if s, isStr := rawString(upd, "rawOutput"); isStr {
-			upd["rawOutput"] = mustMarshal(c.capText("raw_output", s))
-			changed = true
-		} else {
-			// 结构化 rawOutput：原文整体落盘，字段换成摘要字符串。
-			path, sha, n := c.spool("raw_output", raw, "json")
-			summary := fmt.Sprintf("[truncated raw_output: original=%dB sha256=%s spool=%s]", n, sha, path)
-			upd["rawOutput"] = mustMarshal(summary)
-			changed = true
+	if raw, ok := upd["rawOutput"]; ok {
+		before += len(raw)
+		if len(raw) > capBytes {
+			if s, isStr := rawString(upd, "rawOutput"); isStr {
+				repl := c.capCombined(cfg, sessionID, info, capBytes, exit, s)
+				upd["rawOutput"] = mustMarshal(repl)
+				changed = true
+			} else if v, ok := decodeJSONValue(raw); ok {
+				repl := c.capJSON(cfg, sessionID, info.Name, info.Class, info.MIME, raw, v, capBytes, exit)
+				upd["rawOutput"] = json.RawMessage(repl)
+				changed = true
+			} else {
+				repl := c.capText(cfg, sessionID, info.Name, info.Class, info.MIME, string(raw), capBytes, exit)
+				upd["rawOutput"] = mustMarshal(repl)
+				changed = true
+			}
 		}
+		after += len(upd["rawOutput"])
+	}
+
+	if c.metrics != nil && (before > 0 || after > 0) {
+		c.metrics.record(info.Class, before, after, changed, 0, 0)
 	}
 	return changed
 }
 
-// capContentItem 处理单个 content 条目：text / content.text / image。
-func (c *resultCapper) capContentItem(item json.RawMessage) (json.RawMessage, bool) {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(item, &m) != nil {
-		return item, false
-	}
-	typ, _ := rawString(m, "type")
-	switch typ {
-	case "text":
-		text, ok := rawString(m, "text")
-		if !ok || len(text) <= c.cfg.MaxBytes {
-			return item, false
-		}
-		m["text"] = mustMarshal(c.capText("text", text))
-	case "content":
-		var inner map[string]json.RawMessage
-		if json.Unmarshal(m["content"], &inner) != nil {
-			return item, false
-		}
-		ityp, _ := rawString(inner, "type")
-		if ityp != "text" {
-			return item, false
-		}
-		text, ok := rawString(inner, "text")
-		if !ok || len(text) <= c.cfg.MaxBytes {
-			return item, false
-		}
-		inner["text"] = mustMarshal(c.capText("text", text))
-		b, err := json.Marshal(inner)
-		if err != nil {
-			return item, false
-		}
-		m["content"] = b
-	case "image":
-		data, ok := rawString(m, "data")
-		if !ok || len(data) <= c.cfg.MaxBytes {
-			return item, false
-		}
-		mime, _ := rawString(m, "mimeType")
-		// 尽量按二进制落盘（可回取原图）；base64 非法时原样落 .b64。
-		ext := "bin"
-		payload := []byte(data)
-		if dec, err := base64.StdEncoding.DecodeString(data); err == nil {
-			payload = dec
-		} else {
-			ext = "b64"
-		}
-		path, sha, n := c.spool("image", payload, ext)
-		summary := fmt.Sprintf("[image omitted: mime=%s original=%dB sha256=%s spool=%s]", mime, n, sha, path)
-		return mustMarshal(map[string]any{"type": "text", "text": summary}), true
-	default:
-		return item, false
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return item, false
-	}
-	return b, true
+type textShape struct {
+	item    map[string]json.RawMessage
+	wrapper string // "text" 或 "content"
 }
 
-// capText 截断 s 并生成“头+摘要+尾”：摘要带原始字节数、sha256、落盘路径。
-// 总长度不超过 cfg.MaxBytes（极端小阈值时至少保留摘要）。
-func (c *resultCapper) capText(kind, s string) string {
-	if len(s) <= c.cfg.MaxBytes {
-		return s
-	}
-	path, sha, n := c.spool(kind, []byte(s), "txt")
-	marker := fmt.Sprintf("\n...[bridge truncated: kind=%s original=%dB sha256=%s spool=%s]...\n", kind, n, sha, path)
-	budget := c.cfg.MaxBytes - len(marker)
-	if budget < 64 {
-		return marker
-	}
-	head := budget * 3 / 5
-	tail := budget - head
-	return clipUTF8Head(s, head) + marker + clipUTF8Tail(s, tail)
-}
-
-// spool 把原文写到磁盘并返回路径/摘要/字节数；失败时 path 为空但
-// sha256 与长度仍然可用（调用方照常截断，绝不因落盘失败而阻塞回传）。
-func (c *resultCapper) spool(kind string, data []byte, ext string) (path, sha string, n int) {
-	sum := sha256.Sum256(data)
-	sha = hex.EncodeToString(sum[:])
-	n = len(data)
-	dir := c.cfg.SpoolDir
-	if dir == "" {
-		return "", sha, n
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", sha, n
-	}
-	c.seq++
-	name := fmt.Sprintf("%s-%s-%d.%s", safeSpoolName(kind), sha[:16], c.seq, ext)
-	full := filepath.Join(dir, name)
-	if err := os.WriteFile(full, data, 0o600); err != nil {
-		return "", sha, n
-	}
-	return full, sha, n
-}
-
-// safeSpoolName 只保留文件名安全字符。
-func safeSpoolName(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
+// capContent 分类处理 content 数组：text 合并后统一 cap；image/audio
+// 等二进制条目换占位符。非 text 条目原样保留，顺序不变。
+func (c *resultCapper) capContent(cfg resultCapConfig, sessionID string, info toolInfo, capBytes int, exit *int, items []json.RawMessage) ([]json.RawMessage, bool) {
+	out := make([]json.RawMessage, 0, len(items))
+	var texts []string
+	var textIdx []int
+	var shapes []textShape
+	changed := false
+	for _, it := range items {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(it, &m) != nil {
+			out = append(out, it)
+			continue
 		}
+		typ, _ := rawString(m, "type")
+		switch typ {
+		case "text":
+			if s, ok := rawString(m, "text"); ok {
+				if looksBinary(s) {
+					payload := []byte(s)
+					ph := c.capBinary(cfg, sessionID, info.Name, info.Class, guessMIME("", payload), payload, capBytes, "binary", exit)
+					out = append(out, mustMarshal(map[string]any{"type": "text", "text": ph}))
+					changed = true
+					continue
+				}
+				textIdx = append(textIdx, len(out))
+				texts = append(texts, s)
+				shapes = append(shapes, textShape{item: m, wrapper: "text"})
+				out = append(out, it)
+				continue
+			}
+		case "content":
+			var inner map[string]json.RawMessage
+			if json.Unmarshal(m["content"], &inner) == nil {
+				if ityp, _ := rawString(inner, "type"); ityp == "text" {
+					if s, ok := rawString(inner, "text"); ok {
+						if looksBinary(s) {
+							payload := []byte(s)
+							ph := c.capBinary(cfg, sessionID, info.Name, info.Class, guessMIME("", payload), payload, capBytes, "binary", exit)
+							inner["text"] = mustMarshal(ph)
+							m["content"] = mustMarshal(inner)
+							out = append(out, mustMarshal(m))
+							changed = true
+							continue
+						}
+						textIdx = append(textIdx, len(out))
+						texts = append(texts, s)
+						shapes = append(shapes, textShape{item: m, wrapper: "content"})
+						out = append(out, it)
+						continue
+					}
+				}
+			}
+		case "image", "audio":
+			data, ok := rawString(m, "data")
+			if ok {
+				mimeType, _ := rawString(m, "mimeType")
+				payload, _ := decodeBase64Lenient(data)
+				mt := guessMIME(mimeType, payload)
+				ph := c.capBinary(cfg, sessionID, info.Name, info.Class, mt, payload, capBytes, typ, exit)
+				out = append(out, mustMarshal(map[string]any{"type": "text", "text": ph}))
+				changed = true
+				continue
+			}
+		}
+		out = append(out, it)
 	}
-	if b.Len() == 0 {
-		return "result"
+	joined := strings.Join(texts, "\n")
+	if len(joined) == 0 || len(joined) <= capBytes {
+		return out, changed
 	}
-	return b.String()
+	repl := c.capCombined(cfg, sessionID, info, capBytes, exit, joined)
+	sh := shapes[0]
+	var envItem json.RawMessage
+	if sh.wrapper == "content" {
+		sh.item["content"] = mustMarshal(map[string]any{"type": "text", "text": repl})
+		envItem = mustMarshal(sh.item)
+	} else {
+		sh.item["text"] = mustMarshal(repl)
+		envItem = mustMarshal(sh.item)
+	}
+	final := make([]json.RawMessage, 0, len(out)-len(textIdx)+1)
+	ti := 0
+	for i, it := range out {
+		if ti < len(textIdx) && i == textIdx[ti] {
+			if ti == 0 {
+				final = append(final, envItem)
+			}
+			ti++
+			continue
+		}
+		final = append(final, it)
+	}
+	return final, true
+}
+
+// capCombined 对合并后的文本选择 JSON 剪枝或文本头尾。
+func (c *resultCapper) capCombined(cfg resultCapConfig, sessionID string, info toolInfo, capBytes int, exit *int, s string) string {
+	if v, ok := decodeJSONValue([]byte(s)); ok {
+		return c.capJSON(cfg, sessionID, info.Name, info.Class, info.MIME, []byte(s), v, capBytes, exit)
+	}
+	return c.capText(cfg, sessionID, info.Name, info.Class, info.MIME, s, capBytes, exit)
+}
+
+// fetchArtifact 是测试/模型入口的取回：sessionID 不匹配即拒绝。
+func (c *resultCapper) fetchArtifact(spoolDir, sessionID, artifactID string) ([]byte, error) {
+	st := newToolArtifactStore(spoolDir, sessionID, artifactTTLFromEnv(), nil)
+	st.metrics = c.metrics
+	data, _, err := st.get(artifactID)
+	return data, err
 }
 
 // clipUTF8Head 取前 n 字节（不切断多字节字符）。
@@ -370,4 +466,21 @@ func usageValues(upd map[string]json.RawMessage) (used, size int64) {
 		}
 	}
 	return used, size
+}
+
+// safeSpoolName 只保留文件名安全字符。
+func safeSpoolName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "result"
+	}
+	return b.String()
 }

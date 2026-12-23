@@ -178,6 +178,15 @@ func (t *termDisplay) flush() []byte {
 	return b
 }
 
+// toolCapMetricsLine 是接入现有指标的日志行；未启用时返回空（消费方
+// 显示 UNKNOWN 而不是 0）。pump 收尾时写一行，dash 从任务日志采集。
+func (t *termDisplay) toolCapMetricsLine() string {
+	if t == nil || t.cap == nil {
+		return ""
+	}
+	return t.cap.metrics.line()
+}
+
 func isJSONLineStart(b []byte) bool {
 	for _, c := range b {
 		switch c {
@@ -235,8 +244,9 @@ func (t *termDisplay) transformLine(line []byte) (out []byte, drop bool) {
 		} else {
 			changed = t.transformToolCallUpdate(upd)
 		}
-		// 工具结果回传瘦身：超阈值截断+摘要+落盘引用（resultcap.go）。
-		if t.cap != nil && t.cap.capUpdate(upd) {
+		// 工具结果回传瘦身：超阈值结构化截断 + 全文 artifact（resultcap.go）。
+		sessionID, _ := rawString(params, "sessionId")
+		if t.cap != nil && t.cap.capUpdate(sessionID, upd) {
 			changed = true
 		}
 	case "usage_update":

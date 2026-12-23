@@ -125,7 +125,9 @@ func TestResultCapImageOmitted(t *testing.T) {
 // rawOutput 字符串与结构化形态都要有界化。
 func TestResultCapRawOutput(t *testing.T) {
 	dir := t.TempDir()
-	tr := newTermDisplayWith(capCfg(dir, 512))
+	// 结构化信封比旧的摘要行大：512B 放不下必填字段 + 可回取路径，
+	// 用 1KiB 验证 rawOutput 有界化（生产 cap 最小 8KiB）。
+	tr := newTermDisplayWith(capCfg(dir, 1024))
 
 	t.Run("string", func(t *testing.T) {
 		upd, _ := json.Marshal(map[string]any{
@@ -138,7 +140,7 @@ func TestResultCapRawOutput(t *testing.T) {
 		})
 		u := tdParseUpdate(t, strings.TrimSuffix(string(tr.feed(append(top, '\n'))), "\n"))
 		ro, _ := u["rawOutput"].(string)
-		if len(ro) > 512 || !strings.Contains(ro, "bridge truncated") {
+		if len(ro) > 1024 || !strings.Contains(ro, "bridge truncated") {
 			t.Fatalf("rawOutput 未截断：len=%d %q", len(ro), ro[:120])
 		}
 	})
@@ -153,9 +155,13 @@ func TestResultCapRawOutput(t *testing.T) {
 			"params": map[string]any{"sessionId": "s1", "update": json.RawMessage(upd)},
 		})
 		u := tdParseUpdate(t, strings.TrimSuffix(string(tr.feed(append(top, '\n'))), "\n"))
-		ro, _ := u["rawOutput"].(string)
-		if !strings.Contains(ro, "truncated raw_output") || !strings.Contains(ro, "spool=") {
-			t.Fatalf("结构化 rawOutput 未换成摘要：%q", ro)
+		// 新信封本身是合法 JSON 对象：断言截断标志、artifact_id 与剪枝后的 json。
+		ro, ok := u["rawOutput"].(map[string]any)
+		if !ok {
+			t.Fatalf("结构化 rawOutput 不是 JSON 信封：%#v", u["rawOutput"])
+		}
+		if ro["truncated"] != true || ro["artifact_id"] == "" || ro["json"] == nil {
+			t.Fatalf("结构化 rawOutput 信封字段不全：%v", ro)
 		}
 	})
 }

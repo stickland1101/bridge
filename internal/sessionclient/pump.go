@@ -486,6 +486,8 @@ type pump struct {
 	// 生命周期存活、跨重连保留累积状态；重连重放已被 seq 去重挡住，
 	// 不会重复累积。仅 readLoop/Run 收尾的同一 goroutine 访问。
 	termDisp *termDisplay
+	// lastCapMetrics 避免收尾多次 flush 时重复写同一行指标日志。
+	lastCapMetrics string
 
 	// stderrTail 捕获远端转发的 stderr 尾部，用于退出故障分类与 tasks.jsonl。
 	stderrTail *tasklog.TailBuffer
@@ -529,6 +531,12 @@ func (p *pump) flushTermDisplay() {
 			_, _ = p.cfg.Stdout.Write(b)
 		}
 		p.hasOutput = true
+	}
+	if line := p.termDisp.toolCapMetricsLine(); line != "" && line != p.lastCapMetrics {
+		p.lastCapMetrics = line
+		if p.cfg.Logf != nil {
+			p.cfg.Logf("%s", line)
+		}
 	}
 }
 
