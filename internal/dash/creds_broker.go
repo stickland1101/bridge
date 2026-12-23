@@ -107,9 +107,11 @@ func (b *brokerKeystoreClient) post(path string, body any) (int, *brokerKeystore
 }
 
 type brokerKeystoreResponse struct {
-	OK    bool                 `json:"ok"`
-	Entry *credbroker.KeyEntry `json:"entry"`
-	Error string               `json:"error"`
+	OK             bool                 `json:"ok"`
+	Entry          *credbroker.KeyEntry `json:"entry"`
+	UpstreamStatus int                  `json:"upstream_status,omitempty"`
+	Models         []string             `json:"models,omitempty"`
+	Error          string               `json:"error"`
 }
 
 type brokerPutBody struct {
@@ -144,9 +146,9 @@ func (c *Collector) credsBrokerViewList() credsView {
 	return v
 }
 
-// handleCredsBroker performs import/update/rotate/delete through the broker's
-// 0600 admin socket. The secret is sent only in that local request and is never
-// logged, returned, or stored by dash.
+// handleCredsBroker performs import/update/rotate/delete/probe through the
+// broker's 0600 admin socket. The secret is sent only in that local request and
+// is never logged, returned, or stored by dash; probe never carries a secret.
 func (c *Collector) handleCredsBroker(w http.ResponseWriter, r *http.Request, req *credsRequest, op, actor string) {
 	action := "creds." + op
 	client := newBrokerKeystoreClient(c.credsBrokerSocket())
@@ -156,6 +158,9 @@ func (c *Collector) handleCredsBroker(w http.ResponseWriter, r *http.Request, re
 		body any
 	)
 	switch op {
+	case "probe":
+		body = map[string]any{"name": req.Name}
+		path = "/v1/keystore/probe"
 	case "delete":
 		body = map[string]any{"actor": actor, "name": req.Name}
 		path = "/v1/keystore/delete"
@@ -217,6 +222,10 @@ func (c *Collector) handleCredsBroker(w http.ResponseWriter, r *http.Request, re
 
 	c.audit(r, action, req.Name, true, op)
 	out := map[string]any{"ok": true, "op": op, "name": req.Name}
+	if op == "probe" {
+		out["upstream_status"] = resp.UpstreamStatus
+		out["models"] = resp.Models
+	}
 	if resp.Entry != nil {
 		views := credsEntryViews([]credbroker.KeyEntry{*resp.Entry}, time.Now())
 		if len(views) > 0 {

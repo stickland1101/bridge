@@ -85,3 +85,25 @@ func TestDynamicEnabledEnvEscape(t *testing.T) {
 		t.Fatal("env 空串不覆盖配置，配置 false 应为 false")
 	}
 }
+
+// InstaBox must enter the dynamic candidate set as a TTL lease: near-expiry
+// downweight applies, and it is never excluded from the ranking.
+func TestInstaBoxDynamicSourceIsLeasedCandidate(t *testing.T) {
+	if got := DynamicSource("leased", "instabox"); got != DynamicSourceInstaBox {
+		t.Fatalf("DynamicSource(leased, instabox) = %q, want %q", got, DynamicSourceInstaBox)
+	}
+	if !IsLeasedDynamicSource(DynamicSourceInstaBox) {
+		t.Fatal("instabox must be a leased dynamic source")
+	}
+	got := RankDynamic([]DynamicInput{{
+		Index: 0, Name: "instabox-free", Source: DynamicSourceInstaBox,
+		CPUCores: 4, MemTotalMB: 8192, MemAvailMB: 6144, Load1: 0.2,
+		Sessions: 0, MaxSessions: 2, UptimeS: 600, LeaseRemainingS: 120, SpawnSuccess: -1,
+	}}, 1000)
+	if len(got) != 1 || got[0].Input.Name != "instabox-free" {
+		t.Fatalf("instabox candidate was excluded: %v", DynamicNames(got))
+	}
+	if !strings.Contains(strings.Join(got[0].Downweight, ","), "lease_near_expiry") {
+		t.Fatalf("near-expiry instabox lease must be downweighted, got %v", got[0].Downweight)
+	}
+}

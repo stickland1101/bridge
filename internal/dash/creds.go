@@ -467,7 +467,7 @@ func (c *Collector) credsViewList() credsView {
 // credsRequest 是导入/更新/轮换的请求体。Secret 只在此结构体里存在，
 // 写入后立即被丢弃，不出现在任何响应与日志里。
 type credsRequest struct {
-	Op              string   `json:"op"` // import|update|rotate|delete
+	Op              string   `json:"op"` // import|update|rotate|delete|probe
 	Name            string   `json:"name"`
 	Kind            string   `json:"kind"`
 	Username        string   `json:"username"`
@@ -485,7 +485,7 @@ type credsRequest struct {
 // handleCreds 是密钥库的管理面。
 //
 // GET  列表（仅 admin：条目名与策略本身是敏感信息）
-// POST {"op":...} 导入/更新/轮换/删除（仅 admin + X-Bridge-Dash）
+// POST {"op":...} 导入/更新/轮换/删除/探测（仅 admin + X-Bridge-Dash）
 func (c *Collector) handleCreds(w http.ResponseWriter, r *http.Request) {
 	if !c.credsEnabled() {
 		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{
@@ -518,7 +518,7 @@ func (c *Collector) handleCreds(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.credsUseBroker() {
 		switch op {
-		case "import", "update", "rotate", "delete":
+		case "import", "update", "rotate", "delete", "probe":
 		case "":
 			c.audit(r, action, req.Name, false, "missing op")
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "缺少 op"})
@@ -529,6 +529,14 @@ func (c *Collector) handleCreds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.handleCredsBroker(w, r, &req, op, principalName(r))
+		return
+	}
+	if op == "probe" {
+		// The probe needs the broker's admin socket to resolve the value and
+		// call the upstream; the direct keystore mode has no such surface.
+		c.audit(r, action, req.Name, false, "probe needs cred-broker")
+		writeJSONStatus(w, http.StatusNotImplemented, map[string]any{
+			"ok": false, "error": "probe 需 cred-broker（-creds-broker-socket）"})
 		return
 	}
 	ks, err := c.openCreds()
