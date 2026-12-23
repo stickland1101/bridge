@@ -226,7 +226,7 @@ func TestLaneAndEstDeclarationProductionInjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"BRIDGE_LANE", "BRIDGE_EST_MB"} {
+	for _, key := range []string{"BRIDGE_LANE", "BRIDGE_EST_MB", "BRIDGE_CRED_DIRECT_FETCH"} {
 		if !strings.Contains(","+f.envKeys+",", ","+key+",") {
 			t.Fatalf("默认 -env 白名单缺少 %s: %q", key, f.envKeys)
 		}

@@ -44,6 +44,26 @@ func TestParseCredRefreshConfig(t *testing.T) {
 	}
 }
 
+// The canary flag travels in the lane env file, so the pre-dispatch
+// refresh-lane exec must receive it too; otherwise the refresh rewrites the
+// legacy broker insteadOf and the first spawn flips it back.
+func TestDirectFetchFlagReachesLaneRefreshEnv(t *testing.T) {
+	env := refreshGitEnv([]string{
+		"HOME=/home/lane",
+		"BRIDGE_CRED_DIRECT_FETCH=1",
+		"BRIDGE_CRED_TOKEN=cbt_must_not_forward",
+	}, false)
+	if env["BRIDGE_CRED_DIRECT_FETCH"] != "1" {
+		t.Fatalf("direct flag missing from refresh env: %v", env)
+	}
+	if _, ok := env["BRIDGE_CRED_TOKEN"]; ok {
+		t.Fatalf("credential leaked into refresh env: %v", env)
+	}
+	if env["HOME"] != "/home/lane" {
+		t.Fatalf("home selector missing: %v", env)
+	}
+}
+
 func TestRunLaneRefreshSuccessAndFailClosed(t *testing.T) {
 	target := preflight.Target{
 		Backend: client.Backend{Name: "colab-b"},

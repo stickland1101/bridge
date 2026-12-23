@@ -199,7 +199,7 @@ func refreshGitEnv(pairs []string, issuing bool) map[string]string {
 	env := make(map[string]string)
 	for _, pair := range pairs {
 		k, v, ok := strings.Cut(pair, "=")
-		if ok && (k == "HOME" || k == "USERPROFILE" || (k == "GIT_CONFIG_GLOBAL" && !issuing)) {
+		if ok && (k == "HOME" || k == "USERPROFILE" || k == credtools.EnvDirectFetch || (k == "GIT_CONFIG_GLOBAL" && !issuing)) {
 			env[k] = v
 		}
 	}
