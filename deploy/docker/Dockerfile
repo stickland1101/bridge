@@ -18,6 +18,10 @@
 #     collin(1000)，a2a-server 为 bridge(10001)；
 #   - 入口脚本支持 *_TOKEN_FILE，便于用 Docker secret 注入密钥；
 #   - 不带 systemd：relay/serve 本身就是单进程，信号由 PID 1 直接处理。
+#
+# 层序约定（STORAGE-DOCKERFILE-LAYERS）：大依赖（apk/npm/下载）在前，静态脚本
+# COPY 次之，应用二进制 COPY 在后，带 VERSION 的 ARG/LABEL 放阶段末尾（纯元数据），
+# 这样 VERSION 变化只让最后一层失效，应用变化也不会让依赖层失效。
 
 ARG GO_VERSION=1.27
 
@@ -29,9 +33,8 @@ RUN apk add --no-cache git ca-certificates
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build \
-        -trimpath -ldflags "-s -w -X main.Version=${VERSION}" \
-        -o /out/bridge ./cmd/bridge
+# 无 VERSION 的二进制先构建；带 VERSION 的 bridge 放最后，VERSION-only 变化
+# 不会重建这些层。
 # cmd/a2a-server has no main.Version symbol (see cmd/a2a-server/main.go), so it
 # must NOT get -X main.Version here or the build fails; keep only -s -w.
 RUN CGO_ENABLED=0 GOOS=linux go build \
@@ -69,13 +72,31 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 RUN CGO_ENABLED=0 GOOS=linux go build \
         -trimpath -ldflags "-s -w" \
         -o /out/acp-remote ./cmd/acp-remote
+# VERSION-bearing bridge 最后构建：VERSION-only 变化只失效这一层。
+RUN CGO_ENABLED=0 GOOS=linux go build \
+        -trimpath -ldflags "-s -w -X main.Version=${VERSION}" \
+        -o /out/bridge ./cmd/bridge
+
+# ---------- agent runtime：acpbun（VERSION-free 共享层）----------
+# claude-agent-acp + claude CLI 只在这里下载/校验一次。executor 与 control 都用
+# COPY --from=acpbun 取同一份，control 不再依赖整个 executor 阶段（否则
+# --target control 会把 executor 的 apk/rclone/pi/opencode 层全部拉进来）。
+# 本阶段不含 ARG VERSION / VERSION-bearing LABEL，跨 release 复用。
+FROM alpine:3.22 AS acpbun
+RUN apk add --no-cache ca-certificates curl
+# 版本与 internal/artifact/colab.json 原先的版本与 sha256 一致。
+ARG CLAUDE_AGENT_ACP_VERSION=0.109.1
+ARG CLAUDE_AGENT_ACP_SHA256=e6928844daee05acadb941e2601fe6dcef11b63e0b2db6a4a60268b176b6ac70
+RUN mkdir -p /opt/bridge/acp-bun \
+    && cd /tmp \
+    && curl -fsSL -o claude-agent-acp.tar.gz "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v${CLAUDE_AGENT_ACP_VERSION}/claude-agent-acp-linux-x64.tar.gz" \
+    && echo "${CLAUDE_AGENT_ACP_SHA256}  claude-agent-acp.tar.gz" | sha256sum -c - \
+    && tar -xzf claude-agent-acp.tar.gz -C /opt/bridge/acp-bun \
+    && chmod 0755 /opt/bridge/acp-bun/claude-agent-acp /opt/bridge/acp-bun/claude \
+    && rm -f claude-agent-acp.tar.gz
 
 # ---------- 分发端：relay ----------
 FROM alpine:3.22 AS relay
-ARG VERSION=dev
-LABEL org.opencontainers.image.title="bridge-relay" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.description="bridge reverse-tunnel relay (control plane)"
 
 # 2026-12-16 事故：旧镜像默认 uid 10001，读不了宿主 0700 的 executors 策略
 # 目录，入口又静默降级为单后端。镜像默认也固定为宿主属主 collin(1000:1000)，
@@ -86,9 +107,9 @@ RUN apk add --no-cache ca-certificates tzdata \
     && mkdir -p /home/bridge/.local/state \
     && chown -R collin:collin /home/bridge
 
-COPY --from=build /out/bridge /usr/local/bin/bridge
 COPY deploy/docker/entrypoint-relay.sh /usr/local/bin/entrypoint
 COPY deploy/docker/healthcheck-relay.sh /usr/local/bin/healthcheck
+COPY --from=build /out/bridge /usr/local/bin/bridge
 RUN chmod 0755 /usr/local/bin/bridge /usr/local/bin/entrypoint /usr/local/bin/healthcheck
 
 ENV HOME=/home/bridge
@@ -100,13 +121,14 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
     CMD ["/usr/local/bin/healthcheck"]
 ENTRYPOINT ["/usr/local/bin/entrypoint"]
 CMD ["relay"]
+# 元数据放最后：VERSION-only 变化只失效这一层。
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="bridge-relay" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.description="bridge reverse-tunnel relay (control plane)"
 
 # ---------- 执行端：serve ----------
 FROM alpine:3.22 AS executor
-ARG VERSION=dev
-LABEL org.opencontainers.image.title="bridge-executor" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.description="bridge executor (serve -connect, outbound only)"
 
 # bash/git/ssh 是 agent 在 workspace 里工作的最低工具集；node/python/pi/claude
 # 等运行时请按需从本镜像扩展（见 docs/docker-deploy.md "扩展执行端镜像"）。
@@ -131,42 +153,15 @@ RUN cd /tmp \
     && rm -rf rclone.zip "rclone-v${RCLONE_VER}-linux-amd64" \
     && rclone --version
 
-COPY --from=build /out/bridge /usr/local/bin/bridge
-# 凭据面二进制（LANE CRED-BROKER-LANE-IMAGE）：装在执行端/租约宿主镜像里，
-# 但默认不接线——不改 git config、不设 credential.helper、不读任何静态 PAT。
-# cred-lease 在 BRIDGE_CRED_LEASE_BOOTSTRAP 关闭时直接打印 disabled 并 exit 0；
-# cred-git-helper 只在 git 主动询问且 BRIDGE_CRED_TOKEN 存在时才输出凭据。
-COPY --from=build /out/cred-lease /usr/local/bin/cred-lease
-COPY --from=build /out/cred-git-helper /usr/local/bin/cred-git-helper
-COPY deploy/docker/entrypoint-executor.sh /usr/local/bin/entrypoint
-COPY deploy/docker/healthcheck-executor.sh /usr/local/bin/healthcheck
-RUN chmod 0755 /usr/local/bin/bridge /usr/local/bin/entrypoint /usr/local/bin/healthcheck \
-        /usr/local/bin/cred-lease /usr/local/bin/cred-git-helper \
-    && BRIDGE_CRED_LEASE_BOOTSTRAP=on /usr/local/bin/cred-lease --help >/dev/null \
-    && printf '' | /usr/local/bin/cred-git-helper get >/dev/null
-
-# ACP adapter 与 agent：烘进镜像，不再依赖执行端宿主 /work 下的二进制。
-# - claude-agent-acp + claude：GitHub release v0.109.1（与 internal/artifact/colab.json
-#   原先的版本与 sha256 一致），解到 /opt/bridge/acp-bun；
-# - pi-acp：npm pi-acp@0.0.35（与执行端 /work/pi-acp-pkg 同一版本），装到
-#   /opt/bridge/pi-acp-pkg（包根目录即 dist/index.js，与原来一致）。
-#   注意：只拷包体不够，依赖（@agentclientprotocol/sdk 等）是 node_modules
-#   下的平级包，必须一起拷到 pi-acp-pkg/node_modules，否则运行时报
-#   ERR_MODULE_NOT_FOUND（2026-11-23 切 compose 后 pi 会话起不来就是这个原因）。
-#   另外 dist/index.js 会被 MCP 补丁版覆盖（见下面的 COPY + ARG
-#   PI_ACP_PATCHED_DIST_SHA256；权威 sha 在 deploy/pi-acp-dist-sync.json）。
+# pi-acp：npm pi-acp@0.0.35（与执行端 /work/pi-acp-pkg 同一版本），装到
+# /opt/bridge/pi-acp-pkg（包根目录即 dist/index.js，与原来一致）。
+# 注意：只拷包体不够，依赖（@agentclientprotocol/sdk 等）是 node_modules
+# 下的平级包，必须一起拷到 pi-acp-pkg/node_modules，否则运行时报
+# ERR_MODULE_NOT_FOUND（2026-11-23 切 compose 后 pi 会话起不来就是这个原因）。
 # 路径 /opt/bridge/*：需同步把 BRIDGE_ROOTS 加上 /opt/bridge（executor.env），
 # 否则 bridge 后端会以 403 拒绝该 adapter 路径。
-# pi CLI（/usr/local/bin/pi）仍由宿主挂载提供（与 node/python 同属 agent 运行时）。
-ARG CLAUDE_AGENT_ACP_VERSION=0.109.1
-ARG CLAUDE_AGENT_ACP_SHA256=e6928844daee05acadb941e2601fe6dcef11b63e0b2db6a4a60268b176b6ac70
-RUN mkdir -p /opt/bridge/acp-bun /opt/bridge/pi-acp-pkg \
+RUN mkdir -p /opt/bridge/pi-acp-pkg \
     && cd /tmp \
-    && curl -fsSL -o claude-agent-acp.tar.gz "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v${CLAUDE_AGENT_ACP_VERSION}/claude-agent-acp-linux-x64.tar.gz" \
-    && echo "${CLAUDE_AGENT_ACP_SHA256}  claude-agent-acp.tar.gz" | sha256sum -c - \
-    && tar -xzf claude-agent-acp.tar.gz -C /opt/bridge/acp-bun \
-    && chmod 0755 /opt/bridge/acp-bun/claude-agent-acp /opt/bridge/acp-bun/claude \
-    && rm -f claude-agent-acp.tar.gz \
     && npm install --prefix /tmp/pi-acp-install --no-audit --no-fund "pi-acp@0.0.35" \
     && cp -r /tmp/pi-acp-install/node_modules/pi-acp/. /opt/bridge/pi-acp-pkg/ \
     && mkdir -p /opt/bridge/pi-acp-pkg/node_modules \
@@ -175,26 +170,6 @@ RUN mkdir -p /opt/bridge/acp-bun /opt/bridge/pi-acp-pkg \
     && test -f /opt/bridge/pi-acp-pkg/dist/index.js \
     && node --check /opt/bridge/pi-acp-pkg/dist/index.js \
     && chmod -R a+rX /opt/bridge
-
-# pi-acp MCP + silent-length patch: pristine pi-acp@0.0.35 accepts MCP servers
-# in ACP params but never wires them to pi (it stores mcpServers and never
-# reads them), and old dist lacked the stopReason=length -> max_tokens mapping
-# (JS-layer degradation). The pre-built patched dist (sha256 63afc889...,
-# canonical in deploy/pi-acp-dist-sync.json) replaces the pristine one: it
-# writes session stdio MCP servers to <cwd>/.pi/mcp.json with "exposure":
-# "direct" and spawns pi with --approve. Build context file is the source-level
-# path consumed here; sha256sum + marker greps fail the build on any drift.
-ARG PI_ACP_PATCHED_DIST_SHA256=40ca1cefb779784808cb62314ff29455b9c562a508f96088a3eadf0e91bf26e9
-COPY deploy/docker/pi-acp-mcp-patched-dist.js /opt/bridge/pi-acp-pkg/dist/index.js
-RUN echo "${PI_ACP_PATCHED_DIST_SHA256}  /opt/bridge/pi-acp-pkg/dist/index.js" | sha256sum -c - \
-    && grep -q "mcp.json" /opt/bridge/pi-acp-pkg/dist/index.js \
-    && grep -q -- "--approve" /opt/bridge/pi-acp-pkg/dist/index.js \
-    && grep -q "turnLength" /opt/bridge/pi-acp-pkg/dist/index.js \
-    && grep -q "max_tokens" /opt/bridge/pi-acp-pkg/dist/index.js \
-    && grep -q "PI_ACP_USAGE_UPDATE_MODE" /opt/bridge/pi-acp-pkg/dist/index.js \
-    && node --check /opt/bridge/pi-acp-pkg/dist/index.js \
-    && chmod 0755 /opt/bridge/pi-acp-pkg/dist/index.js \
-    && chmod -R a+rX /opt/bridge/pi-acp-pkg
 
 # opencode CLI v2.3.0 (anomalyco/opencode)：opencode-remote 的 adapter。
 # 烘在 /opt/bridge/opencode；/work 是宿主 bind mount，会遮住镜像里 /work 下
@@ -222,6 +197,48 @@ RUN mkdir -p /opt/bridge/opencode \
     && test -x /opt/bridge/opencode/opencode \
     && test -s /opt/bridge/opencode.version
 
+# claude-agent-acp 来自专用 VERSION-free 阶段：executor 与 control 共享同一层，
+# control 不必为了这份资产构建整个 executor。
+COPY --from=acpbun /opt/bridge/acp-bun /opt/bridge/acp-bun
+
+# pi-acp MCP + silent-length patch: pristine pi-acp@0.0.35 accepts MCP servers
+# in ACP params but never wires them to pi (it stores mcpServers and never
+# reads them), and old dist lacked the stopReason=length -> max_tokens mapping
+# (JS-layer degradation). The pre-built patched dist (sha256 63afc889...,
+# canonical in deploy/pi-acp-dist-sync.json) replaces the pristine one: it
+# writes session stdio MCP servers to <cwd>/.pi/mcp.json with "exposure":
+# "direct" and spawns pi with --approve. Build context file is the source-level
+# path consumed here; sha256sum + marker greps fail the build on any drift.
+ARG PI_ACP_PATCHED_DIST_SHA256=40ca1cefb779784808cb62314ff29455b9c562a508f96088a3eadf0e91bf26e9
+COPY deploy/docker/pi-acp-mcp-patched-dist.js /opt/bridge/pi-acp-pkg/dist/index.js
+RUN echo "${PI_ACP_PATCHED_DIST_SHA256}  /opt/bridge/pi-acp-pkg/dist/index.js" | sha256sum -c - \
+    && grep -q "mcp.json" /opt/bridge/pi-acp-pkg/dist/index.js \
+    && grep -q -- "--approve" /opt/bridge/pi-acp-pkg/dist/index.js \
+    && grep -q "turnLength" /opt/bridge/pi-acp-pkg/dist/index.js \
+    && grep -q "max_tokens" /opt/bridge/pi-acp-pkg/dist/index.js \
+    && grep -q "PI_ACP_USAGE_UPDATE_MODE" /opt/bridge/pi-acp-pkg/dist/index.js \
+    && node --check /opt/bridge/pi-acp-pkg/dist/index.js \
+    && chmod 0755 /opt/bridge/pi-acp-pkg/dist/index.js \
+    && chmod -R a+rX /opt/bridge/pi-acp-pkg
+
+# 静态脚本层：先于应用二进制 COPY。
+COPY deploy/docker/entrypoint-executor.sh deploy/docker/healthcheck-executor.sh /usr/local/bin/
+
+# 应用二进制层：最后 COPY，应用-only 变化不会让上面的依赖层失效。
+COPY --from=build /out/bridge /usr/local/bin/bridge
+# 凭据面二进制（LANE CRED-BROKER-LANE-IMAGE）：装在执行端/租约宿主镜像里，
+# 但默认不接线——不改 git config、不设 credential.helper、不读任何静态 PAT。
+# cred-lease 在 BRIDGE_CRED_LEASE_BOOTSTRAP 关闭时直接打印 disabled 并 exit 0；
+# cred-git-helper 只在 git 主动询问且 BRIDGE_CRED_TOKEN 存在时才输出凭据。
+COPY --from=build /out/cred-lease /usr/local/bin/cred-lease
+COPY --from=build /out/cred-git-helper /usr/local/bin/cred-git-helper
+RUN mv /usr/local/bin/entrypoint-executor.sh /usr/local/bin/entrypoint \
+    && mv /usr/local/bin/healthcheck-executor.sh /usr/local/bin/healthcheck \
+    && chmod 0755 /usr/local/bin/bridge /usr/local/bin/entrypoint /usr/local/bin/healthcheck \
+        /usr/local/bin/cred-lease /usr/local/bin/cred-git-helper \
+    && BRIDGE_CRED_LEASE_BOOTSTRAP=on /usr/local/bin/cred-lease --help >/dev/null \
+    && printf '' | /usr/local/bin/cred-git-helper get >/dev/null
+
 # 默认以 bridge 运行（与 systemd 的 User=runner 一致），因此 cap_drop: ALL 下
 # 仍可正常工作。若需要入口替你 chown workspace，可显式 --user root 并加回
 # SETUID/SETGID/CHOWN 能力；普通部署建议直接 chown 宿主目录。
@@ -232,6 +249,11 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
     CMD ["/usr/local/bin/healthcheck"]
 ENTRYPOINT ["/usr/local/bin/entrypoint"]
 CMD ["serve"]
+# 元数据放最后：VERSION-only 变化只失效这一层。
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="bridge-executor" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.description="bridge executor (serve -connect, outbound only)"
 
 # ---------- 租约宿主 / lane：executor + 凭据面 ----------
 # 与 executor 完全同一镜像层，只是把「lane 镜像」变成一个可 --target 的稳定名字，
@@ -241,15 +263,16 @@ CMD ["serve"]
 #   - cred-git-helper 在无 BRIDGE_CRED_TOKEN 时对 get 不输出任何东西（降级为无凭据）。
 # 两者都不落盘、不读静态 PAT；本阶段不写 git config / 不设 credential.helper。
 FROM executor AS lane
-ARG VERSION=dev
-LABEL org.opencontainers.image.title="bridge-lane" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.description="bridge lane / lease-host runtime: executor + cred-lease + cred-git-helper (credential plane inert by default)"
 RUN test -x /usr/local/bin/cred-lease \
     && test -x /usr/local/bin/cred-git-helper \
     && BRIDGE_CRED_LEASE_BOOTSTRAP=on /usr/local/bin/cred-lease --help | grep -q "usage: cred-lease" \
     && env -u BRIDGE_CRED_LEASE_BOOTSTRAP /usr/local/bin/cred-lease --help | grep -q "disabled" \
     && [ -z "$(printf '' | env -u BRIDGE_CRED_TOKEN /usr/local/bin/cred-git-helper get)" ]
+# 元数据放最后：VERSION-only 变化只失效这一层。
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="bridge-lane" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.description="bridge lane / lease-host runtime: executor + cred-lease + cred-git-helper (credential plane inert by default)"
 
 # ---------- A2A 服务端：a2a-server ----------
 # 每个 (backend, runtime) 一个 A2A v1.0 JSON-RPC 端点（card + JSON-RPC + 可选 /files/）。
@@ -261,10 +284,6 @@ RUN test -x /usr/local/bin/cred-lease \
 # 会报 permission denied 退出（2026-11-28 协调员实测）；compose 服务本身以
 # user: "1000:1000" 跑，不受影响。
 FROM alpine:3.22 AS a2a-server
-ARG VERSION=dev
-LABEL org.opencontainers.image.title="bridge-a2a-server" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.description="bridge A2A v1.0 server for one (backend, runtime) pair"
 
 # curl 供 HEALTHCHECK 探 /healthz；tzdata/ca-certificates 与其它阶段一致。
 RUN apk add --no-cache ca-certificates tzdata curl \
@@ -273,8 +292,8 @@ RUN apk add --no-cache ca-certificates tzdata curl \
     && mkdir -p /home/bridge/.local/state \
     && chown -R bridge:bridge /home/bridge
 
-COPY --from=build /out/a2a-server /usr/local/bin/a2a-server
 COPY deploy/docker/entrypoint-a2a-server.sh /usr/local/bin/entrypoint-a2a-server.sh
+COPY --from=build /out/a2a-server /usr/local/bin/a2a-server
 RUN chmod 0755 /usr/local/bin/a2a-server /usr/local/bin/entrypoint-a2a-server.sh
 
 USER bridge
@@ -284,6 +303,11 @@ EXPOSE 18993
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
     CMD curl -fsS http://127.0.0.1:18993/healthz || exit 1
 ENTRYPOINT ["/usr/local/bin/entrypoint-a2a-server.sh"]
+# 元数据放最后：VERSION-only 变化只失效这一层。
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="bridge-a2a-server" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.description="bridge A2A v1.0 server for one (backend, runtime) pair"
 
 # ---------- 控制面：胶水层 ----------
 # 一个镜像供 compose.control.yml 的常驻 service 与 profile 服务共用，只换 command/entrypoint。
@@ -306,11 +330,7 @@ ENTRYPOINT ["/usr/local/bin/entrypoint-a2a-server.sh"]
 #   并给 uid 1000 补一个 /etc/passwd 入口（collin，home /home/bridge）：
 #   没有它，Go 的 user.Current() 与 ssh 的 getpwuid 都会失败，
 #   dash 读不到 backends.json、executor-link 的 ssh 连不上执行端。
-FROM alpine:3.22 AS control
-ARG VERSION=dev
-LABEL org.opencontainers.image.title="bridge-control" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.description="bridge control-plane glue: relay, dash, mcp-relay, executor-link, transcript-sync, laneq-owner, reconciler-owner"
+FROM alpine:3.22 AS control 
 
 RUN apk add --no-cache ca-certificates tzdata bash git python3 py3-yaml rsync openssh-client curl wget procps nodejs npm \
     && mkdir -p /home/bridge \
@@ -318,6 +338,58 @@ RUN apk add --no-cache ca-certificates tzdata bash git python3 py3-yaml rsync op
     && addgroup -g 1000 collin \
     && adduser -D -u 1000 -G collin -h /home/bridge -s /bin/bash collin
 
+# 静态脚本 / 资产层：全部先于应用二进制 COPY（依赖层与应用层解耦）。
+COPY deploy/codeg-mcp-relay.py /usr/local/bin/codeg-mcp-relay
+COPY deploy/claude-transcript-sync.py /usr/local/bin/claude-transcript-sync
+# 保留非 Compose 的默认 aggregator 副本及其构建期校验。Compose 的 mcp-relay
+# 使用独立的只读单文件 bind；不要把 override 目标路径烘入镜像，否则缺挂载会静默回退。
+COPY deploy/codeg-mcp-workspace.py /usr/local/bin/codeg-mcp-workspace
+# 上述两个脚本都 `import executor_target`（配置驱动的执行端目标解析）；脚本以
+# /usr/local/bin/<script> 运行时 sys.path 含脚本目录，模块必须安装在同一目录，
+# 否则镜像启动即 ModuleNotFoundError（2026-12-07 部署车实测）。
+COPY deploy/executor_target.py /usr/local/bin/executor_target.py
+# 控制面侧卫生工具：staged 凭据指纹声明 / 作用域化 helper / scrub
+# （LANE-GITCRED-HYGIENE-20261214）。与 relay 读的声明 schema 一致，
+# 容器内可直接 `gitcred_guard issue|verify|scrub|end-session`。
+COPY deploy/gitcred_guard.py /usr/local/bin/gitcred_guard
+COPY deploy/docker/entrypoint-ui-proxy.sh \
+     deploy/docker/entrypoint-dash-tasks.sh \
+     deploy/docker/entrypoint-executor-link.sh \
+     deploy/docker/entrypoint-a2a-server.sh \
+     deploy/docker/entrypoint-laneq-owner.sh \
+     deploy/docker/entrypoint-reconciler-owner.sh \
+     /usr/local/bin/
+COPY deploy/docker/healthcheck-relay.sh \
+     deploy/docker/healthcheck-laneq.sh \
+     deploy/docker/healthcheck-reconciler-owner.sh \
+     deploy/docker/healthcheck-tcp.sh \
+     /usr/local/bin/
+
+# claude-agent-acp 来自专用 VERSION-free acpbun 阶段，与 executor 同一层；
+# control 不再 COPY --from=executor（否则 --target control 会构建整个 executor）。
+COPY --from=acpbun /opt/bridge/acp-bun /opt/bridge/acp-bun
+RUN mv /usr/local/bin/healthcheck-relay.sh /usr/local/bin/healthcheck \
+    && mv /usr/local/bin/healthcheck-laneq.sh /usr/local/bin/healthcheck-laneq \
+    && mv /usr/local/bin/healthcheck-reconciler-owner.sh /usr/local/bin/healthcheck-reconciler-owner \
+    && mv /usr/local/bin/healthcheck-tcp.sh /usr/local/bin/healthcheck-tcp \
+    && chmod 0755 /usr/local/bin/codeg-mcp-relay /usr/local/bin/codeg-mcp-workspace \
+        /usr/local/bin/claude-transcript-sync /usr/local/bin/entrypoint-ui-proxy.sh \
+        /usr/local/bin/entrypoint-dash-tasks.sh /usr/local/bin/entrypoint-executor-link.sh \
+        /usr/local/bin/entrypoint-a2a-server.sh /usr/local/bin/entrypoint-laneq-owner.sh \
+        /usr/local/bin/entrypoint-reconciler-owner.sh \
+        /usr/local/bin/healthcheck /usr/local/bin/healthcheck-tcp /usr/local/bin/healthcheck-laneq \
+        /usr/local/bin/healthcheck-reconciler-owner /usr/local/bin/gitcred_guard \
+    && ln -sf /usr/local/bin/gitcred_guard /usr/local/bin/gitcred_guard.py \
+    && chmod -R a+rX /opt/bridge/acp-bun \
+    && test -x /opt/bridge/acp-bun/claude-agent-acp \
+    && test -x /opt/bridge/acp-bun/claude \
+    && test -x /usr/local/bin/codeg-mcp-workspace \
+    && grep -q '"name": "lane_notify"' /usr/local/bin/codeg-mcp-workspace \
+    && grep -q 'def lane_notify(' /usr/local/bin/codeg-mcp-workspace \
+    && grep -q 'check_user_feedback' /usr/local/bin/codeg-mcp-workspace \
+    && grep -q 'BROKER_TOOLS' /usr/local/bin/codeg-mcp-workspace
+
+# 应用二进制层：最后 COPY。
 COPY --from=build /out/bridge /usr/local/bin/bridge
 COPY --from=build /out/a2a-server /usr/local/bin/a2a-server
 # 凭据面控制工具（CRED-BROKER-CONTROL-IMAGE）：只装控制面管理/数据面二进制，
@@ -339,57 +411,9 @@ COPY --from=build /out/cred-lease /usr/local/bin/cred-lease
 # docs/acp-remote-control-image-20261214.md）。relay/executor/lane 三个阶段
 # 都不装它，保持既有二进制集合不变。
 COPY --from=build /out/acp-remote /usr/local/bin/acp-remote
-# A2A 服务端（a2a-server）要求真实 ACP adapter（-acp-command）。控制面镜像必须自带
-# 一份，否则按仓库 compose 部署会以 "-acp-command is required to serve real ACP
-# turns" 崩溃循环（2026-12-01 线上实证）。这里复用 executor 阶段已经做过 sha256
-# 校验的 claude-agent-acp 发布包（v0.109.1，含 claude CLI），不重复下载、版本与
-# 执行端一致。注意：它是 bun 编译的 glibc 动态二进制（interpreter
-# /lib64/ld-linux-x86-64.so.2），Alpine/musl 镜像自身跑不起来；运行时依赖由
-# compose.control.yml 的 a2a-server 挂宿主 /lib64、/lib/x86_64-linux-gnu、
-# /etc/ld.so.cache 提供（与 mcp-relay 跑 glibc 版 codeg-mcp 同一做法）。
-COPY --from=executor /opt/bridge/acp-bun /opt/bridge/acp-bun
-COPY deploy/codeg-mcp-relay.py /usr/local/bin/codeg-mcp-relay
-COPY deploy/claude-transcript-sync.py /usr/local/bin/claude-transcript-sync
-# 保留非 Compose 的默认 aggregator 副本及其构建期校验。Compose 的 mcp-relay
-# 使用独立的只读单文件 bind；不要把 override 目标路径烘入镜像，否则缺挂载会静默回退。
-COPY deploy/codeg-mcp-workspace.py /usr/local/bin/codeg-mcp-workspace
-# 上述两个脚本都 `import executor_target`（配置驱动的执行端目标解析）；脚本以
-# /usr/local/bin/<script> 运行时 sys.path 含脚本目录，模块必须安装在同一目录，
-# 否则镜像启动即 ModuleNotFoundError（2026-12-07 部署车实测）。
-COPY deploy/executor_target.py /usr/local/bin/executor_target.py
-# 控制面侧卫生工具：staged 凭据指纹声明 / 作用域化 helper / scrub
-# （LANE-GITCRED-HYGIENE-20261214）。与 relay 读的声明 schema 一致，
-# 容器内可直接 `gitcred_guard issue|verify|scrub|end-session`。
-COPY deploy/gitcred_guard.py /usr/local/bin/gitcred_guard
-RUN chmod 0755 /usr/local/bin/gitcred_guard && ln -sf /usr/local/bin/gitcred_guard \
-        /usr/local/bin/gitcred_guard.py
-COPY deploy/docker/entrypoint-ui-proxy.sh /usr/local/bin/entrypoint-ui-proxy.sh
-COPY deploy/docker/entrypoint-dash-tasks.sh /usr/local/bin/entrypoint-dash-tasks.sh
-COPY deploy/docker/entrypoint-executor-link.sh /usr/local/bin/entrypoint-executor-link.sh
-COPY deploy/docker/entrypoint-a2a-server.sh /usr/local/bin/entrypoint-a2a-server.sh
-COPY deploy/docker/entrypoint-laneq-owner.sh /usr/local/bin/entrypoint-laneq-owner.sh
-COPY deploy/docker/entrypoint-reconciler-owner.sh /usr/local/bin/entrypoint-reconciler-owner.sh
-COPY deploy/docker/healthcheck-relay.sh /usr/local/bin/healthcheck
-COPY deploy/docker/healthcheck-laneq.sh /usr/local/bin/healthcheck-laneq
-COPY deploy/docker/healthcheck-reconciler-owner.sh /usr/local/bin/healthcheck-reconciler-owner
-COPY deploy/docker/healthcheck-tcp.sh /usr/local/bin/healthcheck-tcp
-RUN chmod 0755 /usr/local/bin/bridge /usr/local/bin/a2a-server /usr/local/bin/codeg-mcp-relay \
-        /usr/local/bin/codeg-mcp-workspace /usr/local/bin/claude-transcript-sync /usr/local/bin/entrypoint-ui-proxy.sh \
-        /usr/local/bin/entrypoint-dash-tasks.sh /usr/local/bin/entrypoint-executor-link.sh \
-        /usr/local/bin/entrypoint-a2a-server.sh /usr/local/bin/entrypoint-laneq-owner.sh \
-        /usr/local/bin/entrypoint-reconciler-owner.sh \
-        /usr/local/bin/healthcheck /usr/local/bin/healthcheck-tcp /usr/local/bin/healthcheck-laneq \
-        /usr/local/bin/healthcheck-reconciler-owner \
+RUN chmod 0755 /usr/local/bin/bridge /usr/local/bin/a2a-server \
         /usr/local/bin/cred-key /usr/local/bin/cred-broker /usr/local/bin/cred-lease \
         /usr/local/bin/acp-remote \
-    && chmod -R a+rX /opt/bridge/acp-bun \
-    && test -x /opt/bridge/acp-bun/claude-agent-acp \
-    && test -x /opt/bridge/acp-bun/claude \
-    && test -x /usr/local/bin/codeg-mcp-workspace \
-    && grep -q '"name": "lane_notify"' /usr/local/bin/codeg-mcp-workspace \
-    && grep -q 'def lane_notify(' /usr/local/bin/codeg-mcp-workspace \
-    && grep -q 'check_user_feedback' /usr/local/bin/codeg-mcp-workspace \
-    && grep -q 'BROKER_TOOLS' /usr/local/bin/codeg-mcp-workspace \
     && test -x /usr/local/bin/cred-key \
     && test -x /usr/local/bin/cred-broker \
     && test -x /usr/local/bin/cred-lease \
@@ -403,3 +427,8 @@ RUN chmod 0755 /usr/local/bin/bridge /usr/local/bin/a2a-server /usr/local/bin/co
 WORKDIR /home/bridge
 # 端口由 network_mode: host 直接用宿主网络，这里只作声明。
 EXPOSE 18880 18881 19001 19002 8765 8767 18990 18995 18771 18993
+# 元数据放最后：VERSION-only 变化只失效这一层。
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="bridge-control" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.description="bridge control-plane glue: relay, dash, mcp-relay, executor-link, transcript-sync, laneq-owner, reconciler-owner"

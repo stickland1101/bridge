@@ -17,8 +17,9 @@
 # ---------------------------------------------------------------------------
 # docker.yml：main push / v* tag_push 构建并推 GHCR；PR 只构建不推。
 # 2 个出站目标 control/relay（CNB 无 matrix，control 优先发布，再循环构建其余 --target）。
-# executor 只保留为 Dockerfile stage（control COPY --from=executor /opt/bridge/acp-bun），
-# 不再单独构建/推送 bridge-executor 镜像。a2a-server 目标故意不构建：docker.yml 不构建它。
+# acpbun 是专用 VERSION-free Dockerfile stage（control/executor 都
+# COPY --from=acpbun /opt/bridge/acp-bun）；executor 只保留为 Dockerfile stage，
+# 不再单独构建/推送镜像。a2a-server 目标故意不构建：docker.yml 不构建它。
 # ---------------------------------------------------------------------------
 main:
   push:
@@ -65,7 +66,7 @@ main:
             VERSION="$SHORT7"
             echo "$GHCR_PAT" | docker login ghcr.io -u stickland1101 --password-stdin
             FAILED_TARGETS=""
-            # executor 只作为 Dockerfile stage 供 control COPY acp-bun，不再单独构建/推送。
+            # executor/acpbun 只作为 Dockerfile stage 供 control COPY acp-bun，不再单独构建/推送。
             for target in control relay; do
               echo "[$(ts)] target=${target} begin"
               IMAGE="ghcr.io/stickland1101/bridge-${target}"
@@ -209,7 +210,7 @@ main:
             VERSION="$SHORT7"
             # PR 不登录 GHCR、不 push；cache-from 为只读 registry 缓存。
             FAILED_TARGETS=""
-            # executor 只作为 Dockerfile stage（control COPY acp-bun），不单独构建。
+            # executor/acpbun 只作为 Dockerfile stage（control COPY acp-bun），不单独构建。
             for target in control relay; do
               echo "[$(ts)] target=${target} begin"
               IMAGE="ghcr.io/stickland1101/bridge-${target}"
@@ -294,7 +295,7 @@ main:
             VERSION=$(printf '%s' "$CNB_BRANCH" | sed 's/^v//')
             echo "$GHCR_PAT" | docker login ghcr.io -u stickland1101 --password-stdin
             FAILED_TARGETS=""
-            # executor 只作为 Dockerfile stage 供 control COPY acp-bun，不再单独构建/推送。
+            # executor/acpbun 只作为 Dockerfile stage 供 control COPY acp-bun，不再单独构建/推送。
             for target in control relay; do
               echo "[$(ts)] target=${target} begin"
               IMAGE="ghcr.io/stickland1101/bridge-${target}"

@@ -51,7 +51,7 @@ executor-link 承担，不再复活旧转发。relay 和 dash 已经在 Docker �
    ```
 2. **真实 ACP adapter** `-acp-command /opt/bridge/acp-bun/claude-agent-acp`。
    control 镜像在 Dockerfile 的 control 阶段用
-   `COPY --from=executor /opt/bridge/acp-bun /opt/bridge/acp-bun` 带上与执行端同一份
+   `COPY --from=acpbun /opt/bridge/acp-bun /opt/bridge/acp-bun` 带上与执行端同一份
    claude-agent-acp 发布包（v0.109.1，构建时 sha256 校验），不依赖宿主 npm 全局安装。
    这个二进制是 bun 编译、glibc 动态链接，Alpine/musl 镜像自身跑不起来，所以
    a2a-server 像 mcp-relay 一样挂宿主 `/lib64`、`/lib/x86_64-linux-gnu`、`/etc/ld.so.cache`。
