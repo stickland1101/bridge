@@ -43,6 +43,7 @@ invented). `PIPELINE_ENABLED` is also a kill-switch row below.
 | BRIDGE_DOCKER | docker | deploy/deploy_agent.py:2269, deploy/systemd/bridge-deploy-agent.service:17 | docker binary path; missing => smoke UNKNOWN rc2 |
 | BRIDGE_CRED_EXPIRES | unset/required by gate | deploy/deploy_agent.py:719-744 | cert/cred expiry window gate input |
 | BRIDGE_CRED_MAX_EXPIRES | unset/required by gate | deploy/deploy_agent.py:724-744 | max remaining window gate input |
+| BRIDGE_CRED_WINDOW_TRUTH | unset/on | internal/credtools/window.go:15, internal/credtools/window.go:182, internal/credtools/lease.go:494 | off/0/false/no makes cred-lease status inert (no broker read); default projects broker MAX/EXPIRES/renew_count read-only |
 | BRIDGE_TRACE_ID | empty | deploy/deploy_agent.py:1862 | request audit trace id |
 | CODEG_ACP_BINARIES | ~/.local/share/codeg/acp-binaries | deploy/deploy_agent.py:2272 | ACP binary cache root |
 | PYTHONUNBUFFERED | unset (systemd sets 1) | deploy/systemd/bridge-deploy-agent.service:18 | line-buffered logs under systemd |

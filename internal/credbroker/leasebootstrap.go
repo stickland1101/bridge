@@ -1174,15 +1174,20 @@ func LaneEnvironment(brokerURL, token string, cap *Capability) ([]string, error)
 		!strings.HasPrefix(token, TokenPrefixAPI) {
 		return nil, fmt.Errorf("cred-lease: token is not a capability")
 	}
-	return []string{
+	env := []string{
 		LeaseEnvURL + "=" + u.String(),
 		LeaseEnvToken + "=" + token,
 		LeaseEnvExpires + "=" + cap.ExpiresAt.UTC().Format(time.RFC3339),
-		LeaseEnvMaxExpires + "=" + cap.MaxExpiresAt.UTC().Format(time.RFC3339),
 		LeaseEnvID + "=" + cap.ID,
 		LeaseEnvLane + "=" + cap.Lane,
 		LeaseEnvLease + "=" + cap.Lease,
-	}, nil
+	}
+	// UNKNOWN is not zero: no hard deadline means the key is absent, never
+	// 0001-01-01, which downstream doctors would grade as max-before-expires.
+	if !cap.MaxExpiresAt.IsZero() {
+		env = append(env, LeaseEnvMaxExpires+"="+cap.MaxExpiresAt.UTC().Format(time.RFC3339))
+	}
+	return env, nil
 }
 
 // LeaseBootstrapEnabled reads the lane-side opt-in. Absent/empty/off means the

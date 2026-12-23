@@ -543,3 +543,99 @@ func TestWriteEnvFilePermissions(t *testing.T) {
 		t.Fatal("malformed pair must be refused")
 	}
 }
+
+// windowKV reads a KEY=VALUE lane env file for the status test. It is test
+// plumbing only: values are never printed by the test.
+func windowKV(t *testing.T, path string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func TestRunStatusUsesBrokerTruthAndSurfacesStaleLedger(t *testing.T) {
+	f := newCLIFixture(t, true)
+	dir := t.TempDir()
+	spec := writeDecl(t, dir)
+	envPath := filepath.Join(dir, "cred.env")
+	bootEnv := map[string]string{
+		credbroker.EnvLeaseBootstrap: "on",
+		"BRIDGE_CRED_ADMIN_SOCKET":   f.socket,
+	}
+	var out, errb bytes.Buffer
+	if code := run(context.Background(), []string{
+		"bootstrap", "-spec", spec, "-broker-url", "http://127.0.0.1:18996", "-env-out", envPath,
+	}, envFunc(bootEnv), &out, &errb); code != 0 {
+		t.Fatalf("bootstrap exit=%d stderr=%s", code, errb.String())
+	}
+	kv := windowKV(t, envPath)
+	tok := kv["BRIDGE_CRED_TOKEN"]
+	if tok == "" || kv["BRIDGE_CRED_MAX_EXPIRES"] == "" {
+		t.Fatal("bootstrap env file lacks token or MAX")
+	}
+
+	// status must work with the bootstrap switch off: it is read-only.
+	out.Reset()
+	errb.Reset()
+	code := run(context.Background(), []string{"status", "-socket", f.socket, "-token", tok}, envFunc(nil), &out, &errb)
+	if code != 0 {
+		t.Fatalf("status exit=%d stderr=%s out=%s", code, errb.String(), out.String())
+	}
+	var p credtools.WindowProjection
+	if err := json.Unmarshal(out.Bytes(), &p); err != nil {
+		t.Fatalf("decode status: %v (%s)", err, out.String())
+	}
+	if p.Status != credtools.WindowOK || p.MaxExpiresAt == nil || p.RenewCount == nil || *p.RenewCount != 0 {
+		t.Fatalf("projection=%+v", p)
+	}
+	if strings.Contains(out.String(), "cbt_") || strings.Contains(out.String(), tok) {
+		t.Fatal("status output leaked the capability token")
+	}
+
+	// A mutable ledger five hours behind the broker's immutable MAX is stale,
+	// and its token key is ignored (never echoed).
+	ledger := filepath.Join(dir, "ledger.env")
+	max, err := time.Parse(time.RFC3339, kv["BRIDGE_CRED_MAX_EXPIRES"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledgerBody := "BRIDGE_CRED_MAX_EXPIRES=" + max.Add(-5*time.Hour).Format(time.RFC3339) + "\n" +
+		"BRIDGE_CRED_EXPIRES=" + kv["BRIDGE_CRED_EXPIRES"] + "\n" +
+		"BRIDGE_CRED_TOKEN=cbt_ledger_secret_must_not_leak\n"
+	if err := os.WriteFile(ledger, []byte(ledgerBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	code = run(context.Background(), []string{"status", "-socket", f.socket, "-token", tok, "-ledger", ledger}, envFunc(nil), &out, &errb)
+	if code != 1 {
+		t.Fatalf("stale status exit=%d want 1 stderr=%s out=%s", code, errb.String(), out.String())
+	}
+	p = credtools.WindowProjection{}
+	if err := json.Unmarshal(out.Bytes(), &p); err != nil {
+		t.Fatalf("decode stale status: %v (%s)", err, out.String())
+	}
+	if p.Status != credtools.WindowStale || len(p.Stale) == 0 {
+		t.Fatalf("stale projection=%+v", p)
+	}
+	if strings.Contains(out.String(), "cbt_") || strings.Contains(out.String(), "ledger_secret") {
+		t.Fatal("ledger token leaked into status output")
+	}
+
+	// Escape hatch: no socket/token needed and no broker read happens.
+	out.Reset()
+	errb.Reset()
+	code = run(context.Background(), []string{"status"}, envFunc(map[string]string{credtools.EnvWindowTruth: "off"}), &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), `"status":"disabled"`) {
+		t.Fatalf("escape exit=%d out=%s stderr=%s", code, out.String(), errb.String())
+	}
+}

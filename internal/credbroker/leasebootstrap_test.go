@@ -400,6 +400,24 @@ func TestLeaseBootstrapIssuesBoundCapability(t *testing.T) {
 	}
 }
 
+// A capability without a hard deadline must not leak the zero time as if it
+// were a real MAX_EXPIRES: UNKNOWN is an omitted key, never 0001-01-01.
+func TestLaneEnvironmentOmitsUnknownMaxExpires(t *testing.T) {
+	cap := &Capability{
+		ID: "cap-no-max", Lane: "lane-no-max", Lease: "lease-no-max",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+	env, err := LaneEnvironment("http://127.0.0.1:1", "cbt_testcapability", cap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, LeaseEnvMaxExpires+"=") {
+			t.Fatalf("unknown MAX_EXPIRES was synthesized: %q", kv)
+		}
+	}
+}
+
 func TestLeaseRenewBindingRateAndCap(t *testing.T) {
 	f := newLeaseFixture(t, true)
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)

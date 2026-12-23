@@ -299,6 +299,34 @@ func (s *LeaseSession) Renew(ctx context.Context) error {
 	return nil
 }
 
+// LeaseWindow is the broker's own metadata for one capability: the sliding
+// EXPIRES, the immutable hard deadline MAX_EXPIRES and the renewal count.
+// MaxExpiresAt is zero when the broker reports UNKNOWN (no hard deadline).
+type LeaseWindow struct {
+	ID           string
+	ExpiresAt    time.Time
+	MaxExpiresAt time.Time
+	RenewCount   int
+}
+
+// SelfWindow reads /v1/capability/self for the presented token. It is
+// read-only: no capability is minted, renewed or revoked, and the token is
+// only sent as a bearer header (never logged or returned).
+func (c *LeaseClient) SelfWindow(ctx context.Context, token string) (LeaseWindow, error) {
+	if strings.TrimSpace(token) == "" {
+		return LeaseWindow{}, fmt.Errorf("cred-lease: capability token is required")
+	}
+	var resp capabilitySelfResponse
+	if err := c.get(ctx, "/v1/capability/self", token, &resp); err != nil {
+		return LeaseWindow{}, err
+	}
+	var max time.Time
+	if resp.MaxExpiresAt != nil {
+		max = *resp.MaxExpiresAt
+	}
+	return LeaseWindow{ID: resp.ID, ExpiresAt: resp.ExpiresAt, MaxExpiresAt: max, RenewCount: resp.RenewCount}, nil
+}
+
 type leaseEndRequest struct {
 	Lease  string `json:"lease"`
 	Lane   string `json:"lane,omitempty"`
@@ -899,21 +927,12 @@ func parseLeaseDenial(status int, header http.Header, raw []byte) *LeaseClientEr
 	return le
 }
 
-// post sends one JSON request and decodes the response. Error bodies are
-// decoded as a denial ({code,...}) and never echoed verbatim into a log.
-func (c *LeaseClient) post(ctx context.Context, path string, in, out any) error {
-	body, err := json.Marshal(in)
-	if err != nil {
-		return fmt.Errorf("cred-lease: encode request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("cred-lease: build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
+// do sends one request and decodes a successful JSON response. Error bodies
+// are decoded as a denial ({code,...}) and never echoed verbatim into a log.
+func (c *LeaseClient) do(req *http.Request, out any) error {
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("cred-lease: %s: %w", path, err)
+		return fmt.Errorf("cred-lease: %s: %w", req.URL.Path, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -930,6 +949,31 @@ func (c *LeaseClient) post(ctx context.Context, path string, in, out any) error 
 		return fmt.Errorf("cred-lease: decode response: %w", err)
 	}
 	return nil
+}
+
+// post sends one JSON request and decodes the response.
+func (c *LeaseClient) post(ctx context.Context, path string, in, out any) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return fmt.Errorf("cred-lease: encode request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("cred-lease: build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return c.do(req, out)
+}
+
+// get reads one broker record with the caller's own capability. It never
+// mints, renews or revokes anything.
+func (c *LeaseClient) get(ctx context.Context, path, token string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return fmt.Errorf("cred-lease: build request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return c.do(req, out)
 }
 
 // shortLine returns the first non-empty line, trimmed to max bytes.

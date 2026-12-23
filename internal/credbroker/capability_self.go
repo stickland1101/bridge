@@ -76,7 +76,7 @@ type capabilitySelfResponse struct {
 	Status       string                `json:"status"`
 	IssuedAt     time.Time             `json:"issued_at"`
 	ExpiresAt    time.Time             `json:"expires_at"`
-	MaxExpiresAt time.Time             `json:"max_expires_at,omitempty"`
+	MaxExpiresAt *time.Time            `json:"max_expires_at,omitempty"`
 	RenewCount   int                   `json:"renew_count"`
 	Grants       []capabilitySelfGrant `json:"grants"`
 	MergeRefs    []string              `json:"merge_refs"`
@@ -173,21 +173,27 @@ func (s *Server) handleCapabilitySelf(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := capabilitySelfResponse{
-		ID:           cap.ID,
-		Kind:         cap.KindOrDefault(),
-		Repo:         cap.Repo,
-		Lane:         cap.Lane,
-		Lease:        cap.Lease,
-		Trace:        cap.Trace,
-		Session:      cap.Session,
-		Backend:      cap.Backend,
-		Status:       StatusActive,
-		IssuedAt:     cap.IssuedAt,
-		ExpiresAt:    cap.ExpiresAt,
-		MaxExpiresAt: cap.MaxExpiresAt,
-		RenewCount:   cap.RenewCount,
-		Grants:       []capabilitySelfGrant{},
-		MergeRefs:    []string{},
+		ID:         cap.ID,
+		Kind:       cap.KindOrDefault(),
+		Repo:       cap.Repo,
+		Lane:       cap.Lane,
+		Lease:      cap.Lease,
+		Trace:      cap.Trace,
+		Session:    cap.Session,
+		Backend:    cap.Backend,
+		Status:     StatusActive,
+		IssuedAt:   cap.IssuedAt,
+		ExpiresAt:  cap.ExpiresAt,
+		RenewCount: cap.RenewCount,
+		Grants:     []capabilitySelfGrant{},
+		MergeRefs:  []string{},
+	}
+	// UNKNOWN is not zero: omit the hard deadline entirely when this
+	// capability has none, instead of emitting time.Time's year-1 value that
+	// a consumer would parse as a real, long-expired MAX.
+	if !cap.MaxExpiresAt.IsZero() {
+		max := cap.MaxExpiresAt
+		resp.MaxExpiresAt = &max
 	}
 	seenMerge := map[string]bool{}
 	for _, g := range cap.Grants {

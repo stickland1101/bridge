@@ -130,6 +130,11 @@ func LoadLeaseSpecFile(path string) (credbroker.LeaseSpec, error) {
 // RunLease is the testable entry point shared by `cred-lease` and
 // `bridge cred-lease`. It returns a process exit code.
 func RunLease(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	// status is a read-only projection: it must work in a lane that has no
+	// lease-bootstrap privilege, so it is handled before the enable gate.
+	if len(args) > 0 && args[0] == "status" {
+		return cmdStatus(ctx, args[1:], getenv("BRIDGE_CRED_ADMIN_SOCKET"), getenv, stdout, stderr)
+	}
 	capabilityOnly, err := parseCapabilityOnly(getenv(EnvCapabilityOnly))
 	if err != nil {
 		fmt.Fprintf(stderr, "cred-lease: %s: %v\n", EnvCapabilityOnly, err)
@@ -178,15 +183,18 @@ func RunLease(ctx context.Context, args []string, getenv func(string) string, st
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `usage: cred-lease <bootstrap|watch|renew|end> [flags]
+	fmt.Fprint(w, `usage: cred-lease <bootstrap|watch|renew|end|status> [flags]
 
   bootstrap  -spec file.json -broker-url URL [-env-out PATH | -print-env] [-token-out PATH]
   watch      -spec file.json -broker-url URL -env-out PATH [-token-out PATH]
   renew      -lease ID -lane ID [-token TOKEN] [-ttl-s N]
   end        -lease ID [-lane ID] [-reason text]
+  status     [-socket PATH] [-token TOKEN | -token-file PATH] [-ledger PATH]
 
 The admin socket comes from -socket or BRIDGE_CRED_ADMIN_SOCKET.
-The command is inert unless BRIDGE_CRED_LEASE_BOOTSTRAP=on.
+The command is inert unless BRIDGE_CRED_LEASE_BOOTSTRAP=on (status
+is read-only and always available; BRIDGE_CRED_WINDOW_TRUTH=off makes
+it inert without a broker read).
 `)
 }
 
@@ -478,6 +486,83 @@ func cmdRenew(ctx context.Context, args []string, socket string, stdout, stderr 
 		"max_expires_at": sess.Cap.MaxExpiresAt, "renew_count": sess.Cap.RenewCount,
 	})
 	return 0
+}
+
+// cmdStatus projects the broker's own MAX/EXPIRES/renew_count (the single
+// truth source) and optionally compares a mutable ledger snapshot. It never
+// prints a token: the ledger parser retains only the three window keys.
+func cmdStatus(ctx context.Context, args []string, socket string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	sock := fs.String("socket", socket, "broker admin unix socket ($BRIDGE_CRED_ADMIN_SOCKET)")
+	token := fs.String("token", getenv(EnvToken), "capability token ($"+EnvToken+"); never printed")
+	tokenFile := fs.String("token-file", "", "read the capability token from this file")
+	ledger := fs.String("ledger", "", "optional observed KEY=VALUE or flat JSON snapshot to compare")
+	timeout := fs.Duration("timeout", 10*time.Second, "broker read timeout")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	if !WindowTruthEnabled(getenv) {
+		_ = enc.Encode(WindowProjection{Status: WindowDisabled, Source: "escape:" + EnvWindowTruth})
+		return 0
+	}
+	raw := strings.TrimSpace(*token)
+	if *tokenFile != "" {
+		b, err := os.ReadFile(*tokenFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "cred-lease: status: read token file: %v\n", err)
+			return 2
+		}
+		raw = strings.TrimSpace(string(b))
+	}
+	if raw == "" {
+		fmt.Fprintf(stderr, "cred-lease: status needs a capability token (-token, -token-file or %s)\n", EnvToken)
+		return 2
+	}
+	if strings.TrimSpace(*sock) == "" {
+		fmt.Fprintf(stderr, "cred-lease: status needs the broker admin socket (-socket or BRIDGE_CRED_ADMIN_SOCKET)\n")
+		return 2
+	}
+	var observed *Window
+	var problems []string
+	if *ledger != "" {
+		b, err := os.ReadFile(*ledger)
+		if err != nil {
+			fmt.Fprintf(stderr, "cred-lease: status: read ledger: %v\n", err)
+			return 2
+		}
+		w, probs := ParseWindowSnapshot(b)
+		observed, problems = &w, probs
+	}
+	client, err := credbroker.NewLeaseClient(*sock)
+	if err != nil {
+		fmt.Fprintf(stderr, "cred-lease: %v\n", err)
+		return 2
+	}
+	cctx, cancel := context.WithTimeout(ctx, *timeout)
+	defer cancel()
+	got, err := client.SelfWindow(cctx, raw)
+	if err != nil {
+		p := WindowProjection{
+			Status: WindowUnknown, Source: "broker:/v1/capability/self",
+			Observed: observed, Problems: problems,
+			Unknown: []string{"expires_at", "max_expires_at", "renew_count"},
+			Detail:  credbroker.Sanitize(err.Error()),
+		}
+		_ = enc.Encode(p)
+		return WindowExitCode(p.Status)
+	}
+	truth := WindowFrom(got.ExpiresAt, got.MaxExpiresAt, got.RenewCount, true)
+	p := ProjectWindow(truth, observed)
+	p.CapabilityID = got.ID
+	p.Problems = problems
+	if observed != nil {
+		p.Source += "+observed:ledger"
+	}
+	_ = enc.Encode(p)
+	return WindowExitCode(p.Status)
 }
 
 func cmdEnd(ctx context.Context, args []string, socket string, stdout, stderr io.Writer) int {

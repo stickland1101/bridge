@@ -284,7 +284,11 @@ func (c *AdminClient) VerifyDispatch(ctx context.Context, h *DispatchHandle, spe
 	if err := got.check(want, false); err != nil {
 		return err
 	}
-	return checkDispatchExpiry(resp.ExpiresAt, resp.MaxExpiresAt)
+	var maxExpiresAt time.Time
+	if resp.MaxExpiresAt != nil {
+		maxExpiresAt = *resp.MaxExpiresAt
+	}
+	return checkDispatchExpiry(resp.ExpiresAt, maxExpiresAt)
 }
 
 // maxLeaseRenewTooSoonRetries bounds how many broker-advertised too-soon

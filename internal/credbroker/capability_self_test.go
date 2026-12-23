@@ -404,3 +404,35 @@ func TestCapabilitySelfContractRepoRefAllowDeleteNoSecrets(t *testing.T) {
 		t.Fatalf("405 Cache-Control = %q, want no-store", got)
 	}
 }
+
+// UNKNOWN is not zero: a capability with no hard deadline must omit
+// max_expires_at rather than serialize time.Time's zero value (year 1), which
+// consumers would otherwise treat as an already-elapsed real expiry. A known
+// renew_count=0 stays present because zero is a valid count.
+func TestCapabilitySelfUnknownMaxIsOmittedNotZero(t *testing.T) {
+	resp := capabilitySelfResponse{
+		ID: "cap-1", Status: StatusActive,
+		IssuedAt: time.Now().Add(-time.Minute), ExpiresAt: time.Now().Add(time.Hour), RenewCount: 0,
+		Grants: []capabilitySelfGrant{}, MergeRefs: []string{},
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "0001-01-01") || strings.Contains(string(raw), `"max_expires_at"`) {
+		t.Fatalf("unknown max_expires_at leaked as a value: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"renew_count":0`) {
+		t.Fatalf("known renew_count=0 must stay present: %s", raw)
+	}
+
+	known := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	resp.MaxExpiresAt = &known
+	raw, err = json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"max_expires_at":"`+known.Format(time.RFC3339)+`"`) {
+		t.Fatalf("known max_expires_at missing: %s", raw)
+	}
+}

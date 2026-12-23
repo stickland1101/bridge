@@ -280,8 +280,17 @@ func (h *DispatchHandle) CheckBinding(spec DispatchSpec) error {
 }
 
 func checkDispatchExpiry(expiresAt, maxExpiresAt time.Time) error {
-	if !time.Now().Before(expiresAt) || expiresAt.After(maxExpiresAt) {
-		return &Denial{Code: CodeTokenExpired, Hint: "dispatch capability has no usable expiry window"}
+	if maxExpiresAt.IsZero() {
+		// UNKNOWN is not zero: no hard deadline is a distinct denial from an
+		// elapsed one, so an operator sees the missing MAX rather than a
+		// silently invented year-1 expiry.
+		return &Denial{Code: CodeTokenExpired, Hint: "dispatch capability hard deadline is UNKNOWN"}
+	}
+	if !time.Now().Before(expiresAt) {
+		return &Denial{Code: CodeTokenExpired, Hint: "dispatch capability has expired"}
+	}
+	if expiresAt.After(maxExpiresAt) {
+		return &Denial{Code: CodeTokenExpired, Hint: "dispatch capability expires after its hard deadline"}
 	}
 	return nil
 }
