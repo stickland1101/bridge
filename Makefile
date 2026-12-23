@@ -23,7 +23,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	test-session-backups-retention test-session-archive-retention test-disk-watermark-governor test-image-retention \
 	test-disk-retention test-disk-retention-cron test-disk-retention-wiring \
 	test-session-git-next \
-	test-disk-retention-apply-gate test-retention-apply-r2 test-retention-enable-r2 \
+	test-disk-retention-apply-gate test-disk-retention-apply-manifest test-retention-apply-r2 test-retention-enable-r2 \
 	disk-retention-cron-install disk-retention-cron-check \
 	disk-retention-cron-apply-install disk-retention-cron-apply-check \
 	test-mcp-relay-override test-provider-status-retention test-disk-memory-governance \
@@ -123,6 +123,10 @@ test-disk-retention-cron:
 # apply gate 合同：shadow expiry 单一真相、apply 接线可达、旧双写手退役。
 test-disk-retention-apply-gate:
 	python3 deploy/test_disk_retention_apply_gate.py
+
+# apply 清单安全切片：dry-run/apply 同口径对账、漂移拒绝、cap/保留期/在飞保护、逃生零写。
+test-disk-retention-apply-manifest:
+	python3 deploy/test_disk_retention_apply_manifest.py
 
 # 生产 apply/enable 包装：ack 门零写、逃生零写、df 前后证据、真删 fixture、session-git 字节预算。
 test-retention-apply-prod:
