@@ -37,7 +37,35 @@ bridge lane-ledger reconcile [-plan PLAN.md] [-json]
 - `GET /api/lane-ledger/lanes?state=&model=&task_class=&limit=`：lane 列表。
 - `GET /api/lane-ledger/lane?id=<lane_id>`（或 `/lanes/<id>`）：lane + 评估。
 - `GET /api/lane-ledger/evaluations?limit=`：评估列表。
+- `GET /api/lane-ledger/spawn-canary?since=<unix_ms>&window=20`：可复算 spawn canary
+  计数（同一 `lanes` 真相源；`/api/lane-ledger` Snapshot 也内嵌默认窗口结果）。
 - DB 未创建/为空时返回 200 空态（`empty:true`），不 500。
+
+## Spawn canary 计数（部署后连续 20 路零 cancelled）
+
+单一真相源是统一 DB `lanes` 表；不从 dash 日志、dispatch-decision 文本或人工表格另算。
+每个 lane 以 spawn 时间（`dispatched_at` → `queued_at` → `created_at`）排序，`since` 是
+部署/窗口起点。终态分型：
+
+| 分型 | 判定 |
+| --- | --- |
+| `success` | settled/merged/deployed 且有 external id |
+| `cancelled_no_ext` | abandoned 且从未有 external id |
+| `cancelled_with_ext` | abandoned 但已有 external id |
+| `no_external` | 其它终态但没有 external id |
+| `pending` | 非终态（含 blocked），未判定 |
+
+`streak` 是终态序列里从最新往前的连续 `success` 数；`pass` 还要求最新窗口内没有
+`pending`（未判定的路不能提前算通过）。`counts` 是 since 起全量，`window_counts` 是
+最新 `window` 路，二者分开，避免旧取消混淆窗口判定。`verdict` 为
+`pass|hold|fail|unknown`；缺 DB/旧 schema 是 `unknown`，不是 0 或 PASS。
+
+```sh
+bridge lane-ledger spawn-canary -db PATH -spawn-canary-since 2026-12-23T00:00:00Z -spawn-canary-window 20 -json
+bridge snapshot -bridge-db PATH -spawn-canary -spawn-canary-since <unix_ms> -json
+```
+
+`bridge snapshot` 默认不打开 DB（被动快照保持零写）；`-spawn-canary` 显式开启。
 
 ## 接缝与待上线
 

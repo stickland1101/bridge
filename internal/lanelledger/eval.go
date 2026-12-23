@@ -623,6 +623,7 @@ func (l *Ledger) Snapshot(ctx context.Context) (Snapshot, error) {
 		GeneratedAt: l.nowMS(), Path: l.Path(), Lanes: lanes, Evaluations: evals,
 		ByModel: byModel, ByTaskClass: byTask, Counts: counts,
 		InterruptReconciliation: ir,
+		SpawnCanary:             ComputeSpawnCanary(lanes, SpawnCanaryOptions{}),
 		Empty:                   len(lanes) == 0 && len(evals) == 0,
 	}, nil
 }

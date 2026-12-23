@@ -343,6 +343,7 @@ type Snapshot struct {
 	ByTaskClass             []AggregateRow          `json:"by_task_class"`
 	Counts                  map[string]int          `json:"counts"`
 	InterruptReconciliation InterruptReconciliation `json:"interrupt_reconciliation"`
+	SpawnCanary             SpawnCanary             `json:"spawn_canary"`
 	Empty                   bool                    `json:"empty,omitempty"`
 }
 

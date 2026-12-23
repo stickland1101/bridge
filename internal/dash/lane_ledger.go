@@ -36,6 +36,7 @@ func emptyLedgerSnapshot(path string) lanelledger.Snapshot {
 		Lanes: []lanelledger.Lane{}, Evaluations: []lanelledger.Evaluation{},
 		ByModel: []lanelledger.AggregateRow{}, ByTaskClass: []lanelledger.AggregateRow{},
 		Counts: map[string]int{}, Empty: true,
+		SpawnCanary: lanelledger.UnknownSpawnCanary("database not found", lanelledger.SpawnCanaryOptions{}),
 	}
 }
 
@@ -48,6 +49,32 @@ func (c *Collector) handleLaneLedger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := c.laneLedgerDBPath()
+	ctx := r.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	p := strings.TrimSuffix(r.URL.Path, "/")
+	if strings.HasSuffix(p, "/api/lane-ledger/spawn-canary") {
+		q := r.URL.Query()
+		var sinceMS int64
+		if raw := strings.TrimSpace(q.Get("since")); raw != "" {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n < 0 {
+				http.Error(w, "since 需要非负 Unix ms", http.StatusBadRequest)
+				return
+			}
+			sinceMS = n
+		}
+		res, err := lanelledger.ReadSpawnCanary(ctx, path, lanelledger.SpawnCanaryOptions{
+			SinceMS: sinceMS, Window: queryInt(q.Get("window"), lanelledger.DefaultSpawnCanaryWindow),
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, res)
+		return
+	}
 	l, err := c.openLaneLedgerRO(r)
 	if err != nil {
 		if errors.Is(err, lanelledger.ErrNoDB) {
@@ -58,11 +85,6 @@ func (c *Collector) handleLaneLedger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer l.Close()
-	ctx := r.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	p := strings.TrimSuffix(r.URL.Path, "/")
 	switch {
 	case strings.HasSuffix(p, "/api/lane-ledger/lanes"):
 		q := r.URL.Query()

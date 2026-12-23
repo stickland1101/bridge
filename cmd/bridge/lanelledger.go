@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -65,6 +66,8 @@ func cmdLaneLedger(args []string) {
 	spawnAfter := fs.Duration("spawn-after", 0, "reconcile-lanes: 无 external 的 spawn 宽限（0=15m）")
 	mergeAfter := fs.Duration("merge-after", 0, "reconcile-lanes: 已结算未合超龄（0=2h）")
 	mergeP0After := fs.Duration("merge-p0-after", 0, "reconcile-lanes: 已结算未合 P0（0=6h）")
+	spawnCanarySince := fs.String("spawn-canary-since", "", "spawn-canary: 部署/窗口起点（RFC3339 或 Unix ms；空=全历史）")
+	spawnCanaryWindow := fs.Int("spawn-canary-window", lanelledger.DefaultSpawnCanaryWindow, "spawn-canary: 连续成功窗口")
 	verifyRemote := fs.Bool("verify-remote", false, "settle/scan: 用 git ls-remote 校验分支头")
 	allowNoMarker := fs.Bool("allow-no-marker", false, "settle/scan: 允许无 marker 证据")
 	allowUnpushed := fs.Bool("allow-unpushed", false, "settle: 显式允许分支未推送远端也结算（默认拒绝）")
@@ -318,6 +321,33 @@ func cmdLaneLedger(args []string) {
 			}
 			_ = tw.Flush()
 		}
+	case "spawn-canary":
+		sinceMS, err := parseSinceMS(*spawnCanarySince)
+		if err != nil {
+			fail(err)
+		}
+		l := open(false)
+		defer l.Close()
+		res, err := l.SpawnCanary(ctx, lanelledger.SpawnCanaryOptions{SinceMS: sinceMS, Window: *spawnCanaryWindow})
+		if err != nil {
+			fail(err)
+		}
+		if *jsonOut {
+			ledgerPrintJSON(res)
+			return
+		}
+		fmt.Printf("spawn-canary: verdict=%s pass=%v streak=%d/%d remaining=%d pending=%d since=%s source=%s\n",
+			res.Verdict, res.Pass, res.Streak, res.Window, res.Remaining, res.Pending,
+			orDash0(res.SinceMS), res.Source)
+		fmt.Printf("  success=%d cancelled_no_ext=%d cancelled_with_ext=%d no_external=%d pending=%d\n",
+			res.Counts[lanelledger.SpawnOutcomeSuccess], res.Counts[lanelledger.SpawnOutcomeCancelledNoExt],
+			res.Counts[lanelledger.SpawnOutcomeCancelledWithExt], res.Counts[lanelledger.SpawnOutcomeNoExternal],
+			res.Counts[lanelledger.SpawnOutcomePending])
+		fmt.Printf("  reason=%s\n", res.Reason)
+		for _, row := range res.Rows {
+			fmt.Printf("  %s outcome=%s ext=%s spawn_at=%d terminal_at=%d fail=%s\n",
+				row.LaneID, row.Outcome, orDash(row.ExternalID), row.SpawnAtMS, row.TerminalAtMS, orDash(row.FailureClass))
+		}
 	case "snapshot", "snap":
 		l := open(false)
 		defer l.Close()
@@ -487,6 +517,31 @@ func defaultPlanPath() string {
 		}
 	}
 	return ""
+}
+
+func parseSinceMS(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if n < 0 {
+			return 0, fmt.Errorf("since 不能为负数: %q", raw)
+		}
+		return n, nil
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return 0, fmt.Errorf("since 需要 RFC3339 或 Unix ms: %q", raw)
+	}
+	return t.UnixMilli(), nil
+}
+
+func orDash0(ms int64) string {
+	if ms == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d(%s)", ms, time.UnixMilli(ms).UTC().Format(time.RFC3339))
 }
 
 func ledgerPrintJSON(v any) {

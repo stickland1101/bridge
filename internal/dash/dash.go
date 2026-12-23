@@ -1444,6 +1444,7 @@ func (c *Collector) Handler(authSpec string) http.Handler {
 			strings.HasSuffix(p, "/api/lane-ledger/evaluations") || strings.HasSuffix(p, "/api/lane-ledger/evals") ||
 			strings.HasSuffix(p, "/api/lane-ledger/events") ||
 			strings.HasSuffix(p, "/api/lane-ledger/export.md") || strings.HasSuffix(p, "/api/lane-ledger/export") ||
+			strings.HasSuffix(p, "/api/lane-ledger/spawn-canary") ||
 			strings.HasSuffix(p, "/api/lane-ledger/lane"):
 			c.handleLaneLedger(w, r)
 		case strings.HasSuffix(p, "/api/state"):

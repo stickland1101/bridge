@@ -27,6 +27,7 @@ import (
 	"github.com/stickland1101/bridge/internal/diskalert"
 	"github.com/stickland1101/bridge/internal/fsinfo"
 	"github.com/stickland1101/bridge/internal/fslock"
+	"github.com/stickland1101/bridge/internal/lanelledger"
 	"github.com/stickland1101/bridge/internal/supplyread"
 )
 
@@ -56,6 +57,12 @@ type Config struct {
 	// BridgeDBPath 是统一 DB（schema v9 pool_watermark / supply_alerts）。
 	// 缺失文件或旧 schema 无表只产生 supply.status=no_data，不记 errors。
 	BridgeDBPath string `json:"bridge_db_path"`
+	// SpawnCanaryEnabled opts in to opening BridgeDBPath for the spawn canary
+	// counter. Default off keeps the passive snapshot zero-write. SinceMS
+	// anchors the post-deploy window (0 = whole history); Window defaults to 20.
+	SpawnCanaryEnabled bool  `json:"spawn_canary_enabled,omitempty"`
+	SpawnCanarySinceMS int64 `json:"spawn_canary_since_ms,omitempty"`
+	SpawnCanaryWindow  int   `json:"spawn_canary_window,omitempty"`
 	// Now 可注入时钟（单测用）；nil 使用 time.Now。
 	Now func() time.Time `json:"-"`
 }
@@ -117,6 +124,7 @@ type Snapshot struct {
 	Supply        Supply                          `json:"supply"`
 	RelayAgents   supplyread.RelayAgentsSummary   `json:"relay_agents"`
 	DashSnapshots supplyread.DashSnapshotsSummary `json:"dash_snapshots"`
+	SpawnCanary   *lanelledger.SpawnCanary        `json:"spawn_canary,omitempty"`
 	Errors        []string                        `json:"errors"`
 }
 
@@ -291,6 +299,22 @@ func Collect(cfg Config) Snapshot {
 		addErr("dash_snapshots: %v", dsErr)
 	}
 	snap.DashSnapshots = ds
+
+	// spawn_canary: same unified lanes truth as dash/lane-ledger. Opt-in because
+	// opening a WAL DB read-only still touches its shared-memory index; the
+	// passive snapshot default must not write to the observed state tree.
+	if cfg.SpawnCanaryEnabled {
+		sc, scErr := lanelledger.ReadSpawnCanary(context.Background(), cfg.BridgeDBPath, lanelledger.SpawnCanaryOptions{
+			SinceMS: cfg.SpawnCanarySinceMS, Window: cfg.SpawnCanaryWindow,
+		})
+		if scErr != nil {
+			sc = lanelledger.UnknownSpawnCanary(scErr.Error(), lanelledger.SpawnCanaryOptions{
+				SinceMS: cfg.SpawnCanarySinceMS, Window: cfg.SpawnCanaryWindow,
+			})
+			addErr("spawn_canary: %v", scErr)
+		}
+		snap.SpawnCanary = &sc
+	}
 
 	snap.Rev = revOf(snap)
 	return snap

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/stickland1101/bridge/internal/keepersnap"
+	"github.com/stickland1101/bridge/internal/lanelledger"
 )
 
 // cmdSnapshot 输出 keeper 每轮消费的只读复合快照。
@@ -25,6 +26,9 @@ func cmdSnapshot(args []string) {
 	inbox := fs.String("inbox", "", "lane inbox 目录（默认 <state-dir>/lane-inbox）")
 	diskAlertStatus := fs.String("disk-alert-status", "", "磁盘告警 writer 状态文件（回退通道；默认 <state-dir>/disk-watermark-governor.json）")
 	bridgeDB := fs.String("bridge-db", def.BridgeDBPath, "统一 DB 路径（只读读取 schema v9 pool_watermark；缺失=no_data 不是错误）")
+	spawnCanary := fs.Bool("spawn-canary", false, "打开 unified DB 计算 spawn canary 计数（默认关，保持被动快照零写）")
+	spawnCanarySince := fs.String("spawn-canary-since", "", "spawn canary 窗口起点（RFC3339 或 Unix ms；空=全历史）")
+	spawnCanaryWindow := fs.Int("spawn-canary-window", lanelledger.DefaultSpawnCanaryWindow, "spawn canary 连续成功窗口")
 	out := fs.String("out", "", "写入文件（0600，原子替换；空=stdout）")
 	fs.Parse(args)
 	if fs.NArg() > 0 {
@@ -38,6 +42,14 @@ func cmdSnapshot(args []string) {
 	cfg.StateDir = *stateDir
 	cfg.TranscriptsPath = *transcripts
 	cfg.BridgeDBPath = *bridgeDB
+	sinceMS, err := parseSinceMS(*spawnCanarySince)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bridge snapshot: %v\n", err)
+		os.Exit(2)
+	}
+	cfg.SpawnCanaryEnabled = *spawnCanary
+	cfg.SpawnCanarySinceMS = sinceMS
+	cfg.SpawnCanaryWindow = *spawnCanaryWindow
 	if *inbox != "" {
 		cfg.InboxPath = *inbox
 	} else {
@@ -125,6 +137,12 @@ func printSnapshotText(snap keepersnap.Snapshot) {
 	fmt.Printf("transcripts_bytes: %d\n", snap.Transcripts.Bytes)
 	fmt.Printf("transcripts_mtime: %d\n", snap.Transcripts.Mtime)
 	fmt.Printf("inbox_max_seq: %d\n", snap.Inbox.MaxSeq)
+	if sc := snap.SpawnCanary; sc != nil {
+		fmt.Printf("spawn_canary: verdict=%s pass=%v streak=%d/%d remaining=%d pending=%d source=%s\n",
+			sc.Verdict, sc.Pass, sc.Streak, sc.Window, sc.Remaining, sc.Pending, sc.Source)
+	} else {
+		fmt.Println("spawn_canary: disabled")
+	}
 	fmt.Printf("disk_alert: state=%s freshness=%s age_s=%s free_gib=%s unacked=%s source=%s fallback=%v\n",
 		snap.DiskAlert.State, snap.DiskAlert.Freshness,
 		optPtr(snap.DiskAlert.AgeS), optPtr(snap.DiskAlert.FreeGiB), optPtr(snap.DiskAlert.Unacked),
