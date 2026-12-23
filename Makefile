@@ -30,6 +30,8 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	test-relay-streamdrop-backtest test-wip-checkpoint test-live-shape-gate \
 	test-collect-cron collect-cron-install collect-cron-check collect-cron-verify \
 	collect-cron-ensure collect-cron-systemd collect-cron-adopt \
+	test-channel-health-probe channel-health-probe-install channel-health-probe-check \
+	channel-health-probe-ensure channel-health-probe-status channel-health-probe-disable \
 	test-deploy-agent test-deploy-agent-wiring test-deploy-cleanup docker-smoke-deploy-agent \
 	windows-dist
 
@@ -76,6 +78,25 @@ collect-cron-systemd:
 # 先证新（--check），再显式迁移手装 crontab（有备份）。
 collect-cron-adopt:
 	bash deploy/collect-dash-cron/install.sh --adopt-crontab
+
+# channel-health probe 调度：安装器回归 + 部署入口（systemd timer 优先，cron 兜底）。
+test-channel-health-probe:
+	python3 deploy/test_channel_health_probe_install.py
+
+channel-health-probe-install:
+	bash deploy/channel-health-probe/install.sh --ensure
+
+channel-health-probe-check:
+	bash deploy/channel-health-probe/install.sh --check
+
+channel-health-probe-ensure:
+	bash deploy/channel-health-probe/deploy-ensure.sh
+
+channel-health-probe-status:
+	bash deploy/channel-health-probe/deploy-ensure.sh --status
+
+channel-health-probe-disable:
+	bash deploy/channel-health-probe/deploy-ensure.sh --disable
 
 # lane 收件箱：lane_notify 工具 + 参考读者的单测（不需要控制面）
 test-lane-notify:

@@ -1,0 +1,28 @@
+# /etc/cron.d/bridge-channel-health-probe
+#
+# Channel-health probe fallback scheduler (systemd user timer is preferred;
+# see deploy/systemd/bridge-channel-health-probe.timer). Both shapes call the
+# same runtime entrypoint:
+#   deploy/channel-health-probe/run-probe.sh
+#
+# Install idempotently (one managed file, never appends a second line):
+#   sudo bash deploy/channel-health-probe/install.sh --ensure
+#   sudo bash deploy/channel-health-probe/install.sh --enable   # explicit adopt/overwrite
+# --ensure is silent when this file already matches, creates it when missing,
+# and refuses to overwrite a conflicting file (audit it first).
+# Escape switch (default ON): BRIDGE_CHANNEL_HEALTH_PROBE_DISABLED=1|true|yes|on
+# makes --ensure/--enable remove this managed file and not recreate it.
+# Dual-write exit: after this managed /etc/cron.d file is deployed, remove any
+# hand-installed crontab entry for the same wrapper; owner keeper.
+# Exactly one scheduler may be active: do not enable this file while the
+# systemd timer is active.
+#
+# The wrapper sources /home/collin/.config/bridge/channel-health.env when
+# present (secret references only; never literal secrets here):
+#   BRIDGE_CHANNEL_HEALTH_CONFIG=/home/collin/.config/bridge/channel-health.json
+#   BRIDGE_CHANNEL_STABLE_MODEL_API_KEY=...
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+*/5 * * * * collin /home/collin/bridge/deploy/channel-health-probe/run-probe.sh >> /home/collin/.local/state/bridge/channel-health-probe.log 2>&1

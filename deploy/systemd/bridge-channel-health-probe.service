@@ -1,0 +1,23 @@
+[Unit]
+Description=bridge channel-health probe pass (circuit breaker state writer)
+Documentation=https://github.com/stickland1101/bridge
+After=network-online.target
+# Single runtime entrypoint shared with the cron fallback. The installer
+# verifies the wrapper path and log path agree with
+# deploy/cron/bridge-channel-health-probe.cron. Exactly one scheduler may be
+# active: this timer OR the managed /etc/cron.d file, never both.
+# Escape switch: BRIDGE_CHANNEL_HEALTH_PROBE_DISABLED=1 in the probe env file
+# (or the installer's deploy-time switch).
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '%h/bridge/deploy/channel-health-probe/run-probe.sh >> %h/.local/state/bridge/channel-health-probe.log 2>&1'
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+# The probe reads the host state dir and writes the shared state file; a
+# private tmp would hide the shared flock path from the cron shape.
+PrivateTmp=no
+
+[Install]
+WantedBy=default.target

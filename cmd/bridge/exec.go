@@ -66,6 +66,7 @@ type execFlags struct {
 	timeout                                int
 	estMB                                  int64
 	remoteOnly, fallback, why, verbose     bool
+	routerLog                              bool
 	waitMax, queueDeadline                 time.Duration
 	queuePriority                          int
 	argv                                   []string
@@ -86,6 +87,7 @@ func parseExecFlags(args []string) execFlags {
 	queuePriority := fs.Int("queue-priority", 0, "排队优先级（越大越先；同优先级先到先得）")
 	queueDeadline := fs.Duration("queue-deadline", 0, "排队截止时间（从提交起算；0=只用 -wait）")
 	verbose := fs.Bool("v", false, "打印预检/回退过程")
+	routerLog := fs.Bool("router-log", envBool("BRIDGE_EXEC_ROUTER_LOG", true), "把 router 告警打到 stderr（env BRIDGE_EXEC_ROUTER_LOG；false=逃生静默）")
 	trace := fs.String("trace", "", "trace id（默认随机生成，用于把控制面与远端日志对上）")
 	tasks := fs.String("tasks", tasklog.DefaultPath(), "任务历史 JSONL（off=关闭）")
 	fs.Parse(args)
@@ -94,7 +96,8 @@ func parseExecFlags(args []string) execFlags {
 		cwd: *cwd, cfg: *cfg, backend: *backend, agent: *agent,
 		trace: *trace, tasks: *tasks, timeout: *timeout, estMB: *estMB,
 		remoteOnly: *remoteOnly, fallback: *fallback, why: *why, verbose: *verbose,
-		waitMax: *waitMax, queueDeadline: *queueDeadline, queuePriority: *queuePriority,
+		routerLog: *routerLog,
+		waitMax:   *waitMax, queueDeadline: *queueDeadline, queuePriority: *queuePriority,
 		argv: fs.Args(),
 	}
 	if f.cwd == "" {
@@ -135,6 +138,8 @@ type execSession struct {
 
 func newExecSession(f execFlags) *execSession {
 	s := &execSession{f: f}
+	// 先接 router 日志再加载配置：BACKEND-NAME-CONFLICT 等告警发生在 Load 内。
+	installExecRouterLog(f.routerLog, os.Stderr)
 	s.rt = mustRouter(f.cfg)
 	// 与 shim 保持一致：本地路径先映射成远端路径再提交。
 	s.localCwd = f.cwd
@@ -862,6 +867,18 @@ func printSysRows(ctx context.Context, rt *router.Router) {
 
 func pct(v float64) string {
 	return strconv.FormatFloat(v, 'f', 1, 64)
+}
+
+// installExecRouterLog 把 router 包级告警接到 exec 的诊断通道（stderr）。
+// enabled=false 是逃生开关：显式置为 no-op，绝不让上一条命令的闭包残留。
+func installExecRouterLog(enabled bool, w io.Writer) {
+	if !enabled || w == nil {
+		router.Logf = func(string, ...any) {}
+		return
+	}
+	router.Logf = func(format string, a ...any) {
+		fmt.Fprintf(w, "[bridge] router: "+format+"\n", a...)
+	}
 }
 
 func mustRouter(path string) *router.Router {

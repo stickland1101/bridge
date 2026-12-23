@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodic bridge channel-health probe
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=10s
+RandomizedDelaySec=30s
+Persistent=true
+Unit=bridge-channel-health-probe.service
+
+[Install]
+WantedBy=timers.target
