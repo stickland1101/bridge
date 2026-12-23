@@ -79,8 +79,8 @@ func cmdChannelHealthTicker(args []string) {
 		writeChannelHealthJSON(os.Stdout, got)
 	} else {
 		for _, tick := range got {
-			fmt.Printf("tick=%s finished_at_ms=%d mode=%s results=%d\n",
-				tick.TickID, tick.FinishedAtMS, tick.Mode, len(tick.Results))
+			fmt.Printf("tick=%s finished_at_ms=%d mode=%s results=%d decisions=%d\n",
+				tick.TickID, tick.FinishedAtMS, tick.Mode, len(tick.Results), len(tick.Decisions))
 		}
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {

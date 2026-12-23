@@ -40,6 +40,12 @@ func RunProbeTick(ctx context.Context, cfg *Config, statePath string, store *bri
 	rep, probeErr := ProbeAll(cfg, statePath, opts.Probe)
 	finished := opts.Probe.now()
 
+	decisions, decisionWarn := probeDecisions(cfg, statePath, finished, opts.Probe.lookup())
+	warnings := append([]string(nil), rep.Warnings...)
+	if decisionWarn != "" {
+		warnings = append(warnings, decisionWarn)
+	}
+
 	tickID := strings.TrimSpace(opts.TickID)
 	if tickID == "" {
 		tickID = fmt.Sprintf("probe-%d", started.UTC().UnixNano())
@@ -51,7 +57,8 @@ func RunProbeTick(ctx context.Context, cfg *Config, statePath string, store *bri
 		IntervalMS:   opts.Interval.Milliseconds(),
 		Mode:         "shadow",
 		StatePath:    statePath,
-		SummaryJSON:  bridgedb.MarshalChannelProbeSummaryJSON(rep.Warnings, rep.Errors),
+		SummaryJSON:  bridgedb.MarshalChannelProbeSummary(warnings, rep.Errors, decisions),
+		Decisions:    decisions,
 		Results:      make([]bridgedb.ChannelProbeResult, 0, len(rep.Results)),
 	}
 	for _, r := range rep.Results {
@@ -85,6 +92,34 @@ func RunProbeTick(ctx context.Context, cfg *Config, statePath string, store *bri
 		}
 	}
 	return rep, tick, nil
+}
+
+// probeDecisions snapshots the current breaker state and records the routing
+// recommendation for every task class. It is best effort: a state read error
+// becomes a bounded warning and the empty state still yields explicit rows.
+func probeDecisions(cfg *Config, statePath string, now time.Time, lookup func(string) (string, bool)) ([]bridgedb.ChannelProbeDecision, string) {
+	st, err := LoadState(statePath)
+	warn := ""
+	if err != nil {
+		st = newState()
+		warn = "decision state: " + err.Error()
+	}
+	out := make([]bridgedb.ChannelProbeDecision, 0, 3)
+	for _, class := range []TaskClass{TaskP0, TaskNormal, TaskVolume} {
+		dec := Decide(cfg, st, class, now, lookup)
+		out = append(out, bridgedb.ChannelProbeDecision{
+			Class:        string(dec.Class),
+			Action:       dec.Action,
+			Channel:      dec.Channel,
+			ChannelState: dec.ChannelState,
+			Reason:       dec.Reason,
+			Alert:        dec.Alert,
+			Degraded:     dec.Degraded,
+			Chain:        dec.Chain,
+			Rejected:     dec.Rejected,
+		})
+	}
+	return out, warn
 }
 
 // RunProbeTicker runs Ticks probe passes (or until ctx is cancelled), waiting

@@ -29,9 +29,10 @@ const (
 	ChannelProbeStatusStale  = "stale"
 	ChannelProbeStatusError  = "error"
 
-	channelProbeModeShadow = "shadow"
-	channelProbeMaxSummary = 64 << 10
-	channelProbeMaxViews   = 256
+	channelProbeModeShadow   = "shadow"
+	channelProbeMaxSummary   = 64 << 10
+	channelProbeMaxViews     = 256
+	channelProbeMaxDecisions = 8
 )
 
 // ChannelProbeResult is one channel outcome inside a probe tick. It carries
@@ -56,8 +57,24 @@ type ChannelProbeResult struct {
 	Error               string
 }
 
+// ChannelProbeDecision is one routing recommendation captured in the tick's
+// decision log. It contains class/action/channel names and reasons only, never
+// credentials or raw upstream bodies.
+type ChannelProbeDecision struct {
+	Class        string   `json:"class"`
+	Action       string   `json:"action"`
+	Channel      string   `json:"channel,omitempty"`
+	ChannelState string   `json:"channel_state,omitempty"`
+	Reason       string   `json:"reason"`
+	Alert        bool     `json:"alert,omitempty"`
+	Degraded     bool     `json:"degraded,omitempty"`
+	Chain        []string `json:"chain,omitempty"`
+	Rejected     []string `json:"rejected,omitempty"`
+}
+
 // ChannelProbeTick is one persisted probe pass. SummaryJSON is bounded and
-// contains only counts/warnings/errors, never channel credentials.
+// contains only counts/warnings/errors and the bounded decision log, never
+// channel credentials.
 type ChannelProbeTick struct {
 	TickID       string
 	StartedAtMS  int64
@@ -68,6 +85,7 @@ type ChannelProbeTick struct {
 	ConfigHash   string
 	SummaryJSON  string
 	Results      []ChannelProbeResult
+	Decisions    []ChannelProbeDecision
 }
 
 // RecordChannelProbeTick persists one tick and all of its channel results in a
@@ -157,8 +175,9 @@ type ChannelProbeChannelView struct {
 }
 
 // ChannelProbeSummary is the keeper shadow view of the newest probe tick.
-// Counts and channel rows are present only when Status is ok/fresh; stale or
-// missing data is explicit UNKNOWN rather than synthesized zeros.
+// Counts, channel rows and the decision log are present only when Status is
+// ok/fresh; stale or missing data is explicit UNKNOWN rather than synthesized
+// zeros.
 type ChannelProbeSummary struct {
 	Status       string                    `json:"status"`
 	TickID       string                    `json:"tick_id,omitempty"`
@@ -172,6 +191,7 @@ type ChannelProbeSummary struct {
 	NoData       int                       `json:"no_data,omitempty"`
 	Errors       int                       `json:"errors,omitempty"`
 	Channels     []ChannelProbeChannelView `json:"channels,omitempty"`
+	Decisions    []ChannelProbeDecision    `json:"decisions,omitempty"`
 }
 
 // ReadChannelProbeLatest reads the newest probe tick passively (read-only,
@@ -204,9 +224,10 @@ func ReadChannelProbeLatest(ctx context.Context, dbPath string, nowMS, maxAgeMS 
 		return out, nil
 	}
 	var finished int64
-	err = db.QueryRowContext(ctx, `SELECT tick_id,finished_at_ms,mode,results_total,ok_count,open_count,half_open_count,no_data_count,error_count
+	var summaryJSON string
+	err = db.QueryRowContext(ctx, `SELECT tick_id,finished_at_ms,mode,results_total,ok_count,open_count,half_open_count,no_data_count,error_count,summary_json
 		FROM channel_probe_ticks ORDER BY finished_at_ms DESC, tick_id DESC LIMIT 1`).
-		Scan(&out.TickID, &finished, &out.Mode, &out.ResultsTotal, &out.OK, &out.Open, &out.HalfOpen, &out.NoData, &out.Errors)
+		Scan(&out.TickID, &finished, &out.Mode, &out.ResultsTotal, &out.OK, &out.Open, &out.HalfOpen, &out.NoData, &out.Errors, &summaryJSON)
 	if err == sql.ErrNoRows {
 		return ChannelProbeSummary{Status: ChannelProbeStatusNoData}, nil
 	}
@@ -230,6 +251,7 @@ func ReadChannelProbeLatest(ctx context.Context, dbPath string, nowMS, maxAgeMS 
 		}, nil
 	}
 	out.Status = ChannelProbeStatusOK
+	out.Decisions = decodeChannelProbeDecisions(summaryJSON)
 	rows, err := db.QueryContext(ctx, `SELECT channel_id,state,classification,consecutive_failures,observed_pass,quota,cooldown_until_ms
 		FROM channel_probe_results WHERE tick_id=? ORDER BY channel_id LIMIT ?`, out.TickID, channelProbeMaxViews)
 	if err != nil {
@@ -286,8 +308,16 @@ func openChannelProbePassive(dbPath string) (*sql.DB, bool, error) {
 // MarshalChannelProbeSummaryJSON returns a bounded summary document for the
 // tick row. Warnings/errors are truncated; no channel credential is included.
 func MarshalChannelProbeSummaryJSON(warnings, errors []string) string {
+	return MarshalChannelProbeSummary(warnings, errors, nil)
+}
+
+// MarshalChannelProbeSummary is MarshalChannelProbeSummaryJSON plus the bounded
+// decision log. Every text field is clipped and the whole document stays under
+// channelProbeMaxSummary; an oversized document degrades to the plain summary.
+func MarshalChannelProbeSummary(warnings, errors []string, decisions []ChannelProbeDecision) string {
 	const maxList = 16
 	const maxText = 256
+	const maxChain = 16
 	truncate := func(in []string) []string {
 		out := make([]string, 0, maxList)
 		for i, s := range in {
@@ -302,13 +332,52 @@ func MarshalChannelProbeSummaryJSON(warnings, errors []string) string {
 		}
 		return out
 	}
+	clip := func(s string, n int) string {
+		s = strings.TrimSpace(s)
+		if len(s) > n {
+			s = s[:n]
+		}
+		return s
+	}
+	decOut := make([]ChannelProbeDecision, 0, len(decisions))
+	for i, d := range decisions {
+		if i >= channelProbeMaxDecisions {
+			break
+		}
+		d.Class = clip(d.Class, 32)
+		d.Action = clip(d.Action, 32)
+		d.Channel = clip(d.Channel, 128)
+		d.ChannelState = clip(d.ChannelState, 32)
+		d.Reason = clip(d.Reason, maxText)
+		if len(d.Chain) > maxChain {
+			d.Chain = d.Chain[:maxChain]
+		}
+		if len(d.Rejected) > maxChain {
+			d.Rejected = d.Rejected[:maxChain]
+		}
+		decOut = append(decOut, d)
+	}
 	doc := struct {
-		Warnings []string `json:"warnings,omitempty"`
-		Errors   []string `json:"errors,omitempty"`
-	}{Warnings: truncate(warnings), Errors: truncate(errors)}
+		Warnings  []string               `json:"warnings,omitempty"`
+		Errors    []string               `json:"errors,omitempty"`
+		Decisions []ChannelProbeDecision `json:"decisions,omitempty"`
+	}{Warnings: truncate(warnings), Errors: truncate(errors), Decisions: decOut}
 	raw, err := json.Marshal(doc)
 	if err != nil || len(raw) > channelProbeMaxSummary {
 		return "{}"
 	}
 	return string(raw)
+}
+
+func decodeChannelProbeDecisions(summaryJSON string) []ChannelProbeDecision {
+	var doc struct {
+		Decisions []ChannelProbeDecision `json:"decisions"`
+	}
+	if err := json.Unmarshal([]byte(summaryJSON), &doc); err != nil {
+		return nil
+	}
+	if len(doc.Decisions) > channelProbeMaxDecisions {
+		doc.Decisions = doc.Decisions[:channelProbeMaxDecisions]
+	}
+	return doc.Decisions
 }
