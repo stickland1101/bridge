@@ -26,7 +26,7 @@
 | executor | 12 | 12 | 0 |
 | lane | 1 | 1 | 0 |
 | a2a-server | 4 | 4 | 0 |
-| control | 25 | 17 | **-8** |
+| control | 25 | 21 | **-4** |
 
 按构建目标统计「为该目标实际构建的阶段层数」（不含所有目标共享的 build 阶段 11 层）：
 
@@ -36,10 +36,10 @@
 | executor | 12 + 0 | 12 | 12 + 0 | 12 | 0 |
 | lane | 1 + 12 | 13 | 1 + 12 | 13 | 0 |
 | a2a-server | 4 + 0 | 4 | 4 + 0 | 4 | 0 |
-| **control** | 25 + 12（executor） | **37** | 17 + 2（acpbun） | **19** | **-18** |
+| **control** | 25 + 12（executor） | **37** | 21 + 2（acpbun） | **23** | **-14** |
 
 最终镜像自身层数（含继承）：relay 5、executor 12、lane 13、a2a-server 4、
-**control 25 → 17（-8）**。
+**control 25 → 21（-4）**。
 
 ## 2. 体积对照
 
@@ -88,6 +88,9 @@ $ python3 deploy/test_dockerfile_install.py           # rc=0  OK
 $ python3 deploy/test_dockerfile_control_cred_image.py# rc=0  OK
 $ python3 deploy/test_dockerfile_control_git.py       # rc=0  OK
 $ python3 deploy/test_dockerfile_lane_image.py        # rc=0  OK
+$ python3 deploy/test_laneq_deploy_owner.py           # rc=0  OK
+$ python3 deploy/test_reconciler_owner_deploy.py      # rc=0  OK
+$ python3 deploy/test_cnb_ifmodify.py                 # rc=0  OK
 $ bash scripts/merge-gate.sh                          # MERGE_GATE=PASS (build rc=0, vet rc=0)
 ```
 

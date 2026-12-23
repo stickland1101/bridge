@@ -356,21 +356,17 @@ COPY deploy/docker/entrypoint-ui-proxy.sh \
      deploy/docker/entrypoint-dash-tasks.sh \
      deploy/docker/entrypoint-executor-link.sh \
      deploy/docker/entrypoint-a2a-server.sh \
-     deploy/docker/entrypoint-laneq-owner.sh \
-     deploy/docker/entrypoint-reconciler-owner.sh \
      /usr/local/bin/
-COPY deploy/docker/healthcheck-relay.sh \
-     deploy/docker/healthcheck-laneq.sh \
-     deploy/docker/healthcheck-reconciler-owner.sh \
-     deploy/docker/healthcheck-tcp.sh \
-     /usr/local/bin/
+COPY deploy/docker/entrypoint-laneq-owner.sh /usr/local/bin/entrypoint-laneq-owner.sh
+COPY deploy/docker/entrypoint-reconciler-owner.sh /usr/local/bin/entrypoint-reconciler-owner.sh
+COPY deploy/docker/healthcheck-relay.sh deploy/docker/healthcheck-tcp.sh /usr/local/bin/
+COPY deploy/docker/healthcheck-laneq.sh /usr/local/bin/healthcheck-laneq
+COPY deploy/docker/healthcheck-reconciler-owner.sh /usr/local/bin/healthcheck-reconciler-owner
 
 # claude-agent-acp 来自专用 VERSION-free acpbun 阶段，与 executor 同一层；
 # control 不再 COPY --from=executor（否则 --target control 会构建整个 executor）。
 COPY --from=acpbun /opt/bridge/acp-bun /opt/bridge/acp-bun
 RUN mv /usr/local/bin/healthcheck-relay.sh /usr/local/bin/healthcheck \
-    && mv /usr/local/bin/healthcheck-laneq.sh /usr/local/bin/healthcheck-laneq \
-    && mv /usr/local/bin/healthcheck-reconciler-owner.sh /usr/local/bin/healthcheck-reconciler-owner \
     && mv /usr/local/bin/healthcheck-tcp.sh /usr/local/bin/healthcheck-tcp \
     && chmod 0755 /usr/local/bin/codeg-mcp-relay /usr/local/bin/codeg-mcp-workspace \
         /usr/local/bin/claude-transcript-sync /usr/local/bin/entrypoint-ui-proxy.sh \
