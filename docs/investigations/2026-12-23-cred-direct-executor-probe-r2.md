@@ -1,7 +1,7 @@
 # 直连推广执行端探针 R2（只读为主）
 
 - 日期: 2026-12-23
-- 分支: `docs/cred-direct-executor-probe-r2-20261223`
+- 分支: 请求 `docs/cred-direct-executor-probe-r2-20261223`；broker `ref_allow` 拒绝 `docs/*`，实际投递 `feat/cred-direct-executor-probe-r2-20261223`
 - marker: `CRED-DIRECT-EXECUTOR-PROBE-R2-DONE`
 - 工作目录: `/work/bridge`（folder74），隔离 worktree 在会话专属 `/tmp` 子目录
 - 结论: 本机可验项均可读；`useHttpPath` 出现一次后不可复现，记 UNKNOWN。未改生产配置。
@@ -139,9 +139,34 @@ UNKNOWN 不算 PASS。
 ## 新问题
 
 - `/tmp/.gitconfig` 中 `credential.https://github.com.helper=!cred-git-helper --direct` 与 `credential.https://github.com.useHttpPath=true` 在首次读取时可见，随后复读消失（文件无 include，mtime 2026-12-23 13:01:52）。疑似并发 lane 刷新共享 `/tmp` 配置。建议后续 lane 避免共享 HOME/`/tmp` 写 gitconfig。该问题不影响本次 fetch/ls-remote 结论（直连测试显式传参）。
+- broker 的 `ref_allow` 不含 `docs/*`、`investigate/*`，本次只能投递到 `feat/*`；任务指定的 `docs/...` 分支与 lane policy 不一致，需调整任务分支命名或 grant。
+
+## 推送
+
+```
+# 请求分支
+$ git push origin HEAD:refs/heads/docs/cred-direct-executor-probe-r2-20261223
+HTTP 403 {"code":"scope-exceeded","entry":"git/github","hint":"ref is outside ref_allow or the lane policy","op":"push","scope":"refs/heads/docs/cred-direct-executor-probe-r2-20261223"}
+rc=1
+
+# 改 investigate/*
+$ git push origin HEAD:refs/heads/investigate/cred-direct-executor-probe-r2-20261223
+HTTP 403 scope-exceeded（同 hint，scope=refs/heads/investigate/...）
+rc=1
+
+# 改 feat/*
+$ git push origin HEAD:refs/heads/feat/cred-direct-executor-probe-r2-20261223
+ * [new branch]        HEAD -> feat/cred-direct-executor-probe-r2-20261223
+rc=0
+```
+
+- 直连 GitHub push dry-run: `remote: Write access to repository not granted.`（HTTP 403）；当前凭证无可写权限，故走 broker pushurl。
+- 未推 main，未推 beta。
+- 首推 commit: `f7d0f5896be66237646bd5c61938fdc2d9a0e18b`。
 
 ## 结算
 
 - marker: `CRED-DIRECT-EXECUTOR-PROBE-R2-DONE`
-- 分支: `docs/cred-direct-executor-probe-r2-20261223`
-- 未改生产配置；只推任务分支。
+- 请求分支: `docs/cred-direct-executor-probe-r2-20261223`（被 ref_allow 拒绝）
+- 实际投递: `feat/cred-direct-executor-probe-r2-20261223`（push rc=0）
+- 未改生产配置；未推 main/beta。
