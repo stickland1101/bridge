@@ -882,6 +882,12 @@ func (c *Collector) Run(ctx context.Context, interval time.Duration) {
 	defer st.Stop()
 	// The S3 apply sweep is independent of the collection interval: shadow mode
 	// (the default) returns 0 and keeps the gate observational only.
+	// Cold start: converge models.json with the durable temp-key pool before
+	// the first tick. This repairs a projection left stale by a crash or an
+	// older process without touching pool rows or secrets.
+	if err := c.reconcileTempKeyModels(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "dash: temp-key models reconcile: %v\n", err)
+	}
 	gateEvery := tempKeyGateSweepInterval()
 	var gateT *time.Ticker
 	var gateC <-chan time.Time

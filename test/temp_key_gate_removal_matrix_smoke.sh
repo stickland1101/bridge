@@ -34,19 +34,22 @@ class H(BaseHTTPRequestHandler):
 HTTPServer(('127.0.0.1',18994),H).serve_forever()
 PY
 python3 "$D/upstream.py" & UP=$!
-BRIDGE_DB_WRITE=1 BRIDGE_PI_CRED_STORE="$D/store" BRIDGE_PI_CRED_KEY_FILE="$D/master.key" \
-BRIDGE_TEMP_KEY_TTL=1h BRIDGE_TEMP_KEY_GATE_SHADOW=false BRIDGE_TEMP_KEY_GATE_INTERVAL=100ms \
-"$D/bin/bridge" dash -listen 127.0.0.1:18869 -auth-file "$D/auth" -config "$D/config.json" \
-  -creds-store "$D/store" -creds-key-file "$D/master.key" \
-  -creds-db "$D/db/bridge.db" -bridge-db "$D/db/bridge.db" \
-  -temp-keys-models "$D/agent/models.json" >"$D/dash.log" 2>&1 & DASH=$!
-trap 'kill $DASH $UP 2>/dev/null || true; wait 2>/dev/null || true' EXIT
+trap 'kill ${DASH:-} $UP 2>/dev/null || true; wait 2>/dev/null || true' EXIT
 
-for _ in $(seq 1 150); do
-  curl -sf -u admin:apw http://127.0.0.1:18869/api/state >/dev/null && break
-  sleep 0.2
-done
-curl -sf -u admin:apw http://127.0.0.1:18869/api/state >/dev/null
+start_dash() {
+  BRIDGE_DB_WRITE=1 BRIDGE_PI_CRED_STORE="$D/store" BRIDGE_PI_CRED_KEY_FILE="$D/master.key" \
+  BRIDGE_TEMP_KEY_TTL=1h BRIDGE_TEMP_KEY_GATE_SHADOW=false BRIDGE_TEMP_KEY_GATE_INTERVAL=100ms \
+  "$D/bin/bridge" dash -listen 127.0.0.1:18869 -auth-file "$D/auth" -config "$D/config.json" \
+    -creds-store "$D/store" -creds-key-file "$D/master.key" \
+    -creds-db "$D/db/bridge.db" -bridge-db "$D/db/bridge.db" \
+    -temp-keys-models "$D/agent/models.json" >>"$D/dash.log" 2>&1 & DASH=$!
+  for _ in $(seq 1 150); do
+    curl -sf -u admin:apw http://127.0.0.1:18869/api/state >/dev/null && return 0
+    sleep 0.2
+  done
+  curl -sf -u admin:apw http://127.0.0.1:18869/api/state >/dev/null
+}
+start_dash
 
 add_key() {
   local name=$1
@@ -118,4 +121,63 @@ if [ "$grace_removed" != 1 ]; then
   exit 1
 fi
 echo "SMOKE_AUTH_GRACE_REMOVE_OK rc=0 db_row=false models=false"
+
+add_key qualitysmoke
+db_exec "update temp_key_pool set probe_status='malformed', quality_failures=2 where name='qualitysmoke'"
+quality_isolated=0
+for _ in $(seq 1 100); do
+  if [ "$(db_state qualitysmoke)" = isolated ] && ! models_has qualitysmoke; then quality_isolated=1; break; fi
+  sleep 0.1
+done
+if [ "$quality_isolated" != 1 ]; then
+  echo "SMOKE_QUALITY_ISOLATE_FAIL state=$(db_state qualitysmoke)" >&2
+  exit 1
+fi
+echo "SMOKE_QUALITY_ISOLATE_OK rc=0 db_row=true models=false"
+
+db_exec "update temp_key_pool set isolated_at_ms=strftime('%s','now')*1000-7200000 where name='qualitysmoke'"
+quality_removed=0
+for _ in $(seq 1 100); do
+  if [ -z "$(db_state qualitysmoke)" ] && ! models_has qualitysmoke; then quality_removed=1; break; fi
+  sleep 0.1
+done
+if [ "$quality_removed" != 1 ]; then
+  echo "SMOKE_QUALITY_GRACE_REMOVE_FAIL state=$(db_state qualitysmoke)" >&2
+  exit 1
+fi
+echo "SMOKE_QUALITY_GRACE_REMOVE_OK rc=0 db_row=false models=false"
+
+# Cold start: stop dash, corrupt the projection in both directions (an active
+# provider disappears, an orphan appears), then restart and wait for the
+# startup reconcile. Only cred:// references are written here.
+add_key coldlive
+kill "$DASH" 2>/dev/null || true
+wait "$DASH" 2>/dev/null || true
+python3 - "$D/agent/models.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path) as f:
+    doc = json.load(f)
+providers = doc.setdefault("providers", {})
+providers.pop("temp-key-coldlive", None)
+providers["temp-key-orphan"] = {
+    "name": "Temp Key orphan", "api": "openai-completions",
+    "baseUrl": "http://127.0.0.1:18994/v1", "apiKey": "cred://ai/orphan",
+    "models": [{"id": "m1"}],
+}
+with open(path, "w") as f:
+    json.dump(doc, f, indent=2)
+    f.write("\n")
+PY
+start_dash
+coldstart=0
+for _ in $(seq 1 100); do
+  if models_has coldlive && ! grep -q '"temp-key-orphan"' "$D/agent/models.json"; then coldstart=1; break; fi
+  sleep 0.1
+done
+if [ "$coldstart" != 1 ]; then
+  echo "SMOKE_COLDSTART_RECONCILE_FAIL coldlive=$(grep -c 'temp-key-coldlive' "$D/agent/models.json" || true) orphan=$(grep -c 'temp-key-orphan' "$D/agent/models.json" || true)" >&2
+  exit 1
+fi
+echo "SMOKE_COLDSTART_RECONCILE_OK rc=0 active_restored=true orphan_removed=true"
 echo "SMOKE_DIR=$D"

@@ -746,6 +746,17 @@ func parseTempKeyModelsDoc(snapshot tempKeyModelsSnapshot) (map[string]any, erro
 	return doc, nil
 }
 
+// tempKeyProjectable reports whether a pool row may still receive new work and
+// therefore belongs in the generated models.json projection. Isolated and
+// retiring rows keep their DB row and secret so in-flight requests can finish,
+// but they must never be re-advertised to new work.
+func tempKeyProjectable(e bridgedb.TempKeyPoolEntry) bool {
+	if e.State == bridgedb.TempKeyPoolStateIsolated || e.State == bridgedb.TempKeyPoolStateRetiring {
+		return false
+	}
+	return e.IsolatedAtMS <= 0 && e.RetireAtMS <= 0
+}
+
 // generateTempKeyModels rebuilds the generated provider section solely from
 // the DB pool rows (plus the preserved non-temp providers in models.json).
 // Every generated provider uses apiKey=cred://ai/<name>; plaintext never enters
@@ -777,6 +788,9 @@ func generateTempKeyModels(snapshot tempKeyModelsSnapshot, oldEntries, newEntrie
 		}
 	}
 	for _, e := range newEntries {
+		if !tempKeyProjectable(e) {
+			continue
+		}
 		if !strings.HasPrefix(e.Provider, tempKeyDefaultProvider) {
 			if _, exists := providers[e.Provider]; exists && !oldManaged[e.Provider] {
 				return nil, fmt.Errorf("models.json provider 冲突：%s", e.Provider)
@@ -799,6 +813,71 @@ func generateTempKeyModels(snapshot tempKeyModelsSnapshot, oldEntries, newEntrie
 		return nil, fmt.Errorf("models.json 序列化失败")
 	}
 	return append(raw, '\n'), nil
+}
+
+// tempKeyModelsHasManagedProvider reports whether models.json still carries a
+// provider owned by the temp-key pool. It lets startup reconciliation skip a
+// file that has nothing to do with temp keys (and therefore must not be
+// reformatted or rewritten).
+func tempKeyModelsHasManagedProvider(snapshot tempKeyModelsSnapshot) bool {
+	doc, err := parseTempKeyModelsDoc(snapshot)
+	if err != nil {
+		// Let the generate path surface the real parse error.
+		return true
+	}
+	providers, _ := doc["providers"].(map[string]any)
+	for name, raw := range providers {
+		if strings.HasPrefix(name, tempKeyDefaultProvider) {
+			return true
+		}
+		m, _ := raw.(map[string]any)
+		apiKey, _ := m["apiKey"].(string)
+		label, _ := m["name"].(string)
+		if strings.HasPrefix(apiKey, "cred://ai/") && strings.HasPrefix(label, "Temp Key ") {
+			return true
+		}
+	}
+	return false
+}
+
+// reconcileTempKeyModels makes the generated models.json projection match the
+// durable pool rows at process start. It repairs both directions: missing
+// active providers are added and stale isolated/retiring/orphaned temp
+// providers are dropped. It never mutates the pool or the keystore, so a
+// restart cannot delete a secret that an in-flight request still needs.
+func (c *Collector) reconcileTempKeyModels(ctx context.Context) error {
+	modelsPath := strings.TrimSpace(c.tempKeysModelsPath())
+	dbPath := strings.TrimSpace(c.tempKeyDBPath())
+	if modelsPath == "" || dbPath == "" {
+		return nil
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	c.tempKeyApplyMu.Lock()
+	defer c.tempKeyApplyMu.Unlock()
+	snapshot, err := readTempKeyModelsSnapshot(modelsPath)
+	if err != nil {
+		return err
+	}
+	rows, _, err := c.listTempKeyPool(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 && !tempKeyModelsHasManagedProvider(snapshot) {
+		return nil
+	}
+	modelsBytes, err := generateTempKeyModels(snapshot, rows, rows)
+	if err != nil {
+		return err
+	}
+	if snapshot.existed && bytes.Equal(snapshot.data, modelsBytes) {
+		return nil
+	}
+	return writeTempKeyModelsAtomic(modelsPath, modelsBytes, snapshot.mode)
 }
 
 func writeTempKeyModelsAtomic(path string, data []byte, mode os.FileMode) error {

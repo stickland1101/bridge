@@ -56,6 +56,16 @@ func TestTempKeyGateSweepRemovalMatrix(t *testing.T) {
 			},
 		},
 		{
+			name: "quality-isolates-then-cleans",
+			mutate: func(row *bridgedb.TempKeyPoolEntry) {
+				row.ProbeStatus, row.QualityFailures = "malformed", tempkeygate.DefaultQualityFailureLimit
+			},
+			want: want{
+				state: bridgedb.TempKeyPoolStateIsolated, reason: tempkeygate.ReasonQualityIsolated,
+				dbKept: true, secretKept: true,
+			},
+		},
+		{
 			name: "probe-consecutive-failures-remove-all",
 			mutate: func(row *bridgedb.TempKeyPoolEntry) {
 				row.ProbeStatus, row.ConsecutiveFailures = "upstream_down", tempkeygate.DefaultProbeFailureLimit
