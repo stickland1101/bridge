@@ -8,7 +8,8 @@ image retention tool (deploy/image-retention.py) so an operator/cron run:
   * honors BRIDGE_RETENTION_APPLY_DISABLED=1 (plus the underlying escape envs)
     as a fully inert escape switch: rc=0, no lock/state/heartbeat/evidence,
     no child process, no docker calls;
-  * records df free bytes before/after, child summaries, step rcs and the
+  * records df free bytes before/after, child summaries (including the
+    apply manifest path/plan digest/reconcile outcome), step rcs and the
     enable-package result in an atomic 0600 evidence JSON;
   * enforces the policy shadow exit_date for --apply (expired => rc=2,
     zero writes before schedule/evidence/tree) and provides --exit-schedule
@@ -218,6 +219,10 @@ def _disk_cmd(args):
         cmd += ["--heartbeat", args.heartbeat]
     if args.shadow_records is not None:
         cmd += ["--shadow-records", args.shadow_records]
+    if args.apply_manifest is not None:
+        cmd += ["--apply-manifest", args.apply_manifest]
+    if args.expect_manifest is not None:
+        cmd += ["--expect-manifest", args.expect_manifest]
     if args.disabled:
         cmd += ["--disabled"]
     if args.apply:
@@ -297,6 +302,12 @@ def main(argv=None, out=print):
     parser.add_argument("--no-alert", action="store_true")
     parser.add_argument("--heartbeat", default=None)
     parser.add_argument("--shadow-records", default=None)
+    parser.add_argument("--apply-manifest", default=None,
+                        help="dry-run/apply manifest JSON path with plan "
+                             "digest and per-item rollback instructions")
+    parser.add_argument("--expect-manifest", default=None,
+                        help="apply only: require this reviewed dry-run "
+                             "manifest to match the current plan")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--apply-ack", default=None)
     parser.add_argument("--disabled", action="store_true")
@@ -459,6 +470,12 @@ def main(argv=None, out=print):
         "summary": disk_summary,
         "stderr_tail": disk_err.strip()[-400:],
     }
+    evidence["apply_manifest"] = {
+        "path": disk_summary.get("manifest_path"),
+        "schema": disk_summary.get("manifest_schema"),
+        "plan_sha256": disk_summary.get("plan_sha256"),
+        "reconcile": disk_summary.get("reconcile"),
+    }
     steps.append({"name": "disk", "rc": disk_rc})
     if disk_rc != 0:
         df_after = _df_info(args.df_path)
@@ -470,6 +487,9 @@ def main(argv=None, out=print):
             "reclaimed_bytes": disk_summary.get("reclaimed_bytes", 0),
             "disk_rc": disk_rc,
             "apply_gate": disk_summary.get("apply_gate"),
+            "manifest_path": disk_summary.get("manifest_path"),
+            "plan_sha256": disk_summary.get("plan_sha256"),
+            "reconcile": disk_summary.get("reconcile"),
         })
 
     if args.skip_images:
@@ -512,6 +532,9 @@ def main(argv=None, out=print):
         "disk_rc": disk_rc,
         "image_rc": image_info.get("rc", 0),
         "apply_gate": disk_summary.get("apply_gate"),
+        "manifest_path": disk_summary.get("manifest_path"),
+        "plan_sha256": disk_summary.get("plan_sha256"),
+        "reconcile": disk_summary.get("reconcile"),
         "df_before_free_bytes": df_before["free_bytes"],
         "df_after_free_bytes": df_after["free_bytes"],
     })

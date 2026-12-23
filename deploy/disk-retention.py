@@ -28,6 +28,7 @@ import argparse
 import calendar
 import fcntl
 import gzip
+import hashlib
 import importlib.util
 import json
 import os
@@ -50,6 +51,78 @@ DEFAULT_LANE_INBOX_ROOT = "~/.local/state/bridge/lane-inbox"
 DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES = 64 << 20
 SNAPSHOT_NAME_RE = re.compile(r"^snapshot-[0-9]+\.json$")
 HEX_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+DEFAULT_APPLY_MANIFEST_SCHEMA = "bridge-disk-retention-apply-manifest/v1"
+DEFAULT_APPLY_MANIFEST_NAME = "disk-retention-apply-manifest.json"
+
+# Apply is limited to this explicit reclaimable allowlist. Every entry carries
+# an honest recovery class and a per-item rollback instruction persisted in
+# the apply manifest before any data mutation. An unknown op is downgraded to
+# skip/no-rollback-instruction and can never be executed by apply.
+APPLY_ROLLBACK_BY_OP = {
+    "transcript_archive": {
+        "reversible": True,
+        "recovery": "local-recoverable-from-archive",
+        "rollback": (
+            "restore the original plaintext from {path}.gz "
+            "(gzip -dc {path}.gz > {path}); then append a compensating "
+            "delete-archive record for {path}.gz to the archive index"),
+    },
+    "delete_archive": {
+        "reversible": False,
+        "recovery": "external-backup-only",
+        "rollback": (
+            "local delete is irreversible past archive_retention_days; "
+            "restore {path} from the control-host backup/snapshot if audit "
+            "needs it, then verify the archive index record"),
+    },
+    "delete_backup": {
+        "reversible": False,
+        "recovery": "external-backup-or-newer-retained-slot",
+        "rollback": (
+            "local delete of old backup {path} is irreversible; restore "
+            "from the newest retained session-backup slot or off-host "
+            "snapshot, or regenerate from live sessions if still available"),
+    },
+    "delete_session_git": {
+        "reversible": False,
+        "recovery": "regenerate-from-source-or-backup",
+        "rollback": (
+            "recreate {path} by re-running the session-git snapshot if the "
+            "source repo still exists, otherwise restore from backup; "
+            "the snapshot was verified settled/clean/merged-or-pushed"),
+    },
+    "delete_lane_inbox": {
+        "reversible": False,
+        "recovery": "db-mirror-or-external-backup",
+        "rollback": (
+            "restore settled lane directory {path} from the unified DB "
+            "lane_inbox table or host backup if audit needs it"),
+    },
+    "prune_lane_events": {
+        "reversible": False,
+        "recovery": "external-db-backup-only",
+        "rollback": (
+            "aged/capped lane_events rows in {path} are irreversibly "
+            "pruned; restore bridge.db from the latest backup/snapshot if "
+            "audit needs the rows"),
+    },
+    "prune_lane_inbox": {
+        "reversible": False,
+        "recovery": "external-db-backup-only",
+        "rollback": (
+            "aged/capped lane_inbox rows in {path} are irreversibly "
+            "pruned; restore bridge.db from the latest backup/snapshot if "
+            "audit needs the rows"),
+    },
+    "checkpoint_wal": {
+        "reversible": True,
+        "recovery": "logical-data-preserved-in-db",
+        "rollback": (
+            "no row restore needed: checkpoint-wal merges/truncates the WAL "
+            "for {path} while logical rows remain in bridge.db; restore the "
+            "pre-checkpoint WAL copy only if a forensic backup was taken"),
+    },
+}
 
 
 def _load_module(name, filename):
@@ -179,10 +252,13 @@ def _resolve_roots(policy, args):
         tr.get("index_path", "~/.local/state/bridge/session-archive-index.jsonl"))
     lock = args.lock or _expand("~/.local/state/bridge/disk-retention.lock")
     state = args.state or _expand("~/.local/state/bridge/disk-retention-state.json")
+    manifest = getattr(args, "apply_manifest", None) or os.path.join(
+        os.path.dirname(os.path.abspath(state)), DEFAULT_APPLY_MANIFEST_NAME)
     return {"transcripts": acp, "pi": pi, "backups": backups,
             "session_git": git, "lane_inbox": lane_inbox,
             "bridge_db": bridge_db,
-            "index": index, "lock": lock, "state": state}
+            "index": index, "lock": lock, "state": state,
+            "manifest": manifest}
 
 
 def _resolve_tier(policy, args):
@@ -1434,6 +1510,134 @@ def _write_state_atomic(path, payload):
         raise
 
 
+def _manifest_identity(items):
+    ident = []
+    for item in items or []:
+        if item.get("action") == "skip":
+            continue
+        ident.append((
+            str(item.get("data_class") or ""),
+            str(item.get("path") or ""),
+            str(item.get("action") or ""),
+            int(item.get("bytes") or 0),
+        ))
+    return sorted(ident)
+
+
+def _manifest_plan_sha256(items):
+    payload = json.dumps(_manifest_identity(items), ensure_ascii=False,
+                         separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _manifest_item_record(item):
+    op = item.get("op") or ""
+    spec = APPLY_ROLLBACK_BY_OP.get(op) or {}
+    path = str(item.get("path") or "")
+    return {
+        "data_class": item.get("data_class"),
+        "path": path,
+        "action": item.get("action"),
+        "bytes": int(item.get("bytes") or 0),
+        "reason": item.get("reason"),
+        "reclaimable": True,
+        "reversible": bool(spec.get("reversible", False)),
+        "recovery": spec.get("recovery", "unknown"),
+        "rollback": str(spec.get("rollback", "")).replace("{path}", path),
+        "applied": None,
+        "actual_bytes": 0,
+        "detail": "planned",
+    }
+
+
+def _manifest_safety(plans, rollback_missing=0):
+    counts = {
+        "in_flight": 0,
+        "uncertain": 0,
+        "protected": 0,
+        "round_cap": 0,
+        "not_expired": 0,
+        "gate_blocked": 0,
+        "other_skipped": 0,
+        "rollback_missing": int(rollback_missing),
+    }
+    for item in plans:
+        if item.get("action") != "skip":
+            continue
+        reason = str(item.get("reason") or "")
+        if reason.startswith("in-flight") or reason.startswith("skip-inflight"):
+            counts["in_flight"] += 1
+        elif "uncertain" in reason:
+            counts["uncertain"] += 1
+        elif reason.startswith("protected-path"):
+            counts["protected"] += 1
+        elif reason.startswith("round-cap"):
+            counts["round_cap"] += 1
+        elif reason.startswith("not-expired") or \
+                reason.startswith("archive-retention-not-expired"):
+            counts["not_expired"] += 1
+        elif reason.startswith("gate-blocked"):
+            counts["gate_blocked"] += 1
+        else:
+            counts["other_skipped"] += 1
+    return counts
+
+
+def _manifest_summary(items, planned_bytes, applied_count=0,
+                      applied_bytes=0, failed_count=0, skipped_count=0,
+                      cap_hits=0, protected_hits=0, rollback_missing=0):
+    return {
+        "planned_count": len(items),
+        "planned_bytes": int(planned_bytes),
+        "applied_count": int(applied_count),
+        "applied_bytes": int(applied_bytes),
+        "failed_count": int(failed_count),
+        "reclaimed_bytes": int(applied_bytes),
+        "bytes_delta": int(applied_bytes) - int(planned_bytes),
+        "skipped_count": int(skipped_count),
+        "round_cap_hits": int(cap_hits),
+        "protected_hits": int(protected_hits),
+        "rollback_missing": int(rollback_missing),
+    }
+
+
+def _manifest_doc(policy_path, mode, phase, tier, now, items, plan_sha256,
+                  reconcile, safety, summary):
+    return {
+        "schema": DEFAULT_APPLY_MANIFEST_SCHEMA,
+        "ts": int(now),
+        "ts_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(now))),
+        "mode": mode,
+        "phase": phase,
+        "tier": tier,
+        "policy": policy_path,
+        "plan_sha256": plan_sha256,
+        "items": items,
+        "summary": summary,
+        "reconcile": reconcile,
+        "safety": safety,
+        "rollback_note": (
+            "apply only executes the policy reclaimable allowlist; every "
+            "item carries recovery and rollback instructions; unknown ops "
+            "are downgraded to skip/no-rollback-instruction before apply"),
+    }
+
+
+def _load_manifest_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except FileNotFoundError:
+        return None, "missing"
+    except Exception as exc:
+        return None, "unreadable:%s" % exc
+    if not isinstance(doc, dict):
+        return None, "invalid:not-object"
+    if doc.get("schema") != DEFAULT_APPLY_MANIFEST_SCHEMA:
+        return None, "schema-mismatch"
+    return doc, ""
+
+
 def _heartbeat_doc(s):
     return {
         "schema": "bridge-disk-retention-heartbeat/v1",
@@ -1457,6 +1661,8 @@ def _heartbeat_doc(s):
         "shadow_exit_date": (s.get("shadow") or {}).get("exit_date"),
         "shadow_owner": (s.get("shadow") or {}).get("owner"),
         "limit_hits": s.get("limit_hits"),
+        "manifest_path": s.get("manifest_path"),
+        "plan_sha256": s.get("plan_sha256"),
     }
 
 
@@ -1640,6 +1846,15 @@ def _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source,
                     "lane_inbox", {}),
                 "wal_checkpoint_mode": (policy.get("bridge_db", {}) or {}).get(
                     "wal_checkpoint_mode", "TRUNCATE"),
+            },
+            "apply_manifest": {
+                "schema": DEFAULT_APPLY_MANIFEST_SCHEMA,
+                "path": roots.get("manifest"),
+                "rollback_required": True,
+                "reconcile": (
+                    "apply verifies a prior dry-run manifest at the same "
+                    "--apply-manifest path (or --expect-manifest) and "
+                    "refuses on plan drift with zero data mutation"),
             },
         })
     s["retention"] = retention
@@ -1855,6 +2070,13 @@ def main(argv=None, out=print):
     parser.add_argument("--shadow-records", default=None,
                         help="dry-run shadow records JSON path (would-delete "
                              "list + amount + shadow exit metadata)")
+    parser.add_argument("--apply-manifest", default=None,
+                        help="apply manifest JSON path (dry-run and apply "
+                             "same-caliber plan digest + per-item rollback "
+                             "instructions; apply default is sibling of state)")
+    parser.add_argument("--expect-manifest", default=None,
+                        help="apply only: require this dry-run manifest to "
+                             "match the current plan before any data mutation")
     parser.add_argument("--disabled", action="store_true",
                         help="escape switch: halt all actions")
     parser.add_argument("--disabled-file", default=None,
@@ -2032,6 +2254,19 @@ def main(argv=None, out=print):
                 item["bytes"] = 0
                 item["op"] = None
                 protected_hits += 1
+        # Only the explicit reclaimable allowlist may reach apply; an item
+        # without a rollback instruction is downgraded before cap selection.
+        rollback_missing = 0
+        for item in plans:
+            if item["action"] == "skip":
+                continue
+            if item.get("op") not in APPLY_ROLLBACK_BY_OP:
+                item["would_action"] = item["action"]
+                item["action"] = "skip"
+                item["reason"] = "no-rollback-instruction:op=%s" % item.get("op")
+                item["bytes"] = 0
+                item["op"] = None
+                rollback_missing += 1
         cap_hits = _apply_cap(plans, cap, out)
         shadow_doc = None
         if args.shadow_records and not args.apply:
@@ -2042,6 +2277,146 @@ def main(argv=None, out=print):
                 summary["errors"] += 1
                 _emit(out, "error", error="shadow-records-failed:%s" % exc)
 
+        manifest_out = roots.get("manifest") \
+            if (args.apply or args.apply_manifest) else None
+        manifest_items = []
+        manifest_by_id = {}
+        planned_bytes = 0
+        for item in plans:
+            if item["action"] == "skip":
+                continue
+            rec = _manifest_item_record(item)
+            manifest_items.append(rec)
+            manifest_by_id[id(item)] = rec
+            planned_bytes += int(item["bytes"])
+        plan_sha256 = _manifest_plan_sha256(manifest_items)
+        safety = _manifest_safety(plans, rollback_missing)
+        reconcile = {
+            "source": "self-plan",
+            "expected_plan_sha256": None,
+            "actual_plan_sha256": plan_sha256,
+            "matched": None,
+            "same_caliber": True,
+            "outcome_matched": None,
+            "mismatches": [],
+            "note": ("dry-run and apply share one planner; pass the "
+                     "dry-run --apply-manifest path or --expect-manifest "
+                     "to gate apply on plan digest"),
+        }
+        if args.apply:
+            expected_path = args.expect_manifest
+            expected_doc = None
+            blocked_reason = ""
+            blocked_mismatches = []
+            if expected_path:
+                expected_doc, err = _load_manifest_file(expected_path)
+                if err:
+                    blocked_reason = "manifest-%s" % err
+                elif expected_doc.get("mode") != "dry-run":
+                    blocked_reason = "manifest-not-dryrun"
+            elif manifest_out and os.path.exists(manifest_out):
+                doc0, err0 = _load_manifest_file(manifest_out)
+                if err0:
+                    blocked_reason = "manifest-%s" % err0
+                elif doc0.get("mode") == "dry-run":
+                    expected_path = manifest_out
+                    expected_doc = doc0
+                # An existing apply manifest is just the previous round.
+            if expected_doc is not None:
+                expected_sha = str(expected_doc.get("plan_sha256") or "")
+                expected_ident = _manifest_identity(expected_doc.get("items"))
+                actual_ident = _manifest_identity(manifest_items)
+                reconcile["source"] = expected_path
+                reconcile["expected_plan_sha256"] = expected_sha
+                if expected_sha != plan_sha256:
+                    blocked_mismatches.append("plan-sha256-mismatch")
+                if expected_ident != actual_ident:
+                    exp_set = set(expected_ident)
+                    act_set = set(actual_ident)
+                    for row in sorted(exp_set - act_set)[:10]:
+                        blocked_mismatches.append("missing-planned:%s" % (row,))
+                    for row in sorted(act_set - exp_set)[:10]:
+                        blocked_mismatches.append("unplanned:%s" % (row,))
+                if blocked_mismatches:
+                    blocked_reason = "plan-drift"
+            elif blocked_reason:
+                reconcile["source"] = expected_path or (manifest_out or "")
+            if blocked_reason:
+                reconcile["matched"] = False
+                reconcile["outcome_matched"] = False
+                reconcile["mismatches"] = blocked_mismatches
+                s = _summary_base("dry-run", args.apply, tier, free_bytes,
+                                  probe_source, actions, False, cap,
+                                  _actions_log(actions, False, tier))
+                _attach_policy_metadata(s, policy, policy_path, roots, cap,
+                                        cap_source, now)
+                s.update(gate_info)
+                s.update({
+                    "mode": "dry-run",
+                    "apply_requested": True,
+                    "halted": True,
+                    "skipped": blocked_reason,
+                    "reclaimed_bytes": 0,
+                    "manifest_path": manifest_out,
+                    "manifest_schema": DEFAULT_APPLY_MANIFEST_SCHEMA,
+                    "plan_sha256": plan_sha256,
+                    "reconcile": reconcile,
+                    "apply_manifest": {
+                        "path": manifest_out,
+                        "schema": DEFAULT_APPLY_MANIFEST_SCHEMA,
+                        "plan_sha256": plan_sha256,
+                        "reconcile": reconcile,
+                    },
+                })
+                _emit(out, "reconcile", state="blocked",
+                      reason=blocked_reason,
+                      expected_plan_sha256=reconcile.get(
+                          "expected_plan_sha256"),
+                      actual_plan_sha256=plan_sha256,
+                      source=reconcile.get("source"),
+                      mismatches=blocked_mismatches[:10])
+                _emit_summary(out, s, None)
+                return 2
+            if expected_doc is not None:
+                reconcile["matched"] = True
+
+        manifest_summary = _manifest_summary(
+            manifest_items, planned_bytes,
+            skipped_count=sum(1 for it in plans if it["action"] == "skip"),
+            cap_hits=cap_hits, protected_hits=protected_hits,
+            rollback_missing=rollback_missing)
+        manifest_doc = _manifest_doc(
+            policy_path, mode, "planned", tier, now, manifest_items,
+            plan_sha256, reconcile, safety, manifest_summary)
+        manifest_error = None
+        if manifest_out:
+            try:
+                _write_state_atomic(manifest_out, manifest_doc)
+            except Exception as exc:
+                manifest_error = "apply-manifest-write-failed:%s" % exc
+                if args.apply:
+                    s = _summary_base("dry-run", args.apply, tier, free_bytes,
+                                      probe_source, actions, False, cap,
+                                      _actions_log(actions, False, tier))
+                    _attach_policy_metadata(s, policy, policy_path, roots, cap,
+                                            cap_source, now)
+                    s.update(gate_info)
+                    s.update({
+                        "mode": "dry-run", "apply_requested": True,
+                        "halted": True,
+                        "skipped": "manifest-write-failed",
+                        "reclaimed_bytes": 0,
+                        "manifest_path": manifest_out,
+                        "manifest_error": manifest_error,
+                        "plan_sha256": plan_sha256,
+                        "reconcile": reconcile,
+                    })
+                    _emit(out, "error", error=manifest_error)
+                    _emit_summary(out, s, None)
+                    return 1
+                summary["errors"] += 1
+                _emit(out, "error", error=manifest_error)
+
         settle = float(policy.get("transcripts", {}).get(
             "settle_seconds", 1.0))
         if args.apply and not escape_on and settle > 0 and any(
@@ -2051,6 +2426,7 @@ def main(argv=None, out=print):
 
         reclaimed = 0
         action_count = 0
+        failed_count = 0
         for item in plans:
             if item["action"] == "skip":
                 _emit_item(out, item, mode)
@@ -2083,7 +2459,14 @@ def main(argv=None, out=print):
                     ok, actual, detail = False, 0, "unknown-op"
             except Exception as exc:
                 ok, actual, detail = False, 0, "apply-error:%s" % exc
+            rec = manifest_by_id.get(id(item))
             if not ok:
+                failed_count += 1
+                if rec is not None:
+                    rec["applied"] = False
+                    rec["actual_bytes"] = 0
+                    rec["detail"] = detail
+                    rec["result"] = "failed"
                 item["action"] = "skip"
                 item["reason"] = "apply-failed:%s" % detail
                 item["bytes"] = 0
@@ -2093,17 +2476,54 @@ def main(argv=None, out=print):
             item["reason"] = "%s:%s" % (item["reason"], detail)
             reclaimed += int(actual)
             action_count += 1
+            if rec is not None:
+                rec["applied"] = True
+                rec["actual_bytes"] = int(actual)
+                rec["detail"] = detail
+                rec["result"] = "applied"
+                rec["reason"] = item["reason"]
             _emit_item(out, item, "apply", applied=True)
 
         if not args.apply:
             reclaimed = sum(int(it["bytes"]) for it in plans
                             if it["action"] != "skip")
             action_count = sum(1 for it in plans if it["action"] != "skip")
+        if args.apply and manifest_out and not manifest_error:
+            reconcile["outcome_matched"] = (failed_count == 0)
+            if reconcile.get("expected_plan_sha256") is not None:
+                reconcile["matched"] = bool(reconcile.get("matched")) \
+                    and failed_count == 0
+            manifest_summary = _manifest_summary(
+                manifest_items, planned_bytes,
+                applied_count=action_count, applied_bytes=reclaimed,
+                failed_count=failed_count,
+                skipped_count=sum(1 for it in plans
+                                  if it["action"] == "skip"),
+                cap_hits=cap_hits, protected_hits=protected_hits,
+                rollback_missing=rollback_missing)
+            manifest_doc = _manifest_doc(
+                policy_path, "apply",
+                "completed" if failed_count == 0 else "partial",
+                tier, now, manifest_items, plan_sha256, reconcile, safety,
+                manifest_summary)
+            try:
+                _write_state_atomic(manifest_out, manifest_doc)
+            except Exception as exc:
+                manifest_error = "apply-manifest-final-write-failed:%s" % exc
+                summary["errors"] += 1
+                _emit(out, "error", error=manifest_error)
         s = _summary_base(mode, args.apply, tier, free_bytes, probe_source,
                           actions, False, cap,
                           _actions_log(actions, False, tier))
         _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source, now)
         s.update(gate_info)
+        manifest_ref = {
+            "path": manifest_out,
+            "schema": DEFAULT_APPLY_MANIFEST_SCHEMA,
+            "phase": manifest_doc.get("phase") if manifest_doc else None,
+            "plan_sha256": plan_sha256,
+            "reconcile": reconcile,
+        }
         s.update({
             "shadow_records": args.shadow_records,
             "shadow_would_delete_count": len((shadow_doc or {}).get(
@@ -2114,6 +2534,11 @@ def main(argv=None, out=print):
                 "exit_date") if isinstance(policy, dict) else None),
             "shadow_owner": ((policy.get("shadow") or {}).get(
                 "owner") if isinstance(policy, dict) else None),
+            "manifest_path": manifest_out,
+            "manifest_schema": DEFAULT_APPLY_MANIFEST_SCHEMA,
+            "plan_sha256": plan_sha256,
+            "reconcile": reconcile,
+            "apply_manifest": manifest_ref,
             "reclaimed_bytes": int(reclaimed),
             "actions": int(action_count),
             "skipped": sum(1 for it in plans if it["action"] == "skip"),
@@ -2129,6 +2554,8 @@ def main(argv=None, out=print):
                 "total": int(cap_hits + protected_hits),
             },
         })
+        if manifest_error:
+            s["manifest_error"] = manifest_error
         _maybe_alert(s, policy, args, now)
         _emit_summary(out, s, args.heartbeat)
         if args.apply:
@@ -2136,7 +2563,7 @@ def main(argv=None, out=print):
                 _write_state_atomic(roots["state"], s)
             except OSError:
                 pass
-        return 0
+        return 1 if (manifest_error and not args.apply) else 0
     finally:
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
