@@ -248,3 +248,31 @@ func TestMirrorFlightErrorIsSharedThenRetried(t *testing.T) {
 		t.Fatalf("fetch calls = %d, want 2", got)
 	}
 }
+
+func TestConfigMirrorValidation(t *testing.T) {
+	base := Config{DataAddr: "127.0.0.1:0", AdminSocket: "/tmp/mirror-test.sock", StateDir: "/tmp/mirror-test-state"}
+	bad := base
+	bad.Mirror = "bogus"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("unknown mirror mode must be rejected")
+	}
+	rel := base
+	rel.Mirror = MirrorOn
+	rel.MirrorDir = "relative"
+	if err := rel.Validate(); err == nil {
+		t.Fatal("relative mirror_dir must be rejected")
+	}
+	neg := base
+	neg.MirrorMaxBytes = -1
+	if err := neg.Validate(); err == nil {
+		t.Fatal("negative mirror_max_bytes must be rejected")
+	}
+	ok := base
+	ok.Mirror = "On"
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid mirror config rejected: %v", err)
+	}
+	if ok.Mirror != MirrorOn {
+		t.Fatalf("mirror mode not normalized: %q", ok.Mirror)
+	}
+}
