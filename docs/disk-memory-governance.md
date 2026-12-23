@@ -107,12 +107,46 @@ python3 deploy/provider-status-retention.py --root /path --json
 现有 `bridge-transcript-retention` 定时器可保留作为独立兜底，也可
 在确认本触发器后停用，避免同一天重复跑同一保留工具（工具幂等）。
 
+## 增长归因（只读判据）
+
+`deploy/disk-growth-attribution.py` 只回答“哪类数据在涨、当前水位加增长率是否该告警”，
+不删除、不压缩、不 prune、不改配置。类的根路径来自本仓
+`deploy/disk-retention-policy.json`（单一真相源），镜像分类复用
+`deploy/disk_memory_audit.py`，不另造第二套判定。
+
+```bash
+# 第一次：显式写一份快照（快照路径不得落在被审计根内）
+python3 deploy/disk-growth-attribution.py --write-snapshot /var/tmp/disk-snap-1.json
+
+# 之后：与基线比较；默认只打印，不写任何文件
+python3 deploy/disk-growth-attribution.py --snapshot /var/tmp/disk-snap-1.json --json
+```
+
+覆盖类：ACP/pi 转录、归档索引、lane-inbox（含各 lane 子目录）、session-backups、
+session-git、bridge.db 及 `-wal`/`-shm`、Docker 镜像（可选）。缺失/不可读一律
+`UNKNOWN`，新出现或消失的类不按 0 基线计算增量。
+
+判据（默认值，均可 CLI 覆盖）：
+
+| 条件 | 结果 |
+|---|---|
+| 可用空间 `<= 12 GiB` / `<= 8 GiB`（若 policy 有 `watermark.low_below_gib`/`critical_below_gib` 则以 policy 为准） | `warn` / `critical` |
+| 按窗口内 used 增量外推，距 critical 水位 `<= 24h` | `alert_required=true` |
+| 增长率 `>= 0.5 GiB/h` | `alert_required=true` |
+| 窗口 `< 60s` 或时间戳不可信 | 不投影，只报当前水位 |
+
+输出同时给 `regenerable`（仅镜像/临时构建类的低风险人工复核项，`executed=false`）
+与 `retention_review`（已有保留工具的 dry-run 命令，绝不建议手工 `rm`）。
+`--fail-on-alert` 时：`critical` 退出 3，其它告警退出 2。
+
 ## 回测清单
 
 1. 临时目录/临时文件运行单测（不碰真实状态）：
    ```bash
    python3 deploy/test_provider_status_retention.py   # 12 例
    python3 deploy/test_disk_memory_governance.py      # 18 例
+   python3 deploy/test_disk_memory_audit.py           # 5 例
+   python3 deploy/test_disk_growth_attribution.py     # 8 例
    python3 deploy/test_transcript_retention.py        # 16 例
    ```
 2. 线上只读 dry-run：

@@ -26,7 +26,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	disk-retention-cron-install disk-retention-cron-check \
 	disk-retention-cron-apply-install disk-retention-cron-apply-check \
 	test-mcp-relay-override test-provider-status-retention test-disk-memory-governance \
-	test-disk-memory-audit \
+	test-disk-memory-audit test-disk-growth-attribution \
 	test-relay-streamdrop-backtest test-wip-checkpoint test-live-shape-gate \
 	test-collect-cron collect-cron-install collect-cron-check collect-cron-verify \
 	collect-cron-ensure collect-cron-systemd collect-cron-adopt \
@@ -170,6 +170,10 @@ test-disk-memory-governance:
 # 磁盘/内存只读审计：目录构成、镜像 running/rollback/regenerable 分类、缺失 UNKNOWN 三态。
 test-disk-memory-audit:
 	python3 deploy/test_disk_memory_audit.py
+
+# 增长归因：两份只读快照按类比较、新/消失类不按零计、水位投影判据。
+test-disk-growth-attribution:
+	python3 deploy/test_disk_growth_attribution.py
 
 # relay STREAM-DROP / 热加载回测工具的内置 fixture 自检（不需要 relay 进程）。
 test-relay-streamdrop-backtest:
