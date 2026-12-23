@@ -29,6 +29,10 @@ type fakeGitHubDirect struct {
 	expiresIn  time.Duration
 	nextToken  int
 	failStatus int
+	// throttleStatus simulates GitHub's primary/secondary rate limit.
+	throttleStatus int
+	retryAfter     string
+	requests       int
 }
 
 func newFakeGitHubDirect(t *testing.T) *fakeGitHubDirect {
@@ -37,6 +41,14 @@ func newFakeGitHubDirect(t *testing.T) *fakeGitHubDirect {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.requests++
+		if f.throttleStatus != 0 {
+			if f.retryAfter != "" {
+				w.Header().Set("Retry-After", f.retryAfter)
+			}
+			w.WriteHeader(f.throttleStatus)
+			return
+		}
 		if f.failStatus != 0 {
 			http.Error(w, "upstream failure", f.failStatus)
 			return
@@ -68,6 +80,12 @@ func newFakeGitHubDirect(t *testing.T) *fakeGitHubDirect {
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+func (f *fakeGitHubDirect) requestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests
 }
 
 func directFetchKeyPEM(t *testing.T) (*rsa.PrivateKey, string) {
@@ -291,6 +309,53 @@ func TestDirectFetchMintNarrowingJWTClaimsCacheAndRevoke(t *testing.T) {
 		t.Fatalf("audit missing direct-fetch coordinates/expiry/fingerprint: %s", audit)
 	}
 	_ = cap
+}
+
+func TestDirectFetchThrottlesUpstreamRateLimit(t *testing.T) {
+	gh, _, srv, _, _ := newDirectFetchFixture(t)
+	data := httptest.NewServer(srv.DataHandler())
+	defer data.Close()
+	tok, _ := issueDirectFetch(t, srv.Store, "stickland1101/bridge", []string{OpFetch}, "tr-direct-throttle")
+
+	base := time.Now()
+	srv.DirectFetch.SetClock(func() time.Time { return base })
+	gh.throttleStatus = http.StatusTooManyRequests
+	gh.retryAfter = "30"
+
+	code, body, raw := postDirectFetch(t, data.URL, tok, `{"repo":"stickland1101/bridge"}`)
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("throttled mint = %d %s, want 429", code, raw)
+	}
+	if got, _ := body["retry_after_s"].(float64); got < 29.9 || got > 30.1 {
+		t.Fatalf("retry_after_s = %v, want ~30", body["retry_after_s"])
+	}
+	if n := gh.requestCount(); n != 1 {
+		t.Fatalf("upstream requests = %d, want 1", n)
+	}
+
+	// While the cooldown is active the broker must refuse locally instead of
+	// hammering GitHub again.
+	code, body, raw = postDirectFetch(t, data.URL, tok, `{"repo":"stickland1101/bridge"}`)
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("cooldown mint = %d %s, want 429", code, raw)
+	}
+	if got, _ := body["retry_after_s"].(float64); got <= 0 || got > 30 {
+		t.Fatalf("cooldown retry_after_s = %v, want (0,30]", body["retry_after_s"])
+	}
+	if n := gh.requestCount(); n != 1 {
+		t.Fatalf("cooldown hit upstream: requests = %d, want 1", n)
+	}
+
+	// After the advertised wait a real mint is attempted again.
+	gh.throttleStatus = 0
+	srv.DirectFetch.SetClock(func() time.Time { return base.Add(31 * time.Second) })
+	code, _, raw = postDirectFetch(t, data.URL, tok, `{"repo":"stickland1101/bridge"}`)
+	if code != http.StatusOK {
+		t.Fatalf("mint after cooldown = %d %s, want 200", code, raw)
+	}
+	if n := gh.requestCount(); n != 2 {
+		t.Fatalf("upstream requests after cooldown = %d, want 2", n)
+	}
 }
 
 func TestDirectFetchBatchRevokeSettlesTokens(t *testing.T) {

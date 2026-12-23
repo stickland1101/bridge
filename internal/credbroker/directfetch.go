@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,11 @@ const (
 	defaultGitHubAPIBase   = "https://api.github.com"
 	defaultTokenCacheGuard = 30 * time.Second
 	githubJWTMaxLifetime   = 180 * time.Second
+	// Upstream installation-token mints share one GitHub App rate limit.
+	// A throttle response cools the whole direct-fetch plane down for a
+	// bounded time so lane retries cannot amplify the upstream 429.
+	defaultUpstreamThrottle = 60 * time.Second
+	maxUpstreamThrottle     = 5 * time.Minute
 )
 
 // defaultDirectFetchRepoIDs maps the five repos selected on the GitHub App
@@ -88,20 +94,23 @@ type directFetchCacheKey struct {
 // installation token and tracks those tokens so revocation can delete them at
 // GitHub.
 type DirectFetch struct {
-	store    *Store
-	keys     *KeyStore
-	audit    *AuditLog
-	apiBase  string
-	client   *http.Client
-	now      func() time.Time
-	guard    time.Duration
-	repoIDs  map[string]int64
-	keyOnce  sync.Once
-	key      *rsa.PrivateKey
-	keyErr   error
-	mu       sync.Mutex
-	cache    map[directFetchCacheKey]directFetchToken
-	revoking sync.Mutex
+	store   *Store
+	keys    *KeyStore
+	audit   *AuditLog
+	apiBase string
+	client  *http.Client
+	now     func() time.Time
+	guard   time.Duration
+	repoIDs map[string]int64
+	keyOnce sync.Once
+	key     *rsa.PrivateKey
+	keyErr  error
+	mu      sync.Mutex
+	cache   map[directFetchCacheKey]directFetchToken
+	// throttleUntil is guarded by mu: while set, mint requests are refused
+	// locally with Retry-After instead of calling GitHub.
+	throttleUntil time.Time
+	revoking      sync.Mutex
 }
 
 func NewDirectFetch(cfg DirectFetchConfig) (*DirectFetch, error) {
@@ -363,6 +372,14 @@ func (d *DirectFetch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if wait := d.throttleUntil.Sub(now); wait > 0 {
+		d.mu.Unlock()
+		den := &Denial{Code: CodeQuotaExceeded, Entry: DirectFetchEntry, Op: OpFetch, Scope: repo,
+			Hint: "upstream installation-token throttle active", RetryAfter: wait}
+		d.auditDeny(cp, repo, den, r)
+		writeDenial(w, http.StatusTooManyRequests, den)
+		return
+	}
 	repoID, ok := d.repoID(repo)
 	if !ok {
 		den := &Denial{Code: CodeRepoNotAllowed, Entry: DirectFetchEntry, Op: OpFetch, Scope: repo, Hint: "repository is not mapped to the GitHub App installation"}
@@ -389,6 +406,19 @@ func (d *DirectFetch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	instToken, exp, err := d.mintInstallationToken(r.Context(), jwt, repoID)
 	if err != nil {
+		var throttle *upstreamThrottleError
+		if errors.As(err, &throttle) {
+			until := now.Add(throttle.retryAfter)
+			if until.After(d.throttleUntil) {
+				d.throttleUntil = until
+			}
+			d.mu.Unlock()
+			den := &Denial{Code: CodeQuotaExceeded, Entry: DirectFetchEntry, Op: OpFetch, Scope: repo,
+				Hint: "GitHub App installation token exchange throttled", RetryAfter: throttle.retryAfter}
+			d.auditDeny(cp, repo, den, r)
+			writeDenial(w, http.StatusTooManyRequests, den)
+			return
+		}
 		d.mu.Unlock()
 		den := &Denial{Code: CodeUpstreamError, Entry: DirectFetchEntry, Op: OpFetch, Hint: "GitHub App installation token exchange failed"}
 		d.auditDeny(cp, repo, den, r)
@@ -542,6 +572,62 @@ type githubInstallationTokenResponse struct {
 	ExpiresAt string `json:"expires_at"`
 }
 
+// upstreamThrottleError marks a GitHub rate-limit refusal so the handler can
+// cool down and answer 429+Retry-After instead of a generic 502.
+type upstreamThrottleError struct{ retryAfter time.Duration }
+
+func (e *upstreamThrottleError) Error() string { return "direct fetch upstream throttled" }
+
+func parseRetryAfter(raw string, now time.Time) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(raw); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if when, err := http.ParseTime(raw); err == nil {
+		if wait := when.Sub(now); wait > 0 {
+			return wait
+		}
+	}
+	return 0
+}
+
+// upstreamThrottleRetryAfter classifies primary (429) and secondary
+// (403 + rate-limit headers) GitHub refusals and derives a bounded wait.
+func upstreamThrottleRetryAfter(resp *http.Response, now time.Time) (time.Duration, bool) {
+	if resp == nil {
+		return 0, false
+	}
+	throttled := resp.StatusCode == http.StatusTooManyRequests
+	if !throttled && resp.StatusCode == http.StatusForbidden {
+		throttled = strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0" ||
+			strings.TrimSpace(resp.Header.Get("Retry-After")) != ""
+	}
+	if !throttled {
+		return 0, false
+	}
+	wait := parseRetryAfter(resp.Header.Get("Retry-After"), now)
+	if wait <= 0 {
+		if reset, err := strconv.ParseInt(strings.TrimSpace(resp.Header.Get("X-RateLimit-Reset")), 10, 64); err == nil && reset > 0 {
+			if d := time.Unix(reset, 0).Sub(now); d > 0 {
+				wait = d
+			}
+		}
+	}
+	if wait <= 0 {
+		wait = defaultUpstreamThrottle
+	}
+	if wait > maxUpstreamThrottle {
+		wait = maxUpstreamThrottle
+	}
+	return wait, true
+}
+
 func (d *DirectFetch) mintInstallationToken(ctx context.Context, jwt string, repoID int64) (string, time.Time, error) {
 	endpoint := d.apiBase + fmt.Sprintf("/app/installations/%d/access_tokens", githubInstallationID)
 	payload := struct {
@@ -571,6 +657,9 @@ func (d *DirectFetch) mintInstallationToken(ctx context.Context, jwt string, rep
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		if wait, throttled := upstreamThrottleRetryAfter(resp, d.now()); throttled {
+			return "", time.Time{}, &upstreamThrottleError{retryAfter: wait}
+		}
 		return "", time.Time{}, fmt.Errorf("direct fetch upstream status %d", resp.StatusCode)
 	}
 	var parsed githubInstallationTokenResponse
