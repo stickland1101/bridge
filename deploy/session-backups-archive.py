@@ -570,6 +570,7 @@ def _archive_locked(snapshot_path, archive_root, level=DEFAULT_LEVEL,
     doc = {
         "v": 1,
         "schema": MANIFEST_SCHEMA,
+        "store_schema": SCHEMA,
         "snapshot": name,
         "source": snapshot_path,
         "created_at": float(now if now is not None else time.time()),
@@ -589,7 +590,7 @@ def _archive_locked(snapshot_path, archive_root, level=DEFAULT_LEVEL,
     if index:
         try:
             _append_index(root, {
-                "v": 1, "schema": INDEX_SCHEMA,
+                "v": 1, "schema": INDEX_SCHEMA, "store_schema": SCHEMA,
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "action": "archive", "snapshot": name,
                 "source": snapshot_path, "manifest": manifest,
@@ -1011,7 +1012,7 @@ def _gc_locked(archive_root, max_count=DEFAULT_MAX_COUNT,
             root, [r["refs"] for r in remaining])
         try:
             _append_index(root, {
-                "v": 1, "schema": INDEX_SCHEMA,
+                "v": 1, "schema": INDEX_SCHEMA, "store_schema": SCHEMA,
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "action": "gc", "deleted": summary["deleted"],
                 "blobs_deleted": summary["blobs_deleted"],

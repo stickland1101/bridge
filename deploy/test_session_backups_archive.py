@@ -28,6 +28,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -320,6 +321,30 @@ class SessionBackupsArchiveTest(unittest.TestCase):
         dest = self.base / "concurrent-restored"
         self.mod.restore_snapshot(str(self.arch), "20261223-131313", str(dest))
         self.assertEqual(self.snapshot_tree(dest), self.snapshot_tree(snap))
+
+    def test_cold_start_empty_or_missing_root_is_noop(self):
+        summary = self.mod.gc(str(self.arch), max_count=1, apply=True,
+                              out=lambda _l: None)
+        self.assertEqual(summary["manifests"], 0)
+        self.assertEqual(summary["deleted"], 0)
+        self.assertFalse(self.arch.exists(), "gc must not create a root")
+        self.arch.mkdir()
+        summary = self.mod.gc(str(self.arch), max_count=1, apply=True,
+                              out=lambda _l: None)
+        self.assertEqual((summary["manifests"], summary["deleted"]), (0, 0))
+        self.assertEqual(self.mod.main(["ls", "--archive-root",
+                                        str(self.arch)]), 0)
+
+    def test_disk_full_during_compress_leaves_no_manifest(self):
+        snap = self.make_snapshot("20261223-141414", {"x.txt": b"x" * 1000})
+        with unittest.mock.patch.object(
+                self.mod, "zstd_compress",
+                side_effect=OSError(28, "No space left on device")):
+            with self.assertRaises(OSError):
+                self.mod.archive_snapshot(str(snap), str(self.arch))
+        self.assertEqual(self.manifests(), [])
+        self.assertEqual(self.blobs(), [])
+        self.assertTrue((snap / "x.txt").is_file())
 
     # --- CLI smoke ----------------------------------------------------------
     def test_cli_archive_then_restore_smoke(self):
