@@ -83,6 +83,19 @@ func TestPumpCapsToolResultEndToEnd(t *testing.T) {
 							if _, err := os.Stat(p); err != nil {
 								t.Fatalf("摘要中的 spool 路径不可达：%v", err)
 							}
+							var env map[string]any
+							if err := json.Unmarshal([]byte(txt), &env); err == nil {
+								id, _ := env["artifact_id"].(string)
+								// <root>/<pump>/s1/artifacts/<id>.bin -> root=<pump>
+								root := filepath.Dir(filepath.Dir(filepath.Dir(p)))
+								full, err := fetchToolArtifact(root, "s1", id)
+								if err != nil || string(full) != big {
+									t.Fatalf("pump artifact 取回失败：err=%v len=%d", err, len(full))
+								}
+								if _, err := fetchToolArtifact(root, "s2", id); err == nil {
+									t.Fatal("pump artifact 跨会话取回应被拒绝")
+								}
+							}
 						}
 					}
 				}
