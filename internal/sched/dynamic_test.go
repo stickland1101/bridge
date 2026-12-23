@@ -85,3 +85,16 @@ func TestDynamicEnabledEnvEscape(t *testing.T) {
 		t.Fatal("env 空串不覆盖配置，配置 false 应为 false")
 	}
 }
+
+func TestDynamicSourceInstaBoxIsLeased(t *testing.T) {
+	if got := DynamicSource("leased", "instabox"); got != "instabox" {
+		t.Fatalf("DynamicSource(leased, instabox) = %q", got)
+	}
+	if !IsLeasedDynamicSource("instabox") {
+		t.Fatal("instabox 必须按带 TTL 的租约来源计权（临期降权/租约字段）")
+	}
+	// 常驻机器不能被误判成租约。
+	if IsLeasedDynamicSource(DynamicSource("resident", "instabox")) {
+		t.Fatal("resident must not be leased")
+	}
+}

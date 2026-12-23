@@ -70,6 +70,33 @@ func TestPlanOnboardPrizedDefaults(t *testing.T) {
 	}
 }
 
+func TestPlanOnboardLeasedWithLeaseFile(t *testing.T) {
+	dir := t.TempDir()
+	lease := filepath.Join(dir, "instabox-lease.json")
+	if err := os.WriteFile(lease, []byte(`{"version":1,"leases":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanOnboard(OnboardOptions{
+		Provider: "instabox", Name: "instabox-canary", LeaseFile: lease,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan.Policy
+	if p.Kind != KindLeased || p.Provider != "instabox" || !p.IsLeasedRuntime() || p.IsResidentRuntime() {
+		t.Fatalf("policy = kind=%q provider=%q leased=%v", p.Kind, p.Provider, p.IsLeasedRuntime())
+	}
+	if p.LeaseFile != lease {
+		t.Fatalf("lease_file = %q want %q", p.LeaseFile, lease)
+	}
+	if got := p.SchedSection(); got != KindColab {
+		t.Fatalf("SchedSection = %q, want colab fallback", got)
+	}
+	if got := p.RegisterPath(); got != "/v1/tunnel/register-instabox" {
+		t.Fatalf("register path = %q", got)
+	}
+}
+
 func TestPlanOnboardAllocatesAndOverridesPorts(t *testing.T) {
 	existing := []Policy{{Name: "agent", Listen: Listen{Backend: 19021, Relay: 18883}}}
 	plan, err := PlanOnboard(OnboardOptions{Provider: "vps1", Name: "vps1"}, existing)

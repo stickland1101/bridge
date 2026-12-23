@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,6 +139,8 @@ func newAIHarness(t *testing.T) *aiHarness {
 	entries := map[string]Entry{
 		"ai/mock": {Name: "ai/mock", Kind: KindAI, Upstream: mock.srv.URL,
 			TokenEnv: "CREDBROKER_TEST_AI_UPSTREAM"},
+		"cloud/instabox": {Name: "cloud/instabox", Kind: KindAI, Upstream: mock.srv.URL,
+			TokenEnv: "CREDBROKER_TEST_AI_UPSTREAM"},
 		"git/mock": {Name: "git/mock", Kind: KindGit, Upstream: "http://127.0.0.1:1",
 			TokenEnv: "CREDBROKER_TEST_GIT_UPSTREAM"},
 	}
@@ -152,6 +155,11 @@ func newAIHarness(t *testing.T) *aiHarness {
 
 func (h *aiHarness) issue(lane string, models []string, quotaReq int, quotaTok int64, ttl time.Duration) string {
 	h.t.Helper()
+	return h.issueEntry("ai/mock", lane, models, quotaReq, quotaTok, ttl)
+}
+
+func (h *aiHarness) issueEntry(entry, lane string, models []string, quotaReq int, quotaTok int64, ttl time.Duration) string {
+	h.t.Helper()
 	if ttl == 0 {
 		ttl = time.Hour
 	}
@@ -162,7 +170,7 @@ func (h *aiHarness) issue(lane string, models []string, quotaReq int, quotaTok i
 	token, _, err := h.store.Issue(IssueInput{
 		Kind: KindAI, Lane: lane, Trace: "trace-" + lane, Session: "sess-" + lane,
 		TTL: ttl, Grants: []Grant{{
-			Entry: "ai/mock", Ops: ops, Models: models,
+			Entry: entry, Ops: ops, Models: models,
 			QuotaRequests: quotaReq, QuotaTokens: quotaTok,
 		}},
 	})
@@ -176,9 +184,14 @@ func (h *aiHarness) issue(lane string, models []string, quotaReq int, quotaTok i
 // handler, which is the real dispatcher path (and writes the cap.issue row).
 func (h *aiHarness) adminIssue(lane string, models []string, quotaReq int, quotaTok int64, ttlSec int) (string, string) {
 	h.t.Helper()
+	return h.adminIssueEntry("ai/mock", lane, models, quotaReq, quotaTok, ttlSec)
+}
+
+func (h *aiHarness) adminIssueEntry(entry, lane string, models []string, quotaReq int, quotaTok int64, ttlSec int) (string, string) {
+	h.t.Helper()
 	payload := map[string]any{
 		"lane": lane, "trace": "trace-" + lane, "session": "sess-" + lane,
-		"entry": "ai/mock", "models": models,
+		"entry": entry, "models": models,
 		"quota_requests": quotaReq, "quota_tokens": quotaTok, "ttl_s": ttlSec,
 	}
 	body, _ := json.Marshal(payload)
@@ -218,6 +231,11 @@ func (h *aiHarness) adminRevoke(key, reason string) {
 // chat performs one OpenAI-compatible call through the relay.
 func (h *aiHarness) chat(key, lane, model string, extra map[string]any) (int, map[string]any) {
 	h.t.Helper()
+	return h.chatEntry("ai/mock", key, lane, model, extra)
+}
+
+func (h *aiHarness) chatEntry(entry, key, lane, model string, extra map[string]any) (int, map[string]any) {
+	h.t.Helper()
 	payload := map[string]any{"model": model, "messages": []any{
 		map[string]string{"role": "user", "content": "ping"},
 	}, "max_tokens": 10}
@@ -225,7 +243,7 @@ func (h *aiHarness) chat(key, lane, model string, extra map[string]any) (int, ma
 		payload[k] = v
 	}
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequest("POST", h.relay.URL+"/v1/ai/ai%2Fmock/v1/chat/completions", bytes.NewReader(body))
+	req, err := http.NewRequest("POST", h.relay.URL+"/v1/ai/"+url.PathEscape(entry)+"/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		h.t.Fatalf("new request: %v", err)
 	}
@@ -336,6 +354,73 @@ func TestAIModelsEndpointFiltersWhitelist(t *testing.T) {
 	// Model listing is discovery: it must not burn the chat quota.
 	if u := h.usage(key); u.RequestsUsed != 0 || u.TokensUsed != 0 {
 		t.Fatalf("models call consumed quota: %+v", u)
+	}
+}
+
+func TestAIInstaBoxEntryModelsChatUsage(t *testing.T) {
+	h := newAIHarness(t)
+	key, _ := h.adminIssueEntry("cloud/instabox", "lane-ib", []string{"gpt-4o-mini"}, 2, 1000, 3600)
+
+	// Probe: model listing goes through the same capability and entry path,
+	// filters to the grant whitelist, and does not burn chat quota.
+	req, _ := http.NewRequest("GET", h.relay.URL+"/v1/ai/cloud%2Finstabox/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("models: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("models status = %d", resp.StatusCode)
+	}
+	var doc struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	if len(doc.Data) != 1 || doc.Data[0].ID != "gpt-4o-mini" {
+		t.Fatalf("filtered models = %+v", doc.Data)
+	}
+	if u := h.usage(key); u.RequestsUsed != 0 || u.TokensUsed != 0 {
+		t.Fatalf("models probe consumed quota: %+v", u)
+	}
+
+	status, body := h.chatEntry("cloud/instabox", key, "lane-ib", "gpt-4o-mini", nil)
+	if status != http.StatusOK {
+		t.Fatalf("chat status %d: %v", status, body)
+	}
+	if u := h.usage(key); u.RequestsUsed != 1 || u.TokensUsed != 15 {
+		t.Fatalf("usage after chat = %+v, want requests=1 tokens=15", u)
+	}
+
+	// The settled usage event must name the exact entry so the unified DB
+	// (credevents.BrokerAuditSink) attributes it to cloud/instabox.
+	raw, err := os.ReadFile(filepath.Join(h.stateDir, "audit.jsonl"))
+	if err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var ev Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("audit row: %v", err)
+		}
+		if ev.Event == "ai.usage" && ev.Entry == "cloud/instabox" && ev.Op == OpChat &&
+			strings.Contains(ev.Detail, "tokens=15") {
+			found = true
+		}
+		if strings.Contains(line, key) || strings.Contains(line, upstreamKey) {
+			t.Fatalf("audit leaked a credential: %s", line)
+		}
+	}
+	if !found {
+		t.Fatalf("missing ai.usage entry=cloud/instabox tokens=15 in audit: %s", raw)
 	}
 }
 

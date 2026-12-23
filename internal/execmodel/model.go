@@ -28,7 +28,10 @@ const (
 	SourceColab      Source = "colab"
 	SourceKaggle     Source = "kaggle"
 	SourceModelScope Source = "modelscope"
-	SourceUnknown    Source = "unknown"
+	// SourceInstaBox 是 InstaBox 免费算力（generic leased provider）。
+	// 它只标记来源；租约 TTL/槽位仍以执行端自报的 Lease 字段为准。
+	SourceInstaBox Source = "instabox"
+	SourceUnknown  Source = "unknown"
 )
 
 // NormalizeSource 把任意输入收敛到合法词汇；未知值保留小写原文（与
@@ -50,7 +53,7 @@ func NormalizeSource(s Source) Source {
 // internal/sched/dynamic.go:71-78）。
 func IsLeasedSource(s Source) bool {
 	switch NormalizeSource(s) {
-	case SourceColab, SourceKaggle, SourceModelScope:
+	case SourceColab, SourceKaggle, SourceModelScope, SourceInstaBox:
 		return true
 	}
 	return false

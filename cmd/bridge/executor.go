@@ -35,7 +35,7 @@ import (
 )
 
 func cmdExecutor(args []string) {
-	const usage = "用法: bridge executor ls|show <name>|apply|check|relay|onboard|offboard [-dir DIR] [-name NAME] [-provider P] [-backend-port N] [-relay-port N] [-all] [-control FILE] [-status FILE] [-dry-run] [-no-mode] [-print] [-json]"
+	const usage = "用法: bridge executor ls|show <name>|apply|check|relay|onboard|offboard [-dir DIR] [-name NAME] [-provider P] [-lease-file FILE] [-backend-port N] [-relay-port N] [-all] [-control FILE] [-status FILE] [-dry-run] [-no-mode] [-print] [-json]"
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -61,7 +61,8 @@ func cmdExecutor(args []string) {
 	deadPath := fs.String("executor-dead", execstate.DefaultDeadPath(), "执行端死亡标记文件（relay 写，sched 读）")
 	jsonOut := fs.Bool("json", false, "JSON 输出")
 	// onboard/offboard 专用旗标（定义在共用 FlagSet 上，其它子命令忽略）。
-	obProvider := fs.String("provider", "", "onboard: 厂商/供应商名（如 prized）")
+	obProvider := fs.String("provider", "", "onboard: 厂商/供应商名（如 prized、instabox）")
+	obLeaseFile := fs.String("lease-file", "", "onboard: 租约文件；给了就生成 kind=leased 策略（如 InstaBox）")
 	obBackendPort := fs.Int("backend-port", 0, "onboard: relay 后端端口（0 按厂商默认/顺延分配）")
 	obRelayPort := fs.Int("relay-port", 0, "onboard: relay 监听端口（0 按厂商默认/顺延分配）")
 	obTokenFile := fs.String("token-file", "", "onboard: token 文件路径（默认 ~/.config/bridge/<name>.token）")
@@ -97,7 +98,7 @@ func cmdExecutor(args []string) {
 	switch sub {
 	case "onboard":
 		o := executor.OnboardOptions{
-			Provider: *obProvider, Name: *name,
+			Provider: *obProvider, Name: *name, LeaseFile: *obLeaseFile,
 			BackendPort: *obBackendPort, RelayPort: *obRelayPort,
 			TokenFile: *obTokenFile, RelayHost: *obRelayHost,
 			Roots: splitComma(*obRoots), Agents: splitComma(*obAgents),

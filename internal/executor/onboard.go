@@ -11,9 +11,9 @@ package executor
 //   - token 值永远不进日志/输出：生成后只报路径与权限；
 //   - dry-run（Plan* 的纯函数）不触盘：只算计划与渲染文本。
 //
-// resident 是默认形态：无 lease_file、健康以 relay 探活为准。leased 的
-// onboard 走同一入口但必须给 LeaseFile（见 OnboardOptions.LeaseFile），
-// 本包的 PlanOnboard 只做 resident（prized 类常驻 VM/VPS）。
+// resident 是默认形态：无 lease_file、健康以 relay 探活为准。给了
+// LeaseFile 时走同一入口生成 generic leased 策略（kind=leased，
+// provider 指明池，例如 instabox）；租约准入复用 colab 策略段。
 
 import (
 	"context"
@@ -201,10 +201,14 @@ func PlanOnboard(o OnboardOptions, existing []Policy) (OnboardPlan, error) {
 		relayHost = "code.stickland.top"
 	}
 
+	kind := KindResident
+	if strings.TrimSpace(o.LeaseFile) != "" {
+		kind = KindLeased
+	}
 	p := Policy{
 		Version:       2,
 		Name:          name,
-		Kind:          KindResident,
+		Kind:          kind,
 		Provider:      provider,
 		Bootstrap:     bootstrap,
 		TokenFile:     tokenFile,

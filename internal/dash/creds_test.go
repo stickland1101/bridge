@@ -495,3 +495,30 @@ func TestCredProviderKeyImportNoEchoNoFingerprint(t *testing.T) {
 		t.Fatalf("redactCredDetail = %q", got)
 	}
 }
+
+func TestCredInstaBoxEntryWriteOnly(t *testing.T) {
+	c, _, _ := setupCredsDash(t, true)
+	h := c.Handler("")
+	body := credsBody(t, map[string]any{
+		"op": "import", "name": "cloud/instabox", "kind": "ai",
+		"upstream": "https://instabox.invalid/v1",
+		"models":   []string{"*"}, "secret": dashFakeSecret,
+	})
+	w := doReq(h, "POST", "/api/creds", "admin", "apw", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("instabox import status=%d body=%s", w.Code, w.Body.String())
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte(dashFakeSecret)) || bytes.Contains(w.Body.Bytes(), []byte(`"fingerprint"`)) {
+		t.Fatalf("import echoed value/fingerprint: %s", w.Body.String())
+	}
+	w = doReq(h, "GET", "/api/creds", "admin", "apw", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("list status=%d", w.Code)
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte(dashFakeSecret)) || bytes.Contains(w.Body.Bytes(), []byte(`"fingerprint"`)) {
+		t.Fatalf("list leaked value/fingerprint: %s", w.Body.String())
+	}
+	if !bytes.Contains(w.Body.Bytes(), []byte("cloud/instabox")) {
+		t.Fatalf("list missing cloud/instabox: %s", w.Body.String())
+	}
+}

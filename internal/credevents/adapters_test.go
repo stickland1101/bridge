@@ -106,6 +106,35 @@ func TestBrokerAuditDualWriteAndJSONLOff(t *testing.T) {
 	}
 }
 
+func TestBrokerAuditSinkAIUsageInstaBoxEntry(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "bridge.db")
+	sink := OpenSink(Options{Path: dbPath, Spool: filepath.Join(dir, "spool.jsonl")})
+	defer sink.Close()
+	ts := time.Date(2026, 12, 23, 2, 10, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	if err := NewBrokerAuditSink(sink).WriteAuditEvent(credbroker.Event{
+		TS: ts, Event: "ai.usage", Entry: "cloud/instabox", Kind: "ai",
+		TokenID: "0123456789ab", Trace: "tr-ib", Session: "s-ib", Lane: "lane-ib",
+		Op: "chat", Scope: "gpt-4o-mini", Decision: "allow", Result: "ok",
+		Detail: "tokens=15 reserved=0 stream=false upstream_status=200",
+	}); err != nil {
+		t.Fatalf("write ai.usage: %v", err)
+	}
+	st := sink.Store()
+	if st == nil {
+		t.Fatal("sink not on DB")
+	}
+	evs, err := st.QueryEvents(context.Background(), EventQuery{Event: "ai.usage", Entry: "cloud/instabox"})
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("ai.usage rows=%+v err=%v", evs, err)
+	}
+	got := evs[0]
+	if got.Entry != "cloud/instabox" || got.Kind != "ai" || got.Scope != "gpt-4o-mini" ||
+		got.Capability != "0123456789ab" || !strings.Contains(got.Detail, "tokens=15") || got.TS == 0 {
+		t.Fatalf("mapped ai.usage = %+v", got)
+	}
+}
+
 func TestBrokerAuditSpoolsWithoutDBPeerAndReplays(t *testing.T) {
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "blocked")
