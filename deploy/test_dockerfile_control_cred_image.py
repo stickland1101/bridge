@@ -215,6 +215,8 @@ def _compose_errors(text):
         ('-config", "/home/bridge/.config/bridge/cred-broker.json',
          "cred-broker config path must be explicit"),
         ("http://127.0.0.1:18996/healthz", "healthcheck must use the loopback data plane"),
+        ("test -S /home/bridge/.local/state/bridge/cred-broker/admin.sock",
+         "broker healthcheck must cover the admin unix socket cred-lease uses"),
         ("/home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw",
          "state dir must be a writable host bind mount"),
         ("/home/collin/.config/bridge:/home/bridge/.config/bridge:ro",
@@ -258,6 +260,10 @@ def _cred_lease_errors(text):
         ("BRIDGE_CRED_ADMIN_SOCKET:", "admin socket path must be explicit"),
         ("http://127.0.0.1:18996", "data plane must stay loopback"),
         ("stop_grace_period: 20s", "SIGTERM needs time to call /v1/lease/end"),
+        ("condition: service_healthy",
+         "cred-lease must wait for the broker admin plane, not just container start"),
+        ("BRIDGE_CRED_LEASE_READY_TIMEOUT:",
+         "the startup wait needs its escape-hatch/timeout knob"),
     )
     for needle, why in required:
         if needle not in block:
@@ -402,6 +408,17 @@ class ControlComposeTest(unittest.TestCase):
             "lease service token argv": (
                 '    command: ["watch"]\n',
                 '    command: ["watch", "-token-out", "cbt_secret"]\n'),
+            "lease starts before broker healthy": (
+                "    depends_on:\n"
+                "      cred-broker:\n"
+                "        # service_started was the race: the lease container came up while the\n"
+                "        # broker was still binding admin.sock. Wait for the broker healthcheck,\n"
+                "        # which now covers the admin socket too.\n"
+                "        condition: service_healthy\n",
+                "    depends_on:\n      - cred-broker\n"),
+            "broker healthcheck misses admin socket": (
+                " && test -S /home/bridge/.local/state/bridge/cred-broker/admin.sock",
+                ""),
         }
         for label, (old, new) in mutations.items():
             with self.subTest(mutation=label):

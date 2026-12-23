@@ -33,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,7 +53,38 @@ const (
 	EnvLeaseEnvFile  = "BRIDGE_CRED_LEASE_ENV_FILE"
 	EnvLeaseTokenOut = "BRIDGE_CRED_LEASE_TOKEN_FILE"
 	EnvBrokerURL     = "BRIDGE_CRED_URL"
+	// EnvLeaseReadyTimeout bounds how long bootstrap/watch waits for the
+	// broker admin socket to appear (Go duration or plain seconds). Unset
+	// defaults to 30s; 0/off restores the old fail-immediately start for
+	// rollback. Negative or malformed values are configuration errors.
+	EnvLeaseReadyTimeout = "BRIDGE_CRED_LEASE_READY_TIMEOUT"
 )
+
+const defaultLeaseReadyTimeout = 30 * time.Second
+
+// leaseReadyTimeout parses EnvLeaseReadyTimeout. A negative value is refused
+// instead of being silently treated as the escape hatch.
+func leaseReadyTimeout(getenv func(string) string) (time.Duration, error) {
+	raw := strings.TrimSpace(getenv(EnvLeaseReadyTimeout))
+	if raw == "" {
+		return defaultLeaseReadyTimeout, nil
+	}
+	if strings.EqualFold(raw, "off") {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		n, nerr := strconv.Atoi(raw)
+		if nerr != nil {
+			return 0, fmt.Errorf("%s: %q is not a duration (e.g. 30s) or seconds: %v", EnvLeaseReadyTimeout, raw, err)
+		}
+		d = time.Duration(n) * time.Second
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("%s: must be >= 0, got %q", EnvLeaseReadyTimeout, raw)
+	}
+	return d, nil
+}
 
 // EnvCapabilityOnly mirrors the acp-remote switch. The helper only needs to
 // know whether the deployment claims "no static PAT": in that mode a missing
@@ -261,7 +293,20 @@ func cmdBootstrap(ctx context.Context, args []string, socket string, watch bool,
 		fmt.Fprintf(stderr, "cred-lease: %v\n", err)
 		return 2
 	}
-	client, err := credbroker.NewLeaseClient(*sock)
+	readyTimeout, err := leaseReadyTimeout(getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "cred-lease: %v\n", err)
+		return 2
+	}
+	var client *credbroker.LeaseClient
+	if readyTimeout > 0 {
+		// Startup-order race: the broker container may exist while its admin
+		// socket is still being bound. Wait a bounded time for readiness
+		// instead of a fixed deploy-script sleep; a bad socket still fails fast.
+		client, err = credbroker.WaitLeaseClient(ctx, *sock, readyTimeout, 100*time.Millisecond)
+	} else {
+		client, err = credbroker.NewLeaseClient(*sock)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "cred-lease: %v\n", err)
 		return 1

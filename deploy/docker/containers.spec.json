@@ -103,7 +103,7 @@
       ]
     },
     "cred-broker": {
-      "container_hash": "c194f331f27a2f6cc84620ce72c39763d1bbadd566c8fbc03b2c584d97973c7d",
+      "container_hash": "bcb14fd853a6792db6f3a90aac1907c64e4e7d6148ac2082a543a852357d1b6d",
       "container_name": "bridge-cred-broker",
       "default_enabled": false,
       "definition": {
@@ -128,9 +128,9 @@
           "start_period": "5s",
           "test": [
             "CMD",
-            "curl",
-            "-fsS",
-            "http://127.0.0.1:18996/healthz"
+            "/bin/sh",
+            "-c",
+            "curl -fsS http://127.0.0.1:18996/healthz && test -S /home/bridge/.local/state/bridge/cred-broker/admin.sock"
           ],
           "timeout": "3s"
         },
@@ -177,7 +177,7 @@
       ]
     },
     "cred-lease": {
-      "container_hash": "2882b9e3b3ce0230b90cc037fb4c2d9e498e57f5651a78678ee62c30bffac124",
+      "container_hash": "3e0ebce8da2b587cb48a5e9b37121d918c80eb79d47542193efed5d75affb463",
       "container_name": "bridge-cred-lease",
       "default_enabled": false,
       "definition": {
@@ -195,6 +195,7 @@
           "BRIDGE_CRED_CAPABILITY_ONLY": "on",
           "BRIDGE_CRED_LEASE_BOOTSTRAP": "on",
           "BRIDGE_CRED_LEASE_ENV_FILE": "/home/bridge/.local/state/bridge/cred-broker/lane.env",
+          "BRIDGE_CRED_LEASE_READY_TIMEOUT": "${BRIDGE_CRED_LEASE_READY_TIMEOUT:-30s}",
           "BRIDGE_CRED_LEASE_SPEC": "/home/bridge/.config/bridge/cred-lease.json",
           "BRIDGE_CRED_LEASE_TOKEN_FILE": "/home/bridge/.local/state/bridge/cred-broker/lease.token",
           "BRIDGE_CRED_URL": "http://127.0.0.1:18996",
@@ -244,6 +245,7 @@
         "BRIDGE_CRED_CAPABILITY_ONLY",
         "BRIDGE_CRED_LEASE_BOOTSTRAP",
         "BRIDGE_CRED_LEASE_ENV_FILE",
+        "BRIDGE_CRED_LEASE_READY_TIMEOUT",
         "BRIDGE_CRED_LEASE_SPEC",
         "BRIDGE_CRED_LEASE_TOKEN_FILE",
         "BRIDGE_CRED_URL",

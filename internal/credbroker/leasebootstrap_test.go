@@ -767,6 +767,101 @@ func TestLeaseClientSocketChecks(t *testing.T) {
 	}
 }
 
+// TestWaitLeaseClientWaitsForStartupOrder is the startup-order race fixture:
+// the admin socket does not exist when the lease host starts. NewLeaseClient
+// fails immediately (the old behaviour); WaitLeaseClient must keep polling and
+// return a usable client once the broker binds the socket.
+func TestWaitLeaseClientWaitsForStartupOrder(t *testing.T) {
+	sock := filepath.Join(shortSocketDir(t), "late-admin.sock")
+	lnCh := make(chan net.Listener, 1)
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			lnCh <- nil
+			return
+		}
+		_ = os.Chmod(sock, 0o600)
+		lnCh <- ln
+	}()
+	start := time.Now()
+	client, err := WaitLeaseClient(context.Background(), sock, 3*time.Second, 20*time.Millisecond)
+	elapsed := time.Since(start)
+	ln := <-lnCh
+	if ln != nil {
+		defer ln.Close()
+	}
+	if err != nil {
+		t.Fatalf("WaitLeaseClient: %v", err)
+	}
+	if client == nil || client.socket != sock {
+		t.Fatalf("client = %+v, want socket %s", client, sock)
+	}
+	if elapsed < 100*time.Millisecond {
+		t.Fatalf("returned after %s, before the socket existed", elapsed)
+	}
+}
+
+// TestWaitLeaseClientWaitsForChmod covers the bind->chmod window: the broker
+// creates the socket and only then makes it 0600. The wait must never accept
+// the loose mode, but it must not treat that short window as fatal either.
+func TestWaitLeaseClientWaitsForChmod(t *testing.T) {
+	sock := filepath.Join(shortSocketDir(t), "chmod-admin.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skipf("unix sockets unavailable: %v", err)
+	}
+	defer ln.Close()
+	if err := os.Chmod(sock, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = os.Chmod(sock, 0o600)
+	}()
+	if _, err := WaitLeaseClient(context.Background(), sock, 2*time.Second, 20*time.Millisecond); err != nil {
+		t.Fatalf("WaitLeaseClient after chmod: %v", err)
+	}
+}
+
+func TestWaitLeaseClientFailsFastOnNonSocket(t *testing.T) {
+	reg := filepath.Join(shortSocketDir(t), "regular.sock")
+	if err := os.WriteFile(reg, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := WaitLeaseClient(context.Background(), reg, 5*time.Second, 20*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "not a unix socket") {
+		t.Fatalf("regular file err = %v, want not-a-unix-socket", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("regular file waited %s instead of failing fast", elapsed)
+	}
+}
+
+func TestWaitLeaseClientDeadline(t *testing.T) {
+	sock := filepath.Join(shortSocketDir(t), "never-admin.sock")
+	start := time.Now()
+	_, err := WaitLeaseClient(context.Background(), sock, 120*time.Millisecond, 20*time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "not ready after") {
+		t.Fatalf("missing socket err = %v, want bounded not-ready error", err)
+	}
+	if elapsed < 100*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("waited %s, want about the 120ms deadline", elapsed)
+	}
+}
+
+func TestWaitLeaseClientContextCancel(t *testing.T) {
+	sock := filepath.Join(shortSocketDir(t), "cancel-admin.sock")
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	_, err := WaitLeaseClient(ctx, sock, 5*time.Second, 20*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context deadline", err)
+	}
+}
+
 func TestLeaseStatsNoTokenOnRefresh(t *testing.T) {
 	// A token that never went through the lease path has no rate/count knobs,
 	// so Store.Renew keeps its Stage1-5 behaviour exactly.

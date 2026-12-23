@@ -181,6 +181,65 @@ func TestRunBootstrapAndEnd(t *testing.T) {
 	}
 }
 
+// TestRunBootstrapWaitsForDelayedAdminSocket is the startup-order race
+// fixture: compose starts the lease container as soon as the broker container
+// exists, while the broker may still be binding admin.sock. The old client
+// failed at once on the missing socket; the readiness wait must keep trying and
+// then bootstrap normally.
+func TestRunBootstrapWaitsForDelayedAdminSocket(t *testing.T) {
+	dir := t.TempDir()
+	spec := writeDecl(t, dir)
+	envPath := filepath.Join(dir, "cred.env")
+	socket := filepath.Join(shortSocketDir(t), "admin.sock")
+
+	store, err := credbroker.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := credbroker.OpenAuditLog(filepath.Join(dir, "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := credbroker.NewServer(store, audit, map[string]credbroker.Entry{
+		"git/test": {Name: "git/test", Upstream: "http://127.0.0.1:1", TokenEnv: "CLI_TEST_TOKEN"},
+	})
+	srv.EnableLeaseBootstrap()
+
+	var out, errb bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(context.Background(), []string{"bootstrap", "-spec", spec}, envFunc(map[string]string{
+			credbroker.EnvLeaseBootstrap:      "on",
+			"BRIDGE_CRED_ADMIN_SOCKET":        socket,
+			envLeaseEnvFile:                   envPath,
+			envBrokerURL:                      "https://code.example/v1/cred",
+			"BRIDGE_CRED_LEASE_READY_TIMEOUT": "2s",
+		}), &out, &errb)
+	}()
+
+	// The admin socket does not exist yet when cred-lease starts.
+	time.Sleep(150 * time.Millisecond)
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Skipf("unix sockets unavailable: %v", err)
+	}
+	if err := os.Chmod(socket, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewUnstartedServer(srv.AdminHandler())
+	hs.Listener.Close()
+	hs.Listener = ln
+	hs.Start()
+	defer hs.Close()
+
+	if code := <-done; code != 0 {
+		t.Fatalf("bootstrap exit = %d, want 0 after the socket became ready; stderr=%s", code, errb.String())
+	}
+	if _, err := os.Stat(envPath); err != nil {
+		t.Fatalf("env file not written after delayed socket: %v", err)
+	}
+}
+
 func TestRunBootstrapEnvDefaultsAndTokenFile(t *testing.T) {
 	f := newCLIFixture(t, true)
 	dir := t.TempDir()
