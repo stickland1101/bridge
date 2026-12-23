@@ -49,6 +49,45 @@ executor API 抓取**本会话隔离目录**的 git 现场，原子落到控制�
 - **失败隔离**：抓取/落盘错误只记 `SESSION-GIT-REMOTE-ERR` 日志，不向
   会话文件同步或会话主流程抛错。
 
+## v3 去重 + zstd（2026-12-24，默认关）
+
+开关 `BRIDGE_SESSION_GIT_SNAPSHOT_DEDUP_ZSTD`：
+
+- 空 / `off` / `0` / `false` / 任何未知值 = **off（默认）**：完全沿用旧明文 JSON
+  写入路径，不建对象目录。
+- `shadow`：落盘仍是旧明文；额外计算候选字节账并打印真实日志行
+  `SESSION-GIT-DEDUP-SHADOW trace=... sid=... raw_bytes=... zstd_bytes=...
+  legacy_write_bytes=... projected_write_bytes=... saved_bytes=... saved_pct=...
+  dedup_hit=... mode=shadow`。`dedup_hit` 只在已有 v3 对象时为 true。
+- `on`：写 v3 格式；任何压缩/落盘错误回退旧明文并记
+  `SESSION-GIT-DEDUP-ZSTD-FALLBACK`。
+- **逃生开关**：改回 `off` 即可立即停止新格式写入。reader 同时认 v2 明文和
+  v3 引用，回退不丢恢复点；旧对象在后续 prune 时按引用回收。
+
+v3 格式：
+
+- `<sid>/objects/<sha256>.json.zst`：canonical 快照 JSON（易变的 `at` 清 0 后
+  序列化）经 zstd 压缩，按内容 hash 命名；相同内容只存一份。
+- `<trace>.json` 与 `<sid>/snapshot-<unixnano>.json`：明文引用
+  `{v:3,enc:"zstd",ref,at,raw_bytes,stored_bytes,trace,sid}`。
+- 每次写入后按 `keep=8`/字节预算 prune 引用，再删除未被 latest 或历史引用
+  指到的对象；重复快照只增加两个小引用文件。
+
+切流条件（keeper/主会话决定，本路不开启）：
+
+1. shadow 至少 7 天且 ≥500 次写入；无 decode/fallback 错误；
+2. `saved_pct` 中位数 ≥30%，且对象数始终 ≤ 引用数；
+3. `deploy/disk-retention.py` 已能识别 v3 引用并安全回收（当前版本会把它
+   当作 uncertain 保守保留：不误删，但也不回收）；未完成前不得在生产开启；
+4. 控制面 `df` 余量 >20G，且已演练 `off` 回退一轮。
+
+观察期与拆旧：
+
+- 开启后观察 **14 天**：检查无 `SESSION-GIT-DEDUP-ZSTD-FALLBACK`、恢复路径
+  成功、对象目录不随历史无限增长；异常立即 `off`。
+- 最早 **2027-03-31** 拆旧（删除明文 writer 与 v3 对象全量清扫），前提是全部
+  主机 on 状态 ≥30 天且无 v2 reader。未满足则重新登记新日期，不开放式拖延。
+
 ## 迁移恢复接线
 
 - 源租约**可达**：仍优先走原有 `harvestIsolation` 现捞（整目录 tar /

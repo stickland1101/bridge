@@ -38,7 +38,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -51,6 +53,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/stickland1101/bridge/internal/client"
 )
 
@@ -778,18 +781,283 @@ func pruneSnapshotHistoryBudget(dir string, keep int, maxBytes int64) {
 	}
 }
 
-// writeGitSnapshot 把快照原子写到控制面 session-git。保留旧 <trace>.json
-// 最新文件兼容路径；同时按会话 sid 保留最近 N 份带时间戳历史。
-func writeGitSnapshot(trace, sid string, snap *gitSnapshot) {
-	if snap == nil {
-		return
+// snapshotStoreMode 决定 session-git 快照落盘格式。默认 off：完全沿用
+// 旧明文 JSON 路径。shadow 只观测并打真实日志，不改变落盘；on 才写
+// 去重对象 + zstd + 引用文件。任何未知 env 值都回 off（逃生开关）。
+type snapshotStoreMode int
+
+const (
+	snapshotStoreOff snapshotStoreMode = iota
+	snapshotStoreShadow
+	snapshotStoreOn
+)
+
+const (
+	snapshotDedupZstdEnv = "BRIDGE_SESSION_GIT_SNAPSHOT_DEDUP_ZSTD"
+	snapshotRefVersion   = 3
+	snapshotRefEncoding  = "zstd"
+)
+
+func (m snapshotStoreMode) String() string {
+	switch m {
+	case snapshotStoreShadow:
+		return "shadow"
+	case snapshotStoreOn:
+		return "on"
+	default:
+		return "off"
 	}
-	dir, err := sessionGitDirPath()
+}
+
+func snapshotStoreModeFromEnv(getenv func(string) string) snapshotStoreMode {
+	switch strings.ToLower(strings.TrimSpace(getenv(snapshotDedupZstdEnv))) {
+	case "shadow", "compare":
+		return snapshotStoreShadow
+	case "on", "1", "true", "yes", "zstd", "dedup":
+		return snapshotStoreOn
+	default:
+		// 空、off/0/false 以及任何拼错的值都回默认关闭。
+		return snapshotStoreOff
+	}
+}
+
+// snapshotWriteStats 是一次落盘的字节账，shadow 行由调用方写进真实日志。
+type snapshotWriteStats struct {
+	Mode                snapshotStoreMode
+	RawBytes            int64
+	ZstdBytes           int64
+	LegacyWriteBytes    int64
+	ProjectedWriteBytes int64
+	DedupHit            bool
+	ShadowLine          string
+	Fallback            string
+}
+
+// snapshotRef 是 v3 引用文件：真正的快照在同目录 objects/<sha256>.json.zst。
+// 引用文件保持明文 JSON，reader 与 retention 至少能安全识别/保守保留。
+type snapshotRef struct {
+	Version     int    `json:"v"`
+	Encoding    string `json:"enc"`
+	Ref         string `json:"ref"`
+	At          int64  `json:"at"`
+	RawBytes    int64  `json:"raw_bytes"`
+	StoredBytes int64  `json:"stored_bytes"`
+	Trace       string `json:"trace,omitempty"`
+	SID         string `json:"sid,omitempty"`
+}
+
+func snapshotObjectPath(histDir, ref string) string {
+	return filepath.Join(histDir, "objects", ref+".json.zst")
+}
+
+func zstdEncode(data []byte) ([]byte, error) {
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		return nil, err
+	}
+	defer enc.Close()
+	return enc.EncodeAll(data, nil), nil
+}
+
+func zstdDecode(data []byte) ([]byte, error) {
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(256<<20))
+	if err != nil {
+		return nil, err
+	}
+	defer dec.Close()
+	return dec.DecodeAll(data, nil)
+}
+
+// canonicalSnapshotPayload 把易变的 At 清零后序列化：相同工作区内容跨周期
+// 复用同一个对象；At 由引用文件携带。
+func canonicalSnapshotPayload(snap *gitSnapshot) ([]byte, string, error) {
+	clone := *snap
+	clone.At = 0
+	data, err := json.Marshal(&clone)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(data)
+	return data, hex.EncodeToString(sum[:]), nil
+}
+
+func validSnapshotRefHash(ref string) bool {
+	if len(ref) != sha256.Size*2 {
+		return false
+	}
+	for _, c := range ref {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func parseSnapshotRef(data []byte) (*snapshotRef, bool) {
+	var ref snapshotRef
+	if json.Unmarshal(data, &ref) != nil {
+		return nil, false
+	}
+	if ref.Version != snapshotRefVersion || !validSnapshotRefHash(ref.Ref) || ref.Encoding != snapshotRefEncoding {
+		return nil, false
+	}
+	return &ref, true
+}
+
+func writeLegacyGitSnapshot(dir, trace, sid string, data []byte) (string, int64, error) {
+	line := append(append([]byte(nil), data...), '\n')
+	latest := filepath.Join(dir, snapshotFileKey(trace, sid)+".json")
+	if err := writeJSONAtomic(latest, line); err != nil {
+		return latest, 0, err
+	}
+	histDir := filepath.Join(dir, sessionSnapshotHistoryKey(trace, sid))
+	histName := fmt.Sprintf("snapshot-%020d.json", time.Now().UnixNano())
+	_ = writeJSONAtomic(filepath.Join(histDir, histName), line)
+	pruneSnapshotHistory(histDir, gitSnapshotKeepHistory)
+	pruneSnapshotObjects(histDir, latest)
+	return latest, int64(2 * len(line)), nil
+}
+
+func writeDedupZstdGitSnapshot(dir, trace, sid string, snap *gitSnapshot) (snapshotWriteStats, error) {
+	stats := snapshotWriteStats{Mode: snapshotStoreOn}
+	payload, ref, err := canonicalSnapshotPayload(snap)
+	if err != nil {
+		return stats, err
+	}
+	stats.RawBytes = int64(len(payload))
+	histDir := filepath.Join(dir, sessionSnapshotHistoryKey(trace, sid))
+	objPath := snapshotObjectPath(histDir, ref)
+	var stored int64
+	if info, statErr := os.Stat(objPath); statErr == nil {
+		stats.DedupHit = true
+		stored = info.Size()
+	} else {
+		compressed, cerr := zstdEncode(payload)
+		if cerr != nil {
+			return stats, cerr
+		}
+		if werr := writeJSONAtomic(objPath, compressed); werr != nil {
+			return stats, werr
+		}
+		stored = int64(len(compressed))
+	}
+	stats.ZstdBytes = stored
+	refDoc := snapshotRef{
+		Version: snapshotRefVersion, Encoding: snapshotRefEncoding, Ref: ref,
+		At: snap.At, RawBytes: int64(len(payload)), StoredBytes: stored,
+		Trace: snap.Trace, SID: snap.SID,
+	}
+	refData, err := json.Marshal(&refDoc)
+	if err != nil {
+		return stats, err
+	}
+	line := append(refData, '\n')
+	latest := filepath.Join(dir, snapshotFileKey(trace, sid)+".json")
+	if err := writeJSONAtomic(latest, line); err != nil {
+		return stats, err
+	}
+	histName := fmt.Sprintf("snapshot-%020d.json", time.Now().UnixNano())
+	_ = writeJSONAtomic(filepath.Join(histDir, histName), line)
+	pruneSnapshotHistory(histDir, gitSnapshotKeepHistory)
+	pruneSnapshotObjects(histDir, latest)
+	stats.ProjectedWriteBytes = int64(2 * len(line))
+	if !stats.DedupHit {
+		stats.ProjectedWriteBytes += stored
+	}
+	return stats, nil
+}
+
+func shadowSnapshotStats(dir, trace, sid string, snap *gitSnapshot, legacyBytes int64) snapshotWriteStats {
+	stats := snapshotWriteStats{Mode: snapshotStoreShadow, LegacyWriteBytes: legacyBytes}
+	payload, ref, err := canonicalSnapshotPayload(snap)
+	if err != nil {
+		return stats
+	}
+	stats.RawBytes = int64(len(payload))
+	compressed, err := zstdEncode(payload)
+	if err != nil {
+		return stats
+	}
+	stats.ZstdBytes = int64(len(compressed))
+	histDir := filepath.Join(dir, sessionSnapshotHistoryKey(trace, sid))
+	if _, err := os.Stat(snapshotObjectPath(histDir, ref)); err == nil {
+		stats.DedupHit = true
+	}
+	refDoc := snapshotRef{
+		Version: snapshotRefVersion, Encoding: snapshotRefEncoding, Ref: ref,
+		At: snap.At, RawBytes: int64(len(payload)), StoredBytes: stats.ZstdBytes,
+		Trace: snap.Trace, SID: snap.SID,
+	}
+	refData, _ := json.Marshal(&refDoc)
+	projected := int64(2 * (len(refData) + 1))
+	if !stats.DedupHit {
+		projected += stats.ZstdBytes
+	}
+	stats.ProjectedWriteBytes = projected
+	saved := legacyBytes - projected
+	pct := 0.0
+	if legacyBytes > 0 {
+		pct = float64(saved) * 100 / float64(legacyBytes)
+	}
+	stats.ShadowLine = fmt.Sprintf(
+		"SESSION-GIT-DEDUP-SHADOW trace=%s sid=%s raw_bytes=%d zstd_bytes=%d legacy_write_bytes=%d projected_write_bytes=%d saved_bytes=%d saved_pct=%.1f dedup_hit=%t mode=shadow",
+		trace, sid, stats.RawBytes, stats.ZstdBytes, legacyBytes, projected, saved, pct, stats.DedupHit)
+	return stats
+}
+
+// pruneSnapshotObjects 只保留仍被 latest 或历史引用文件指到的对象。
+// retention 目前不认 v3 引用（会保守保留），因此正常路径不会出现外部
+// 删除引用后留下孤儿对象；万一有，下一次写入即回收。
+func pruneSnapshotObjects(histDir, latestPath string) {
+	objectsDir := filepath.Join(histDir, "objects")
+	entries, err := os.ReadDir(objectsDir)
 	if err != nil {
 		return
 	}
+	refs := map[string]bool{}
+	add := func(path string) {
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return
+		}
+		if ref, ok := parseSnapshotRef(raw); ok {
+			refs[ref.Ref] = true
+		}
+	}
+	add(latestPath)
+	if histEntries, herr := os.ReadDir(histDir); herr == nil {
+		for _, e := range histEntries {
+			if e.IsDir() || !strings.HasPrefix(e.Name(), "snapshot-") || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			add(filepath.Join(histDir, e.Name()))
+		}
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json.zst") {
+			continue
+		}
+		ref := strings.TrimSuffix(e.Name(), ".json.zst")
+		if !refs[ref] {
+			_ = os.Remove(filepath.Join(objectsDir, e.Name()))
+		}
+	}
+}
+
+// writeGitSnapshot 把快照原子写到控制面 session-git。保留旧 <trace>.json
+// 最新文件兼容路径；同时按会话 sid 保留最近 N 份带时间戳历史。
+// 默认（off）行为与旧实现一致；v3 去重/zstd 仅在显式开启时生效。
+func writeGitSnapshot(trace, sid string, snap *gitSnapshot) snapshotWriteStats {
+	stats := snapshotWriteStats{Mode: snapshotStoreModeFromEnv(os.Getenv)}
+	if snap == nil {
+		return stats
+	}
+	dir, err := sessionGitDirPath()
+	if err != nil {
+		return stats
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
+		return stats
 	}
 	if snap.Trace == "" {
 		snap.Trace = trace
@@ -799,22 +1067,34 @@ func writeGitSnapshot(trace, sid string, snap *gitSnapshot) {
 	}
 	data, err := json.Marshal(snap)
 	if err != nil {
-		return
+		return stats
 	}
-	latest := filepath.Join(dir, snapshotFileKey(trace, sid)+".json")
-	if err := writeJSONAtomic(latest, append(data, '\n')); err != nil {
-		return
+	stats.RawBytes = int64(len(data))
+	switch stats.Mode {
+	case snapshotStoreOn:
+		res, werr := writeDedupZstdGitSnapshot(dir, trace, sid, snap)
+		if werr == nil {
+			return res
+		}
+		_, written, lerr := writeLegacyGitSnapshot(dir, trace, sid, data)
+		res.Mode = snapshotStoreOn
+		res.Fallback = werr.Error()
+		res.LegacyWriteBytes = written
+		if lerr != nil {
+			res.Fallback += "; legacy:" + lerr.Error()
+		}
+		return res
+	case snapshotStoreShadow:
+		_, written, lerr := writeLegacyGitSnapshot(dir, trace, sid, data)
+		if lerr != nil {
+			stats.Fallback = lerr.Error()
+			return stats
+		}
+		return shadowSnapshotStats(dir, trace, sid, snap, written)
+	default:
+		_, _, _ = writeLegacyGitSnapshot(dir, trace, sid, data)
+		return stats
 	}
-	histKey := sessionSnapshotHistoryKey(trace, sid)
-	histDir := filepath.Join(dir, histKey)
-	at := snap.At
-	if at <= 0 {
-		at = time.Now().Unix()
-	}
-	histName := fmt.Sprintf("snapshot-%020d.json", time.Now().UnixNano())
-	_ = writeJSONAtomic(filepath.Join(histDir, histName), append(data, '\n'))
-	_ = at
-	pruneSnapshotHistory(histDir, gitSnapshotKeepHistory)
 }
 
 // latestControlPlaneSnapshot 读取本会话最新的控制面快照，返回快照与文件路径。
@@ -858,11 +1138,30 @@ func latestControlPlaneSnapshot(trace, sid string) (*gitSnapshot, string) {
 		if err != nil {
 			continue
 		}
+		plain := raw
+		var ref *snapshotRef
+		if r, ok := parseSnapshotRef(raw); ok {
+			ref = r
+			histKey := sessionSnapshotHistoryKey(ref.Trace, ref.SID)
+			if ref.Trace == "" && ref.SID == "" {
+				histKey = sessionSnapshotHistoryKey(trace, sid)
+			}
+			objRaw, oerr := os.ReadFile(snapshotObjectPath(filepath.Join(dir, histKey), ref.Ref))
+			if oerr != nil {
+				continue
+			}
+			plain, oerr = zstdDecode(objRaw)
+			if oerr != nil {
+				continue
+			}
+		}
 		var snap gitSnapshot
-		if json.Unmarshal(raw, &snap) != nil {
+		if json.Unmarshal(plain, &snap) != nil {
 			continue
 		}
-		if snap.At == 0 {
+		if ref != nil && ref.At > 0 {
+			snap.At = ref.At
+		} else if snap.At == 0 {
 			if st, err := os.Stat(p); err == nil {
 				snap.At = st.ModTime().Unix()
 			}

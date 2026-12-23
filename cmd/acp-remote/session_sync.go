@@ -584,7 +584,13 @@ func (s *sessionSyncer) recordGitSnapshot(snap *gitSnapshot, reason, source stri
 	if snap.Dirty != (prev != nil && prev.Dirty) {
 		s.r.sessionEvent(sessionlog.KindHeartbeat, fmt.Sprintf("git dirty=%v", snap.Dirty), false)
 	}
-	writeGitSnapshot(s.r.cfg.trace, s.sid, snap)
+	writeStats := writeGitSnapshot(s.r.cfg.trace, s.sid, snap)
+	if writeStats.ShadowLine != "" {
+		s.r.logf("%s", writeStats.ShadowLine)
+	}
+	if writeStats.Fallback != "" {
+		s.r.logf("SESSION-GIT-DEDUP-ZSTD-FALLBACK sid=%s mode=%s reason=%s", s.sid, writeStats.Mode, writeStats.Fallback)
+	}
 }
 
 func short12(s string) string {
