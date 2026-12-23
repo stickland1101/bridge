@@ -71,6 +71,33 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
   --disk-free-gib 8.0 --apply --apply-ack keeper-reviewed-dryrun
 ```
 
+### 3.1 Apply 清单、同口径对账与回滚说明
+
+`--apply-manifest <path>` 在 dry-run 与 apply 共用同一 JSON 清单（schema
+`bridge-disk-retention-apply-manifest/v1`，原子写 0600）；apply 未显式给路径时默认写到
+state 同目录的 `disk-retention-apply-manifest.json`。清单在任何数据变更前先落盘
+`phase=planned`，apply 完成后更新为 `phase=completed`（失败为 `partial`），包含：
+
+- `plan_sha256`：按 `(data_class, path, action, bytes)` 排序后的计划摘要；dry-run 与 apply
+  共享同一 planner 与同一摘要算法。
+- `items[]`：仅列非 skip 的 allowlist 可回收候选，每项含 `reclaimable=true`、`action`、
+  `bytes`、`reversible`、`recovery`（如 `local-recoverable-from-archive` /
+  `external-backup-only` / `regenerate-from-source-or-backup`）与逐项 `rollback` 指令；
+  未知 op 或没有回滚指令的候选在 cap 前强制降级为 `skip/no-rollback-instruction`，
+  apply 永不执行。
+- `safety`：`in_flight` / `not_expired` / `uncertain` / `round_cap` / `protected` /
+  `rollback_missing` 计数，便于核对超限/保留期/在飞保护确实未被选中。
+- `reconcile`：apply 复用同一 `--apply-manifest` 路径（或显式 `--expect-manifest`）时，
+  若该路径存在 `mode=dry-run` 清单则先对账 `plan_sha256` 与候选集合；发生漂移（例如
+  dry-run 后新增了可回收数据）时 apply 在变更任何数据前 **rc=2 拒绝**，输出
+  `event=reconcile state=blocked reason=plan-drift`、summary `mode=dry-run halted=true
+  skipped=plan-drift reclaimed_bytes=0`，并保持 dry-run 清单与数据树不变。
+
+逃生开关默认关闭（`BRIDGE_DISK_RETENTION_DISABLED` / `BRIDGE_RETENTION_APPLY_DISABLED`
+未设且未传 `--disabled`），默认仍是 dry-run；命中逃生时 rc=0 全停零写入且不写清单。
+`deploy/retention-apply-prod.py` 透传 `--apply-manifest` / `--expect-manifest`，并把
+manifest 路径、`plan_sha256` 与 reconcile 结果写入 0600 evidence 与 wrapper summary。
+
 输出为 stdout JSON lines：
 
 - `event=item`：`data_class`、`path`、`action`（候选：`archive` /
@@ -96,6 +123,9 @@ python3 deploy/disk-retention.py --root /tmp/tree --config deploy/disk-retention
   - `threshold_hits`：水位 low/critical 是否命中与当前 tier；
   - `limit_hits`：`round_cap`、`protected_paths` 与 `total` 触限计数；
   - `protection`：codeg 数据保护路径、回滚镜像保留策略与来源。
+  - `manifest_path`、`manifest_schema`、`plan_sha256`、`reconcile`（`source`/
+    `expected_plan_sha256`/`actual_plan_sha256`/`matched`/`same_caliber`/`mismatches`）
+    与 `apply_manifest` 引用块；
   - `apply_gate`：`not-requested`/`passed`/`blocked`（含 `apply_gate_reason`）与确认来源；
   - 告警：`alert_triggered`、`alert_written`、`alert_skipped`（`cooldown`/`disabled`/
     `above-alert-threshold`/`lane-inbox-failed`）、`alert_marker`、`alert_lane_id`、
@@ -289,6 +319,12 @@ keeper 在 `hcss-ecs-47d5` 控制面执行，生产启用前必须以现场 dry-
   永不回收；即使超过 `session_max_age_hours`，每会话最新恢复点仍保留；summary 计数（files/
   bytes/protected/candidate/source-gone/skip_reasons）冷启可见；dry-run 零改树，apply 字节与
   清单一致且二次 apply 幂等。
+- `make test-session-git-next`（或 `python3 deploy/test_session_git_next_acceptance.py`）：
+  session-git 最小上线切片的红先行验收：现网形态（所有 repo path 已随租约消失）在旧代码上
+  全部 `uncertain-repo-missing` 永不回收 → 首个用例失败；修复后要求冷启 dry-run 的
+  `summary.session_git` 计数非零、候选字节与实际 apply 一致、最新恢复点与 `history_max_bytes`
+  大小门保留、168h 年龄宽限、逃生开关零写、二次 apply 幂等。设置 `SG_REAL_ROOT=<真实
+  session-git 目录>` 时额外跑只读真行证据（打印 `REAL_ROWS_EVIDENCE` 并断言树 digest 不变）。
 - `make test-disk-retention-wiring`（或 `python3 deploy/test_disk_retention_wiring.py`）：
   从 `bridge-disk-retention.service` 的 `ExecStart` 与 cron 活跃行取出真实入口，断言两者
   指向同一工具且都带 `--apply --apply-ack keeper-reviewed-dryrun --heartbeat`；测试把
@@ -313,6 +349,13 @@ keeper 在 `hcss-ecs-47d5` 控制面执行，生产启用前必须以现场 dry-
   （锁/状态/heartbeat/evidence/调度/树全不变），逃生仍优先零写；`--exit-schedule` 只删受管
   目标且保留无关文件/日志、与 `--apply` 冲突拒绝；隔离树真实 apply 回收字节 >0、归档+删除、
   备份裁到 3 份、evidence 0600 且 df before/after/delta 齐全。
+- `make test-disk-retention-apply-manifest`（或
+  `python3 deploy/test_disk_retention_apply_manifest.py`）：
+  fail-first 清单安全切片：dry-run 写 0600 `phase=planned` 清单（含每项 recovery/rollback），
+  同一路径 apply 对账 `plan_sha256`/候选集合后 `phase=completed` 且 applied 字节等于
+  planned；dry-run 后新增候选导致漂移时 apply rc=2 零改树、清单保持 dry-run；round cap
+  超限时只执行帽内候选并记录 `safety.round_cap`；保留期/在飞/不确定候选不进 items 且
+  保留；逃生开关默认关、命中时全停零写且不写清单。
 - 关联 PASS_TO_PASS 回归：`make test-session-backups-retention`、
   `make test-session-archive-retention`、`make test-disk-watermark-governor`、
   `make test-transcript-retention`、`make test-disk-memory-governance`、
