@@ -5,6 +5,7 @@ Pins the canary evidence caliber: UNKNOWN (never PASS) without enough real
 samples, 8/10 rule, 96 MiB/min remainder cap, rx as the downlink metric and
 60 s normalization.
 """
+import importlib.util
 import os
 import re
 import subprocess
@@ -35,12 +36,12 @@ def make_log(rates, step=60):
     return "\n".join(lines) + "\n"
 
 
-def run_case(name, log_text, want_status, want_rc):
+def run_case(name, log_text, want_status, want_rc, extra_args=None):
     with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as fh:
         fh.write(log_text)
         path = fh.name
     try:
-        proc = subprocess.run([sys.executable, TOOL, path], capture_output=True, text=True)
+        proc = subprocess.run([sys.executable, TOOL, path] + (extra_args or []), capture_output=True, text=True)
     finally:
         os.unlink(path)
     m = re.search(r"^STATUS=(\w+)", proc.stdout, re.M)
@@ -68,7 +69,27 @@ def main():
     reset[-2] = str(max(0, int(reset[-2]) - 10 * int(MIB)))
     run_case("counter-reset", "\n".join(reset) + "\n", "UNKNOWN", 2)
     run_case("malformed-counters", "2026-12-23T00:00:00Z\nnotanint\n1\n", "UNKNOWN", 2)
-    print("TRAFFIC_TEST_PASS cases=8")
+    # The >=90% contract is a ratio against the baseline, not a hardcoded
+    # 9.6 MiB/min: at 95% drop a 5 MiB/min sample must FAIL (target 4.8).
+    run_case("min-drop-95-mid", make_log([5.0] * 10), "FAIL", 1, ["--min-drop-pct", "95"])
+    run_case("min-drop-95-low", make_log([4.0] * 10), "PASS", 0, ["--min-drop-pct", "95"])
+    run_case("baseline-unlimited-pass", make_log([40.0] * 10), "PASS", 0, ["--baseline", "unlimited"])
+    run_case("baseline-unlimited-fail", make_log([60.0] * 10), "FAIL", 1, ["--baseline", "unlimited"])
+
+    spec = importlib.util.spec_from_file_location("traffic_evidence", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(mod)
+    formula = {
+        ("rate-limited", 90): 9.6,
+        ("unlimited", 90): 48.3,
+        ("rate-limited", 95): 4.8,
+    }
+    for (baseline, pct), want in formula.items():
+        got = mod.target_mib_per_min(baseline, pct)
+        if abs(got - want) > 1e-9:
+            raise AssertionError("target(%s,%s)=%r want %r" % (baseline, pct, got, want))
+    print("TRAFFIC_TEST_PASS cases=13")
     return 0
 
 

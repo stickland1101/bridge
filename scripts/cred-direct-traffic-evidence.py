@@ -22,10 +22,22 @@ from datetime import datetime
 
 TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 BASELINES = {
-    "rate-limited": {"bytes_per_min": 96.0, "target": 9.6},
-    "unlimited": {"bytes_per_min": 483.0, "target": 48.3},
+    "rate-limited": {"bytes_per_min": 96.0},
+    "unlimited": {"bytes_per_min": 483.0},
 }
-CAP_MIB_PER_MIN = 96.0
+DEFAULT_MIN_DROP_PCT = 90.0
+# Remainder cap from the canary spec: samples above the target must still stay
+# under the rate-limited baseline.
+CAP_MIB_PER_MIN = BASELINES["rate-limited"]["bytes_per_min"]
+
+
+def target_mib_per_min(baseline, min_drop_pct=DEFAULT_MIN_DROP_PCT):
+    """Absolute target derived from the baseline and the >=90% drop contract."""
+    if baseline not in BASELINES:
+        raise KeyError(baseline)
+    if not 0 < min_drop_pct < 100:
+        raise ValueError("min_drop_pct must be in (0, 100)")
+    return BASELINES[baseline]["bytes_per_min"] * (1.0 - min_drop_pct / 100.0)
 
 
 def parse_samples(text):
@@ -66,8 +78,8 @@ def med(values):
     return (ordered[mid - 1] + ordered[mid]) / 2.0
 
 
-def evaluate(samples, baseline, min_samples, min_pass):
-    base = BASELINES[baseline]
+def evaluate(samples, baseline, min_samples, min_pass, min_drop_pct=DEFAULT_MIN_DROP_PCT):
+    target = target_mib_per_min(baseline, min_drop_pct)
     rows, invalid = [], []
     for (t0, rx0, tx0), (t1, rx1, tx1) in zip(samples, samples[1:]):
         dt = (t1 - t0).total_seconds()
@@ -90,12 +102,22 @@ def evaluate(samples, baseline, min_samples, min_pass):
     if len(rows) < min_samples:
         return "UNKNOWN", rows, "need at least %d samples, got %d" % (min_samples, len(rows)), []
     rx = [r["rx_mib_per_min"] for r in rows]
-    low = [v for v in rx if v <= base["target"]]
-    remaining_ok = all(v < CAP_MIB_PER_MIN for v in rx if v > base["target"])
+    low = [v for v in rx if v <= target + 1e-9]
+    remaining_ok = all(v < CAP_MIB_PER_MIN for v in rx if v > target + 1e-9)
     passed = len(low) >= min_pass and remaining_ok
-    reason = "samples<=target %d/%d (need %d), remainder<%s %s" % (
-        len(low), len(rows), min_pass, CAP_MIB_PER_MIN, remaining_ok)
+    reason = "samples<=target %d/%d (need %d at %.2f MiB/min), remainder<%s %s" % (
+        len(low), len(rows), min_pass, target, CAP_MIB_PER_MIN, remaining_ok)
     return ("PASS" if passed else "FAIL"), rows, reason, rx
+
+
+def drop_pct_arg(value):
+    try:
+        pct = float(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("must be a number in (0, 100)")
+    if not 0 < pct < 100:
+        raise argparse.ArgumentTypeError("must be in (0, 100)")
+    return pct
 
 
 def main(argv):
@@ -105,6 +127,8 @@ def main(argv):
     p.add_argument("--baseline", choices=sorted(BASELINES), default="rate-limited")
     p.add_argument("--min-samples", type=int, default=10)
     p.add_argument("--min-pass", type=int, default=8)
+    p.add_argument("--min-drop-pct", type=drop_pct_arg, default=DEFAULT_MIN_DROP_PCT,
+                   help="required reduction vs baseline (default 90)")
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
     path = args.log_opt or args.log
@@ -118,17 +142,20 @@ def main(argv):
         print("EVIDENCE_RC=2")
         return 2
     samples, warnings = parse_samples(text)
-    status, rows, reason, rx = evaluate(samples, args.baseline, args.min_samples, args.min_pass)
+    status, rows, reason, rx = evaluate(
+        samples, args.baseline, args.min_samples, args.min_pass, args.min_drop_pct)
     base = BASELINES[args.baseline]
+    target = target_mib_per_min(args.baseline, args.min_drop_pct)
     out = {
         "status": status,
         "reason": reason,
         "baseline": args.baseline,
         "baseline_mib_per_min": base["bytes_per_min"],
-        "target_mib_per_min": base["target"],
+        "min_drop_pct": args.min_drop_pct,
+        "target_mib_per_min": target,
         "cap_mib_per_min": CAP_MIB_PER_MIN,
         "samples": len(rows),
-        "pass_samples": len([v for v in rx if v <= base["target"]]),
+        "pass_samples": len([v for v in rx if v <= target + 1e-9]),
         "mean_rx_mib_per_min": round(sum(rx) / len(rx), 4) if rx else None,
         "median_rx_mib_per_min": round(med(rx), 4) if rx else None,
         "mean_tx_mib_per_min": round(sum(r["tx_mib_per_min"] for r in rows) / len(rows), 4) if rows else None,
@@ -140,8 +167,8 @@ def main(argv):
         print(json.dumps(out, sort_keys=True))
     else:
         print("STATUS=%s reason=%s" % (status, reason))
-        print("baseline=%s target_mib_per_min=%.2f cap_mib_per_min=%.2f samples=%d pass_samples=%d" % (
-            args.baseline, base["target"], CAP_MIB_PER_MIN, len(rows), out["pass_samples"]))
+        print("baseline=%s min_drop_pct=%.1f target_mib_per_min=%.2f cap_mib_per_min=%.2f samples=%d pass_samples=%d" % (
+            args.baseline, args.min_drop_pct, target, CAP_MIB_PER_MIN, len(rows), out["pass_samples"]))
         for r in rows:
             print("sample ts=%s dt_s=%.1f rx_mib_per_min=%.4f tx_mib_per_min=%.4f" % (
                 r["ts"], r["dt_s"], r["rx_mib_per_min"], r["tx_mib_per_min"]))

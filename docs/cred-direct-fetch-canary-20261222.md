@@ -95,13 +95,15 @@ Reference baselines measured before direct fetch:
 * broker proxy unlimited baseline: **483 MiB/min**.
 
 Acceptance target: **≥90% reduction in git downlink / control-plane `eth0`
-traffic** versus the rate-limited baseline, i.e. canary mean/median
-`rx delta <= 9.6 MiB/min` (equivalently `<= 48.3 MiB/min` against the
-unlimited baseline if the rate-limit table is removed during the canary), for
-at least 8 of 10 one-minute samples, with the remaining samples still below
-96 MiB/min. Functional checks (`ls-remote`, shallow clone, normal lane fetch)
-must pass throughout; any audit/token leak or push-path change fails the canary
-immediately.
+traffic** versus the chosen reference baseline. The ratio is the contract and
+the MiB target is derived, never an independent constant:
+`target = baseline_MiB_per_min × (1 − 90/100)`, i.e. `rx delta <= 9.6
+MiB/min` against the 96 MiB/min rate-limited baseline or `<= 48.3 MiB/min`
+against the 483 MiB/min unlimited baseline if the rate-limit table is removed
+during the canary. PASS needs at least 8 of 10 one-minute samples at or below
+that target, with the remaining samples still below 96 MiB/min. Functional
+checks (`ls-remote`, shallow clone, normal lane fetch) must pass throughout;
+any audit/token leak or push-path change fails the canary immediately.
 
 ## 4. Rollback
 
@@ -111,19 +113,20 @@ change, or any token/PEM leak signal.
 
 Rollback order and timing (target ≤5 minutes end-to-end):
 
-1. **0–60 s — turn the flag off.** Remove `BRIDGE_CRED_DIRECT_FETCH` (or set
-   it to `0`) for the canary lane and rerun `bridge cred install`/credgate
-   refresh so the legacy `url.<broker>.insteadOf` rewrite returns; set
-   `direct_fetch: false` (or remove it) in broker config and restart the broker
-   (or roll back to the pre-canary config). Confirm
-   `POST /v1/capability/direct-fetch` returns 404 on the data plane and
+1. **0–60 s — turn the lane flag off and settle cached tokens first.** Remove
+   `BRIDGE_CRED_DIRECT_FETCH` (or set it to `0`) for the canary lane and rerun
+   `bridge cred install`/credgate refresh so the legacy
+   `url.<broker>.insteadOf` rewrite returns; confirm
    `git ls-remote --get-url https://github.com/...` resolves to the broker
-   again.
-2. **60–120 s — settle live installation tokens.** Revoke canary capabilities
-   on the admin socket (`POST /v1/capability/revoke`) so cached tokens are
-   deleted with `DELETE /installation/token`; any already-issued installation
-   token expires upstream within its ≤1 h lifetime and is discarded by the
-   helper once the flag is off.
+   again. **While the broker still has the in-memory token cache, revoke the
+   canary capabilities** on the admin socket (`POST /v1/capability/revoke`) so
+   cached installation tokens are settled with `DELETE /installation/token`.
+   Revoking after the broker restart cannot settle them (the cache is gone);
+   any already-issued token then expires upstream within its ≤1 h lifetime.
+2. **60–120 s — turn the broker route off.** Set `direct_fetch: false` (or
+   remove it) in broker config and restart the broker (or roll back to the
+   pre-canary config). Confirm `POST /v1/capability/direct-fetch` returns 404
+   on the data plane and the direct helper fails closed with empty output.
 3. **nft rate-limit table timing.** During rollout, do **not** delete the
    control-plane nft rate-limit table until the canary acceptance run has
    passed (10 min samples + functional checks) and preferably 24 h of normal
@@ -164,10 +167,11 @@ exactly `repository_ids:[<one id>]` plus
   downlink). `tx_bytes` is recorded but is not the acceptance metric.
 - At least 10 consecutive 60 s pairs; normalize
   `delta_MiB_per_min = (b1-b0)/1048576 * 60/dt` when an interval drifts.
-- PASS requires >=8/10 samples `<=9.6` MiB/min against the 96 MiB/min
-  rate-limited baseline (or `<=48.3` against the 483 MiB/min unlimited
-  baseline if the rate limit was removed), and every remaining sample
-  `<96` MiB/min.
+- PASS requires >=8/10 samples at or below the derived target
+  `baseline × (1 − min_drop_pct/100)` (default 90%: `<=9.6` against 96,
+  `<=48.3` against 483), and every remaining sample `<96` MiB/min. The
+  evaluator takes `--min-drop-pct`; changing the baseline or the drop contract
+  moves the target automatically.
 - Evaluate a captured log with `scripts/cred-direct-traffic-evidence.py
   --baseline rate-limited <log>`; its contract tests are
   `scripts/test-cred-direct-traffic-evidence.py`. Status/exit is
@@ -182,11 +186,12 @@ exactly `repository_ids:[<one id>]` plus
   `token-missing`, not 404), lane fetch URL expands to `https://github.com/...`,
   push URL to the broker, helper is `!cred-git-helper --direct` with
   `useHttpPath=true`, CNB rewrite preserved, audit readable.
-- Rollback: lane flag off + reinstall/refresh, broker `direct_fetch: false`
-  restart, confirm route 404 and legacy `insteadOf` restored, revoke cached
-  capabilities (`DELETE /installation/token`). Flag-off install also removes the
-  direct-only `pushInsteadOf`, host `--direct` helper, and `useHttpPath` keys
-  while preserving unrelated values.
+- Rollback: lane flag off + reinstall/refresh, revoke cached canary
+  capabilities **before** the broker `direct_fetch: false` restart so
+  `DELETE /installation/token` can settle them, then confirm route 404 and
+  legacy `insteadOf` restored. Flag-off install also removes the direct-only
+  `pushInsteadOf`, host `--direct` helper, and `useHttpPath` keys while
+  preserving unrelated values.
 - Keep the nft rate-limit table until PASS evidence exists; never delete it
   during rollback.
 

@@ -16,6 +16,7 @@ still writing the JSON evidence file; verify is the only PASS/FAIL gate.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -30,18 +31,36 @@ from pathlib import Path
 
 MIB = 1024 * 1024
 SNAPSHOT_SCHEMA = "cred-traffic-snapshot/v1"
-BASELINE_PRE_LIMIT = 483.0   # MiB/min before rate limiting
-BASELINE_LIMITED = 96.0      # MiB/min with rate limiting active
 DEFAULT_MIN_DROP_PCT = 90.0
 DEFAULT_REBOUND_TOL_PCT = 10.0
 DEFAULT_REBOUND_ABS = 0.5
 SECRET_ENV_RE = re.compile(r"(TOKEN|SECRET|KEY|PASS)", re.I)
 EVIDENCE_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+
+
+def _load_traffic_evidence_module():
+    path = Path(__file__).resolve().parent / "cred-direct-traffic-evidence.py"
+    spec = importlib.util.spec_from_file_location("cred_traffic_evidence", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load cred-direct-traffic-evidence.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# One source of truth for the baselines and the >=90% target formula: the
+# traffic-evidence evaluator used by the direct-fetch gate and its tests.
+TRAFFIC_EVIDENCE = _load_traffic_evidence_module()
+BASELINE_PRE_LIMIT = TRAFFIC_EVIDENCE.BASELINES["unlimited"]["bytes_per_min"]
+BASELINE_LIMITED = TRAFFIC_EVIDENCE.BASELINES["rate-limited"]["bytes_per_min"]
 EVIDENCE_BASELINES = {
-    "rate-limited": {"baseline_mib_per_min": BASELINE_LIMITED, "target_mib_per_min": 9.6},
-    "unlimited": {"baseline_mib_per_min": BASELINE_PRE_LIMIT, "target_mib_per_min": 48.3},
+    name: {
+        "baseline_mib_per_min": base["bytes_per_min"],
+        "target_mib_per_min": TRAFFIC_EVIDENCE.target_mib_per_min(name, DEFAULT_MIN_DROP_PCT),
+    }
+    for name, base in TRAFFIC_EVIDENCE.BASELINES.items()
 }
-EVIDENCE_CAP_MIB_PER_MIN = 96.0
+EVIDENCE_CAP_MIB_PER_MIN = TRAFFIC_EVIDENCE.CAP_MIB_PER_MIN
 
 
 def sanitize(text: object) -> str:
@@ -944,8 +963,9 @@ def evaluate_traffic_evidence(
     baseline: str = "rate-limited",
     min_samples: int = 10,
     min_pass: int = 8,
+    min_drop_pct: float = DEFAULT_MIN_DROP_PCT,
 ) -> dict:
-    base = EVIDENCE_BASELINES[baseline]
+    target = TRAFFIC_EVIDENCE.target_mib_per_min(baseline, min_drop_pct)
     samples, problems = parse_eth0_evidence(text)
     rows: list[dict] = []
     for (t0, rx0, tx0), (t1, rx1, tx1) in zip(samples, samples[1:]):
@@ -970,13 +990,14 @@ def evaluate_traffic_evidence(
         "schema": "cred-traffic-evidence/v1",
         "status": "UNKNOWN",
         "baseline": baseline,
-        "baseline_mib_per_min": base["baseline_mib_per_min"],
-        "target_mib_per_min": base["target_mib_per_min"],
+        "baseline_mib_per_min": TRAFFIC_EVIDENCE.BASELINES[baseline]["bytes_per_min"],
+        "min_drop_pct": min_drop_pct,
+        "target_mib_per_min": target,
         "cap_mib_per_min": EVIDENCE_CAP_MIB_PER_MIN,
         "required_samples": min_samples,
         "required_pass": min_pass,
         "samples": len(rows),
-        "pass_samples": sum(1 for v in rx if v <= base["target_mib_per_min"] + 1e-9),
+        "pass_samples": sum(1 for v in rx if v <= target + 1e-9),
         "mean_rx_mib_per_min": round(sum(rx) / len(rx), 4) if rx else None,
         "median_rx_mib_per_min": round(median(rx), 4) if rx else None,
         "mean_tx_mib_per_min": round(sum(tx) / len(tx), 4) if tx else None,
@@ -990,8 +1011,8 @@ def evaluate_traffic_evidence(
     if len(rows) < min_samples:
         base_doc["reason"] = f"need at least {min_samples} samples, got {len(rows)}"
         return base_doc
-    low = [v for v in rx if v <= base["target_mib_per_min"] + 1e-9]
-    remaining_ok = all(v < EVIDENCE_CAP_MIB_PER_MIN for v in rx if v > base["target_mib_per_min"] + 1e-9)
+    low = [v for v in rx if v <= target + 1e-9]
+    remaining_ok = all(v < EVIDENCE_CAP_MIB_PER_MIN for v in rx if v > target + 1e-9)
     passed = len(low) >= min_pass and remaining_ok
     base_doc["status"] = "PASS" if passed else "FAIL"
     base_doc["reason"] = (
@@ -1027,7 +1048,7 @@ def run_evidence(args, log_path: str | None) -> int:
             print(f"STATUS=UNKNOWN reason=cannot read evidence: {type(exc).__name__}")
             print("EVIDENCE_RC=2")
         return 2
-    doc = evaluate_traffic_evidence(text, args.baseline, args.min_samples, args.min_pass)
+    doc = evaluate_traffic_evidence(text, args.baseline, args.min_samples, args.min_pass, args.min_drop_pct)
     rc = {"PASS": 0, "FAIL": 1, "UNKNOWN": 2}[doc["status"]]
     if args.json:
         print(sanitize(json.dumps(redact_obj(doc), sort_keys=True)))
@@ -1103,6 +1124,7 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--baseline", choices=sorted(EVIDENCE_BASELINES), default="rate-limited")
     e.add_argument("--min-samples", type=int, default=10)
     e.add_argument("--min-pass", type=int, default=8)
+    e.add_argument("--min-drop-pct", type=float, default=DEFAULT_MIN_DROP_PCT)
     e.add_argument("--json", action="store_true")
     return p
 

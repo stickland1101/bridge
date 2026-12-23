@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
@@ -47,6 +48,19 @@ FAKE_GH_TOKEN_PREFIX = "ghs_r2_fake_"
 SECRET_VALUES: list[str] = []
 
 
+def _load_traffic_evidence_module():
+    path = Path(__file__).resolve().parent / "cred-direct-traffic-evidence.py"
+    spec = importlib.util.spec_from_file_location("cred_traffic_evidence", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load cred-direct-traffic-evidence.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TRAFFIC = _load_traffic_evidence_module()
+
+
 def sanitize(text: object) -> str:
     s = str(text)
     for v in SECRET_VALUES:
@@ -70,6 +84,14 @@ class Gate:
         print(f"R2CHECK {status} {name} :: {detail}", flush=True)
         return bool(ok)
 
+    def check_status(self, name: str, status: str, detail: str = "") -> bool:
+        if status not in {"PASS", "FAIL", "UNKNOWN"}:
+            raise ValueError(f"invalid gate status {status!r}")
+        detail = sanitize(detail)
+        self.checks.append((name, status, detail))
+        print(f"R2CHECK {status} {name} :: {detail}", flush=True)
+        return status == "PASS"
+
     def note(self, name: str, detail: str) -> None:
         detail = sanitize(detail)
         line = f"{name} :: {detail}"
@@ -77,13 +99,21 @@ class Gate:
         print(f"R2NOTE {line}", flush=True)
 
     def finish(self) -> int:
-        failed = sum(1 for _, st, _ in self.checks if st != "PASS")
+        statuses = [st for _, st, _ in self.checks]
         total = len(self.checks)
-        result = "PASS" if failed == 0 and total > 0 else "FAIL"
-        self.note("production.fetch_traffic", "UNKNOWN (no production canary or eth0 10x60s run in this gate; >=90% drop not claimed)")
+        if "FAIL" in statuses:
+            result, rc = "FAIL", 1
+        elif "UNKNOWN" in statuses:
+            result, rc = "UNKNOWN", 2
+        elif total == 0:
+            result, rc = "FAIL", 1
+        else:
+            result, rc = "PASS", 0
+        failed = sum(1 for st in statuses if st != "PASS")
+        self.note("production.fetch_traffic", "UNKNOWN unless a real production canary eth0 log was supplied; synthetic gate evidence is never production PASS")
         print(f"R2_VERDICT result={result} checks={total} failed={failed} "
               f"production_flag_enabled=false production_config_changed=false", flush=True)
-        return 0 if result == "PASS" else 1
+        return rc
 
 
 def free_port() -> int:
@@ -92,6 +122,30 @@ def free_port() -> int:
     p = s.getsockname()[1]
     s.close()
     return p
+
+
+def evaluate_traffic_log(path: str | None, baseline: str, min_drop_pct: float) -> tuple[str, str]:
+    """Judge the >=90% git-downlink contract from a captured eth0 sample log.
+
+    Missing, short, malformed or counter-reset evidence is UNKNOWN, never PASS.
+    """
+    if not path:
+        return "UNKNOWN", "no eth0 traffic evidence log provided; >=90% downlink drop not claimed"
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return "UNKNOWN", f"cannot read traffic evidence: {type(exc).__name__}"
+    samples, warnings = TRAFFIC.parse_samples(text)
+    status, rows, reason, rx = TRAFFIC.evaluate(samples, baseline, 10, 8, min_drop_pct)
+    detail = f"baseline={baseline} min_drop={min_drop_pct:g}% samples={len(rows)} reason={reason}"
+    if rx:
+        ordered = sorted(rx)
+        mid = len(ordered) // 2
+        median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2.0
+        detail += f" mean_rx={sum(rx) / len(rx):.4f} median_rx={median:.4f}"
+    if warnings:
+        detail += f" warnings={len(warnings)}"
+    return status, detail
 
 
 def clean_env(tmp: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -482,6 +536,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tmp-root", default="", help="session-specific disposable temp directory")
     ap.add_argument("--keep", action="store_true", help="keep temp directory for debugging")
+    ap.add_argument("--traffic-evidence", default="", help="eth0 60 s rx/tx sample log; required for a PASS verdict")
+    ap.add_argument("--traffic-baseline", choices=sorted(TRAFFIC.BASELINES), default="rate-limited")
+    ap.add_argument("--traffic-min-drop-pct", type=float, default=TRAFFIC.DEFAULT_MIN_DROP_PCT)
     args = ap.parse_args()
 
     base_tmp = Path(args.tmp_root) if args.tmp_root else Path(tempfile.mkdtemp(prefix="cred-direct-r2-", dir=os.environ.get("TMPDIR", "/tmp")))
@@ -490,6 +547,9 @@ def main() -> int:
     base_tmp.mkdir(parents=True, mode=0o700)
     tmp = base_tmp
     gate = Gate()
+    traffic_status, traffic_detail = evaluate_traffic_log(
+        args.traffic_evidence, args.traffic_baseline, args.traffic_min_drop_pct)
+    gate.check_status("traffic.downlink_90", traffic_status, traffic_detail)
     bg: dict = {"servers": [], "broker": {}, "tmp": tmp}
 
     try:
@@ -583,25 +643,40 @@ def main() -> int:
             SECRET_VALUES.append(str(resp["token"]))
             return resp
 
-        def install(flag_on: bool) -> subprocess.CompletedProcess:
+        def install(flag: str | None) -> subprocess.CompletedProcess:
             e = clean_env(tmp, {
                 "BRIDGE_CRED_URL": broker_base,
                 "GIT_CONFIG_GLOBAL": str(gitconfig),
             })
-            if flag_on:
-                e["BRIDGE_CRED_DIRECT_FETCH"] = "1"
-            else:
-                e["BRIDGE_CRED_DIRECT_FETCH"] = "0"
+            if flag is not None:
+                e["BRIDGE_CRED_DIRECT_FETCH"] = flag
             return run_cmd([
                 str(tmp / "bin" / "cred-install"), "-dir", str(tmp / "shims"),
                 "-bridge", str(tmp / "bin" / "cred-install"), "-force",
             ], e, timeout=60)
 
+        broker_prefix = broker_base + "/v1/git/git/github/"
+
+        # 0) Flag default off: unset env installs only the legacy broker rewrite.
+        cp = install(None)
+        instead_default = config_vals(gitconfig, f"url.{broker_prefix}.insteadOf", env)
+        push_default = config_vals(gitconfig, f"url.{broker_prefix}.pushInsteadOf", env)
+        helpers_default = config_vals(gitconfig, "credential.https://github.com.helper", env)
+        use_default = config_vals(gitconfig, "credential.https://github.com.useHttpPath", env)
+        gate.check("flag.default_off_install",
+                   cp.returncode == 0
+                   and {"https://github.com/", "git@github.com:"} <= set(instead_default)
+                   and not push_default
+                   and "!cred-git-helper --direct" not in helpers_default
+                   and "true" not in [v.lower() for v in use_default],
+                   f"install_rc={cp.returncode} legacy_instead={len(instead_default)} "
+                   f"direct_push={len(push_default)} "
+                   f"direct_helper={'!cred-git-helper --direct' in helpers_default}")
+
         # 1) Direct fetch flag-on install + contract.
-        cp = install(True)
+        cp = install("1")
         gate.check("fetch.install_direct_ok", cp.returncode == 0 and "CRED-INSTALL-OK" in cp.stdout,
                    f"rc={cp.returncode} out={cp.stdout.strip()[-120:]} err={cp.stderr.strip()[-120:]}")
-        broker_prefix = broker_base + "/v1/git/git/github/"
         instead = config_vals(gitconfig, f"url.{broker_prefix}.insteadOf", env)
         push_vals = config_vals(gitconfig, f"url.{broker_prefix}.pushInsteadOf", env)
         helpers = config_vals(gitconfig, "credential.https://github.com.helper", env)
@@ -742,7 +817,7 @@ def main() -> int:
 
         # 4) Rollback switch: lane flag off + reinstall, revoke settles token,
         # broker direct_fetch=false restart makes direct route 404 and helper fail closed.
-        cp = install(False)
+        cp = install("0")
         instead_off = config_vals(gitconfig, f"url.{broker_prefix}.insteadOf", env)
         push_off = config_vals(gitconfig, f"url.{broker_prefix}.pushInsteadOf", env)
         helpers_off = config_vals(gitconfig, "credential.https://github.com.helper", env)
