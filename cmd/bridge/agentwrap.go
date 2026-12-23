@@ -233,6 +233,7 @@ func (w *wrapState) decide(ignore bool) (sched.Decision, error) {
 		Key:                w.key,
 		Agent:              "claude",
 		Cwd:                w.cwd,
+		LaneID:             sched.LaneIDFromEnv(os.LookupEnv),
 		Pin:                w.pin,
 		RemoteCapable:      w.remoteOK,
 		Resume:             w.resumed,

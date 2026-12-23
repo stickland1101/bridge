@@ -266,6 +266,10 @@ type RoutingPolicy struct {
 	// Order/Priority 只作打分权重，候选集来自当前真实接入的执行端。
 	// 环境变量 BRIDGE_ROUTING_DYNAMIC=1/0 可显式覆盖（灰度/逃生）。
 	Dynamic *bool `json:"dynamic,omitempty"`
+	// UnicomCanary 是 unicom 常驻执行端的单 lane canary 窄门（默认关闭）。
+	// 打开后只有配置的唯一 lane 能进 unicom 候选；shadow 有 24h 硬出口。
+	// 环境变量 BRIDGE_UNICOM_CANARY=1/0 可显式覆盖（灰度/逃生）。
+	UnicomCanary *UnicomCanaryPolicy `json:"unicom_canary,omitempty"`
 }
 
 // IsBalance 报告是否为负载均衡模式。

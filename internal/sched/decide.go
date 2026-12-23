@@ -55,6 +55,8 @@ const (
 	WaitReasonPinMismatch   = "pin_mismatch"
 	WaitReasonPinGeneration = "pin_generation_mismatch"
 	WaitReasonPinTimeout    = "pin_timeout"
+	// unicom 单 lane canary 窄门：非 canary lane 不进入 unicom 候选。
+	WaitReasonUnicomCanary = "unicom_canary"
 )
 
 // waitReasonText 是原因码的一句话中文说明（sched why 的 wait_reason 行用）。
@@ -114,6 +116,8 @@ func WaitReasonText(code string) string {
 		return "pin 代次与租约当前代次不符，pin 失效"
 	case WaitReasonPinTimeout:
 		return "strict pin 排队超时，目标租约一直未通过硬门"
+	case WaitReasonUnicomCanary:
+		return "unicom 单 lane canary 窄门未放行（非 canary lane）"
 	default:
 		return "未知原因"
 	}
@@ -338,6 +342,9 @@ type Request struct {
 	EstRemoteMB int64
 	// Resume 表示这是对已有会话的恢复（--resume），不是新会话。
 	Resume bool
+	// LaneID 是本请求所属 lane 身份（BRIDGE_LANE_ID 等）；unicom canary
+	// 窄门只放行配置的唯一 lane。空表示 UNKNOWN，enforce 下拒绝 unicom。
+	LaneID string
 	// Now 用于测试注入；零值取 time.Now()。
 	Now time.Time
 }
@@ -548,8 +555,23 @@ func (m *Manager) rememberAffinity(req Request, backend, runtimeID string, snaps
 
 // decideLocked 是唯一的决策实现；调用方保证 lf 已在锁内（或只读快照）。
 func (m *Manager) decideLocked(lf *leasesFile, req Request, usage LocalUsage, aff Affinity, hasAff bool) Decision {
+	gate := m.Policy.Routing.UnicomCanary.NewUnicomCanaryGate(req.LaneID, req.Now)
+	kept, canaryRejected := gate.FilterCandidates(req.Candidates)
+	req.Candidates = kept
 	s := newDecideState(m, lf, req, usage, aff, hasAff)
 	d := s.run()
+	if len(canaryRejected) > 0 {
+		if d.Rejected == nil {
+			d.Rejected = map[string]string{}
+		}
+		if d.RejectedCode == nil {
+			d.RejectedCode = map[string]string{}
+		}
+		for name, why := range canaryRejected {
+			d.Rejected[name] = "unicom canary: " + why
+			d.RejectedCode[name] = WaitReasonUnicomCanary
+		}
+	}
 	// 准入时写了在途预留，但最终没派发（排队/失败）：立即释放，否则会
 	// 以幽灵成本占账本一个 TTL，把后面的正常派发挡在门外。
 	if s.reservationID != "" && (s.reusedAdapter ||

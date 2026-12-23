@@ -369,6 +369,7 @@ func whySched(cfgPath string, policy *sched.Policy, mgr *sched.Manager, key, age
 		Key:                key,
 		Agent:              agent,
 		Cwd:                cwd,
+		LaneID:             sched.LaneIDFromEnv(os.LookupEnv),
 		Pin:                pin,
 		RemoteCapable:      remoteCapable(ctx, rt, agent),
 		Candidates:         cands,

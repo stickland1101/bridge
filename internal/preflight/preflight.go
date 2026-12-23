@@ -48,6 +48,8 @@ type Options struct {
 	// crawl/merge，来自 BRIDGE_LANE）；准入用画像 p90，声明只选 lane 类、
 	// 与 EstMB 取大防低估；未声明走 agent 类默认画像（MEM-1）。
 	Lane string
+	// LaneID 是 lane 身份（BRIDGE_LANE_ID 等），unicom 单 lane canary 窄门用。
+	LaneID string
 	// RemoteOnly 排除本机后端（acp-remote / sync 必须远端）。
 	RemoteOnly bool
 	// AdapterPath 是远端 adapter 路径；非空时走 router 的 allowed-roots 检查。
@@ -337,7 +339,7 @@ func Choose(ctx context.Context, rt *router.Router, mgr *sched.Manager, opts Opt
 		rows = rt.All(ctx)
 	}
 	req := router.Request{NeedSession: opts.NeedSession, Agent: opts.Agent, EstMB: opts.EstMB,
-		NeedRemote: opts.RemoteOnly, Routing: opts.Routing, AdapterPath: opts.AdapterPath}
+		NeedRemote: opts.RemoteOnly, Routing: opts.Routing, AdapterPath: opts.AdapterPath, LaneID: opts.LaneID}
 	now := opts.now()
 	// 一次 Choose 每类 leased-runtime 只做一次池准入（ROOTFIX-L3FIX2）：
 	// backends.json 里可以有 7 行 colab kind，改动前每行都各算一次池准入、

@@ -2812,7 +2812,7 @@ func runAcp(f *acpFlags) (code int, fatalMsg string) {
 	}
 	ctx := context.Background()
 	mgr := sched.NewManager(cfg.policy, sched.OpenStore(""))
-	opts := preflight.Options{NeedSession: true, Agent: cfg.agent, EstMB: cfg.estMB, Lane: cfg.lane, RemoteOnly: true,
+	opts := preflight.Options{NeedSession: true, Agent: cfg.agent, EstMB: cfg.estMB, Lane: cfg.lane, LaneID: laneInboxLaneID(), RemoteOnly: true,
 		Routing: &cfg.policy.Routing, AdapterPath: f.adapter,
 		ExecutorsDir: filepath.Join(filepath.Dir(f.cfgPath), "executors")}
 	// PIN-1：flag/env 填充 pin 字段（flag 优先于 env，见 resolvePinOptions）。

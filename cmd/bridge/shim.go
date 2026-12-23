@@ -290,6 +290,7 @@ func cmdShim(args []string) {
 				Key:                r.schedKey,
 				Agent:              r.agent,
 				Cwd:                r.cwd,
+				LaneID:             sched.LaneIDFromEnv(os.LookupEnv),
 				Pin:                r.pinBackend,
 				RemoteCapable:      r.remoteOK,
 				Candidates:         buildSchedCandidates(r.ctx, r.rt, r.agent, r.schedMgr),

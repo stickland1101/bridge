@@ -168,7 +168,7 @@ func newExecSession(f execFlags) *execSession {
 	s.mgr = sched.NewManager(s.policy, sched.OpenStore(""))
 	s.opts = preflight.Options{
 		Want: s.f.backend, NeedSession: false, Agent: s.f.agent,
-		EstMB: s.estMB, Lane: s.lane, RemoteOnly: s.f.remoteOnly,
+		EstMB: s.estMB, Lane: s.lane, LaneID: sched.LaneIDFromEnv(os.LookupEnv), RemoteOnly: s.f.remoteOnly,
 		Routing: &s.policy.Routing,
 	}
 	return s

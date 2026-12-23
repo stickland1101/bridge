@@ -143,6 +143,9 @@ type Request struct {
 	// 每次失败探测是 HealthDebounce 次请求，黑洞后端会放大成探活风暴。
 	// 空=不过滤（保持旧行为）。
 	Only []string
+	// LaneID 是本请求所属 lane 身份；unicom 单 lane canary 窄门用。
+	// 空=UNKNOWN，enforce 下拒绝 unicom。
+	LaneID string
 }
 
 // onlyMatches 报告后端是否在 Only 里；Only 为空时全部匹配。
@@ -831,6 +834,7 @@ func (r *Router) CandidatesFor(ctx context.Context, req Request) []client.Backen
 	rp := routingOf(req)
 	dynamic := rp.DynamicEnabled()
 	balance := rp.IsBalance()
+	canary := rp.UnicomCanary.NewUnicomCanaryGate(req.LaneID, time.Now())
 	reqTier, err := envsep.ParseTier(req.EnvTier)
 	if err != nil {
 		return nil // 非法分级 fail-closed，不匹配任何后端
@@ -856,7 +860,16 @@ func (r *Router) CandidatesFor(ctx context.Context, req Request) []client.Backen
 		if !onlyMatches(req.Only, b.Name) {
 			continue // 显式钉住的后端：其余后端连探活都不做
 		}
+		if ok, why := canary.Allow(b.Name); !ok {
+			Logf("router: backend %s skipped: unicom-canary %s", b.Name, why)
+			continue
+		} else if why != "" {
+			Logf("router: backend %s unicom-canary %s", b.Name, why)
+		}
 		eligible = append(eligible, b)
+	}
+	if canary != nil && canary.Checked() > 0 {
+		Logf("%s", canary.Summary())
 	}
 	probes := r.probeAll(ctx, eligible)
 	var out []routingCandidate
@@ -1334,6 +1347,7 @@ func (r *Router) QueuedCandidates(ctx context.Context, needSession bool) []clien
 func (r *Router) QueuedCandidatesFor(ctx context.Context, req Request) []client.Backend {
 	rp := routingOf(req)
 	dynamic := rp.DynamicEnabled()
+	canary := rp.UnicomCanary.NewUnicomCanaryGate(req.LaneID, time.Now())
 	var eligible []client.Backend
 	for _, b := range r.ordered() {
 		if b.Local {
@@ -1350,6 +1364,9 @@ func (r *Router) QueuedCandidatesFor(ctx context.Context, req Request) []client.
 		}
 		if !onlyMatches(req.Only, b.Name) {
 			continue // 与 CandidatesFor 一致：显式钉住时不探测其它后端
+		}
+		if ok, _ := canary.Allow(b.Name); !ok {
+			continue
 		}
 		eligible = append(eligible, b)
 	}
