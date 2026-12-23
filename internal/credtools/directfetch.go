@@ -258,6 +258,37 @@ func InstallDirectFetchRewrite(gitconfigPath, brokerURL string) error {
 	return nil
 }
 
+// cleanupDirectFetchRewrite removes the direct-only gitconfig keys so turning
+// the flag back off restores the legacy broker contract. Only exact values
+// written by InstallDirectFetchRewrite are removed; unrelated values stay.
+func cleanupDirectFetchRewrite(gitconfigPath, prefix string) error {
+	pushKey := "url." + prefix + ".pushInsteadOf"
+	if err := removeGitConfigValues(gitconfigPath, pushKey, func(v string) bool {
+		return v == gitHubURLPrefix || v == gitHubSSHPrefix
+	}); err != nil {
+		return err
+	}
+	const hostScope = "credential.https://github.com"
+	directHelper := "!" + HelperName + " --direct"
+	hadDirect := false
+	for _, v := range gitConfigValues(gitconfigPath, hostScope+".helper") {
+		if v == directHelper {
+			hadDirect = true
+		}
+	}
+	if err := removeGitConfigValues(gitconfigPath, hostScope+".helper", func(v string) bool {
+		return v == directHelper
+	}); err != nil {
+		return err
+	}
+	if !hadDirect {
+		return nil
+	}
+	return removeGitConfigValues(gitconfigPath, hostScope+".useHttpPath", func(v string) bool {
+		return strings.EqualFold(v, "true")
+	})
+}
+
 func removeGitConfigValues(path, key string, remove func(string) bool) error {
 	vals := gitConfigValues(path, key)
 	if len(vals) == 0 {

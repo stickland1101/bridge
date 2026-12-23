@@ -400,6 +400,11 @@ type Config struct {
 	// default false; env BRIDGE_DASH_DB_READ_ENABLE; rollback wins via
 	// BRIDGE_DASH_DB_READ_DISABLED). Ignored before the shadow review date.
 	DashDBReadEnable bool
+	// DBReadMarkerPath overrides the persistent applied-state marker path.
+	// Empty uses BRIDGE_DASH_DB_READ_MARKER or ~/.local/state/bridge/...
+	DBReadMarkerPath string
+	// DBReadShadowLedgerPath enables the append-only JSONL shadow ledger.
+	DBReadShadowLedgerPath string
 	// ExecutorTelemetryDBPath enables best-effort persistence of executor
 	// memory telemetry into the unified DB. Empty preserves legacy behavior;
 	// JSON/health remains authoritative and write failures never break probes.
@@ -563,7 +568,7 @@ type Collector struct {
 	// 每次 Derive，不缓存布尔值。
 	health HealthLedger
 
-	// shadowMu 只用于节流 db 读 shadow 日志；shadow 结果永远 applied=false。
+	// shadowMu 只用于节流 db 读 shadow 日志；applied 仅在显式切流并落盘 marker 后为 true。
 	shadowMu      sync.Mutex
 	shadowLogLine string
 	shadowLogAt   time.Time
@@ -843,15 +848,22 @@ func (c *Collector) Snapshot() Snapshot {
 		Supply:                    supplySnap,
 		SupplyErr:                 supplyErr,
 	})
-	// Shadow-only DB read compare: always computed from the same overview
-	// snapshot, always applied=false. Explicit BridgeDBPath wins; otherwise
-	// the unified default DB is consulted, matching the supply watermark path.
+	// Shadow DB read compare: computed from the same overview snapshot. It is
+	// observe-only unless the explicit cutover switch clears the review date,
+	// and only then does a persisted marker allow applied=true. Explicit
+	// BridgeDBPath wins; otherwise the unified default DB is consulted.
 	shadowPath := strings.TrimSpace(c.cfg.BridgeDBPath)
 	if shadowPath == "" {
 		shadowPath = bridgedb.DefaultPath()
 	}
 	if shadowPath != "" {
 		rep := buildDBReadShadowReport(context.Background(), shadowPath, out.Overview, time.Now().UnixMilli())
+		c.applyDBReadCutoverState(&rep)
+		if ledgerPath := strings.TrimSpace(c.cfg.DBReadShadowLedgerPath); ledgerPath != "" {
+			if err := appendDBReadShadowLedger(ledgerPath, &rep); err != nil {
+				fmt.Fprintf(os.Stderr, "dash: db-read-shadow-ledger write failed: %v\n", err)
+			}
+		}
 		out.DBReadShadow = &rep
 		c.logDBReadShadow(&rep)
 	}

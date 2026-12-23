@@ -63,20 +63,21 @@ BRIDGE_LANE_SINK_MODE=real + BRIDGE_LANE_ALLOW_REAL=1 + CODEG_TOKEN。
 }
 
 type reconcilerOwnerFlags struct {
-	db              string
-	transcriptRoot  string
-	inboxRoot       string
-	dispatchLedger  string
-	tasks           string
-	codegDB         string
-	legacyDB        string
-	plan            string
-	interval        time.Duration
-	once            bool
-	jsonOut         bool
-	maxAge          time.Duration
-	materialize     bool
-	materializePipe bool
+	db               string
+	transcriptRoot   string
+	inboxRoot        string
+	dispatchLedger   string
+	tasks            string
+	codegDB          string
+	legacyDB         string
+	plan             string
+	interval         time.Duration
+	once             bool
+	jsonOut          bool
+	maxAge           time.Duration
+	materialize      bool
+	materializePipe  bool
+	materializeTasks bool
 
 	scheduleMode         string
 	scheduleProject      string
@@ -113,6 +114,10 @@ func newReconcilerOwnerFlags(name string) (*flag.FlagSet, *reconcilerOwnerFlags)
 	// train_changes/pipeline_events. BRIDGE_OWNER_PIPELINE=0 is the explicit
 	// escape hatch.
 	fs.BoolVar(&f.materializePipe, "materialize-pipeline", envBool("BRIDGE_OWNER_PIPELINE", true), "materialize changes/trains/train_changes/pipeline_events real rows (env BRIDGE_OWNER_PIPELINE)")
+	// Default ON: the owner also materializes the DB task state machine
+	// (tasks/task_events) from reconciled lane truth. BRIDGE_OWNER_TASKS=0 is
+	// the explicit escape hatch.
+	fs.BoolVar(&f.materializeTasks, "materialize-tasks", envBool("BRIDGE_OWNER_TASKS", true), "materialize tasks/task_events real rows (env BRIDGE_OWNER_TASKS)")
 	// lane_queue scheduling is default-off: off -> shadow -> single -> full.
 	// The kill switch forces off regardless of the mode flag.
 	fs.StringVar(&f.scheduleMode, "schedule-mode", envString("BRIDGE_OWNER_SCHEDULE", "off"), "lane_queue schedule stage: off|shadow|single|full (env BRIDGE_OWNER_SCHEDULE)")
@@ -138,6 +143,8 @@ type ownerTickSummary struct {
 	Trains         int    `json:"trains"`
 	TrainChanges   int    `json:"train_changes"`
 	PipelineEvents int    `json:"pipeline_events"`
+	Tasks          int    `json:"tasks"`
+	TaskEvents     int    `json:"task_events"`
 	TickID         string `json:"tick_id"`
 	Desired        int    `json:"desired"`
 	Clamped        int    `json:"clamped"`
@@ -182,8 +189,8 @@ func reconcilerOwnerServe(args []string) {
 		if f.jsonOut {
 			writeJSON(os.Stdout, sum)
 		} else {
-			fmt.Printf("reconciler-owner shadow tick: db=%s lanes=%d lane_events=%d changes=%d trains=%d train_changes=%d pipeline_events=%d tick=%s desired=%d clamped=%d errors=%d mode=shadow schedule=%s ready=%d cutover=%t adopted=%d claimed=%d reclaimed=%d dispatched=%d completed=%d failed=%d\n",
-				sum.DB, sum.Lanes, sum.LaneEvents, sum.Changes, sum.Trains, sum.TrainChanges, sum.PipelineEvents, sum.TickID, sum.Desired, sum.Clamped, sum.Errors,
+			fmt.Printf("reconciler-owner shadow tick: db=%s lanes=%d lane_events=%d changes=%d trains=%d train_changes=%d pipeline_events=%d tasks=%d task_events=%d tick=%s desired=%d clamped=%d errors=%d mode=shadow schedule=%s ready=%d cutover=%t adopted=%d claimed=%d reclaimed=%d dispatched=%d completed=%d failed=%d\n",
+				sum.DB, sum.Lanes, sum.LaneEvents, sum.Changes, sum.Trains, sum.TrainChanges, sum.PipelineEvents, sum.Tasks, sum.TaskEvents, sum.TickID, sum.Desired, sum.Clamped, sum.Errors,
 				sum.ScheduleMode, sum.ScheduleReady, sum.ScheduleCutover, sum.ScheduleAdopted, sum.ScheduleClaimed, sum.ScheduleReclaim, sum.ScheduleDispatch, sum.ScheduleComplete, sum.ScheduleFailed)
 		}
 		return nil
@@ -290,6 +297,7 @@ func runReconcilerOwnerTick(ctx context.Context, f reconcilerOwnerFlags) (ownerT
 		"lane_events": &sum.LaneEvents, "changes": &sum.Changes,
 		"trains": &sum.Trains, "train_changes": &sum.TrainChanges,
 		"pipeline_events": &sum.PipelineEvents,
+		"tasks":           &sum.Tasks, "task_events": &sum.TaskEvents,
 	} {
 		if err := db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(dst); err != nil {
 			return sum, fmt.Errorf("count %s: %w", table, err)
@@ -310,6 +318,7 @@ func runOwnerReconcile(ctx context.Context, f reconcilerOwnerFlags) (lanelledger
 		TasksPath: f.tasks, CodegDB: f.codegDB,
 		MaterializeQueueBindings: f.materialize,
 		MaterializePipeline:      f.materializePipe,
+		MaterializeTasks:         f.materializeTasks,
 	}
 	if mode, merr := lanelledger.NormalizeScheduleMode(f.scheduleMode); merr == nil && mode != lanelledger.ScheduleOff {
 		shadowLedger := f.scheduleShadowLedger
@@ -377,7 +386,7 @@ func reconcilerOwnerStatus(args []string) {
 	}
 	defer db.Close()
 	counts := map[string]int{}
-	for _, table := range []string{"lanes", "lane_events", "lane_queue", "lane_bindings", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "changes", "trains", "train_changes", "pipeline_events"} {
+	for _, table := range []string{"lanes", "lane_events", "lane_queue", "lane_bindings", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "changes", "trains", "train_changes", "pipeline_events", "tasks", "task_events"} {
 		var n int
 		if err := db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err == nil {
 			counts[table] = n
@@ -409,8 +418,8 @@ func printOwnerStatus(f *reconcilerOwnerFlags, out map[string]any) {
 		return
 	}
 	counts, _ := out["counts"].(map[string]int)
-	fmt.Printf("reconciler-owner status: mode=shadow path=%s status=%v lanes=%d lane_events=%d lane_queue=%d lane_bindings=%d dynconc_ticks=%d dynconc_state=%d dynconc_metrics=%d changes=%d trains=%d train_changes=%d pipeline_events=%d latest_tick=%v fresh=%v age=%v max_age=%s\n",
+	fmt.Printf("reconciler-owner status: mode=shadow path=%s status=%v lanes=%d lane_events=%d lane_queue=%d lane_bindings=%d dynconc_ticks=%d dynconc_state=%d dynconc_metrics=%d changes=%d trains=%d train_changes=%d pipeline_events=%d tasks=%d task_events=%d latest_tick=%v fresh=%v age=%v max_age=%s\n",
 		f.db, out["status"], counts["lanes"], counts["lane_events"], counts["lane_queue"], counts["lane_bindings"],
-		counts["dynconc_ticks"], counts["dynconc_state"], counts["dynconc_metrics"], counts["changes"], counts["trains"], counts["train_changes"], counts["pipeline_events"],
+		counts["dynconc_ticks"], counts["dynconc_state"], counts["dynconc_metrics"], counts["changes"], counts["trains"], counts["train_changes"], counts["pipeline_events"], counts["tasks"], counts["task_events"],
 		out["latest_tick"], out["fresh"], out["age"], f.maxAge)
 }

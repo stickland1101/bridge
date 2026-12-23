@@ -260,14 +260,14 @@
       ]
     },
     "dash": {
-      "container_hash": "ebb766e007a8c02d68fdad98d99235f09e2656cc94e6ff33f1f09766c22e1046",
+      "container_hash": "5911590a64f4fae8005d451b04d6a39bf9c1ef57093263a2e2d624d51b96946f",
       "container_name": "bridge-dash",
       "default_enabled": true,
       "definition": {
         "cap_drop": [
           "ALL"
         ],
-        "command": "dash -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL:-10} -history 90 -procs 12 -collect-interval ${BRIDGE_DASH_COLLECT_INTERVAL:-60s} -collect-timeout ${BRIDGE_DASH_COLLECT_TIMEOUT:-50s} -state /home/bridge/.local/state/bridge/dash-history.jsonl -queue-state= -events-file /home/bridge/.local/state/bridge/sessions.jsonl -logs-file /home/bridge/.config/bridge/logsources.json -placement /home/bridge/.config/bridge/placement.json -sched /home/bridge/.config/bridge/sched.json -config /home/bridge/.config/bridge/backends.json -relay-control /home/bridge/.local/state/bridge/relay-control.json -relay-status /home/bridge/.local/state/bridge/relay-status.json -creds-broker-socket /home/bridge/.local/state/bridge/cred-broker/admin.sock -trust-proxy-auth\n",
+        "command": "dash -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL:-10} -history 90 -procs 12 -state /home/bridge/.local/state/bridge/dash-history.jsonl -queue-state= -events-file /home/bridge/.local/state/bridge/sessions.jsonl -logs-file /home/bridge/.config/bridge/logsources.json -placement /home/bridge/.config/bridge/placement.json -sched /home/bridge/.config/bridge/sched.json -config /home/bridge/.config/bridge/backends.json -relay-control /home/bridge/.local/state/bridge/relay-control.json -relay-status /home/bridge/.local/state/bridge/relay-status.json -creds-broker-socket /home/bridge/.local/state/bridge/cred-broker/admin.sock -trust-proxy-auth\n",
         "entrypoint": [
           "/usr/local/bin/bridge"
         ],
@@ -729,7 +729,7 @@
       ]
     },
     "reconciler-owner": {
-      "container_hash": "5e353c5870a24fdc9e94ef7be7ebd63e410c50b574996a7e4a38305da549c9ad",
+      "container_hash": "f71237497ded888cf1fa15748bde8c7b77a7e97c7ea55445fc348cf9ec7b73c0",
       "container_name": "bridge-reconciler-owner",
       "default_enabled": true,
       "definition": {
@@ -746,6 +746,7 @@
           "BRIDGE_LANE_QUEUE": "${BRIDGE_RECONCILER_LEGACY_DB:-/home/bridge/.local/state/bridge/lane-queue.db}",
           "BRIDGE_OWNER_MATERIALIZE": "${BRIDGE_OWNER_MATERIALIZE:-1}",
           "BRIDGE_OWNER_PIPELINE": "${BRIDGE_OWNER_PIPELINE:-1}",
+          "BRIDGE_OWNER_TASKS": "${BRIDGE_OWNER_TASKS:-1}",
           "BRIDGE_PLAN_PATH": "${BRIDGE_PLAN_PATH:-}",
           "BRIDGE_RECONCILER_ENABLED": "${BRIDGE_RECONCILER_ENABLED:-1}",
           "BRIDGE_RECONCILER_HEALTH_MAX_AGE": "${BRIDGE_RECONCILER_HEALTH_MAX_AGE:-3m}",
@@ -797,6 +798,7 @@
         "BRIDGE_LANE_QUEUE",
         "BRIDGE_OWNER_MATERIALIZE",
         "BRIDGE_OWNER_PIPELINE",
+        "BRIDGE_OWNER_TASKS",
         "BRIDGE_PLAN_PATH",
         "BRIDGE_RECONCILER_ENABLED",
         "BRIDGE_RECONCILER_HEALTH_MAX_AGE",

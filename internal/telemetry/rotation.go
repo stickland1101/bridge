@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,11 +34,11 @@ import (
 //
 // Zero value is not usable; use NewJSONLRotator.
 type JSONLRotator struct {
-	dir      string
-	base     string
-	maxSize  int64
-	maxAge   time.Duration
-	nextIdx  int
+	dir     string
+	base    string
+	maxSize int64
+	maxAge  time.Duration
+	nextIdx int
 }
 
 // NewJSONLRotator builds a rotator for files under dir. maxSize == 0 disables
@@ -242,7 +243,9 @@ func ReadAllRecords(dir string) ([]Record, error) {
 	for _, p := range files {
 		recs, err := readRecordsFile(p)
 		if err != nil {
-			continue
+			// Never silently drop a retained file: a corrupt/unreadable
+			// segment means the consumer's view is incomplete.
+			return out, fmt.Errorf("read telemetry segment %s: %w", p, err)
 		}
 		out = append(out, recs...)
 	}

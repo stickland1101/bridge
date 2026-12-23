@@ -4,8 +4,10 @@
 Run: python3 deploy/test_disk_retention_cron_install.py
 """
 import hashlib
+import json
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -291,9 +293,23 @@ class DiskRetentionCronInstallTest(unittest.TestCase):
                 "--check", "--no-smoke", "--cron-file", cron_file, "--log", log)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             self.assertIn("unsafe:", proc.stderr)
-            proc = self.run_installer(
+            heartbeat = root / "state/heartbeat.json"
+            check_apply = (
                 "--check", "--no-smoke", "--apply", "--apply-ack",
-                "keeper-reviewed-dryrun", "--cron-file", cron_file, "--log", log)
+                "keeper-reviewed-dryrun", "--cron-file", cron_file,
+                "--log", log, "--heartbeat", heartbeat)
+            # --check --apply now always proves a real apply run, even without
+            # an explicit --require-fresh (compose used to skip it when the
+            # heartbeat file did not exist yet).
+            proc = self.run_installer(*check_apply)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("heartbeat missing", proc.stderr)
+            heartbeat.parent.mkdir(parents=True, exist_ok=True)
+            heartbeat.write_text(json.dumps({
+                "schema": "bridge-disk-retention-heartbeat/v1",
+                "ts": int(time.time()), "mode": "apply",
+                "apply_gate": "passed"}), encoding="utf-8")
+            proc = self.run_installer(*check_apply)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_check_detects_missing_then_fresh_then_stale_heartbeat(self):

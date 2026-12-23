@@ -17,13 +17,20 @@
 #   sudo bash deploy/disk-retention-cron/install.sh --enable --apply \
 #       --apply-ack keeper-reviewed-dryrun
 #   sudo bash deploy/disk-retention-cron/install.sh --check --apply \
-#       --apply-ack keeper-reviewed-dryrun --require-fresh
+#       --apply-ack keeper-reviewed-dryrun
 #
 # --apply activates the checked-in apply schedule (instead of the default
 # dry-run line) and requires --apply-ack matching policy apply_gate.ack.
-# --require-fresh makes --check fail when the per-run heartbeat is missing or
-# older than --max-heartbeat-age-minutes (default 45), so "installed but never
-# ran / stopped running" is not silently reported as OK.
+# --check --apply always requires a fresh apply heartbeat (even without
+# --require-fresh): a fresh heartbeat JSON must prove a real apply run
+# (schema v1, mode=apply, apply_gate=passed); a fresh dry-run/blocked
+# heartbeat is rejected. --require-fresh also applies the freshness check to
+# dry-run checks; --max-heartbeat-age-minutes defaults to 45.
+# With --systemd-dir the installer activates the user timer when it manages the
+# real owner directory (${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user), and
+# --check --apply verifies the timer is enabled+active. --no-activate keeps the
+# old write-units-only behavior; --activate forces activation for a custom dir
+# (tests/smoke) and --require-active-timer forces the check.
 #
 # With --systemd-dir DIR the same installer manages the systemd owner units
 # (bridge-disk-retention.service + .timer) instead of cron: idempotent atomic
@@ -56,6 +63,8 @@ APPLY=0
 APPLY_ACK=""
 HEARTBEAT=""
 REQUIRE_FRESH=0
+REQUIRE_ACTIVE_TIMER=0
+ACTIVATE=""
 MAX_HEARTBEAT_AGE_MIN=45
 
 usage() {
@@ -76,6 +85,9 @@ while [ $# -gt 0 ]; do
     --heartbeat) HEARTBEAT=${2:?--heartbeat 需要文件}; shift ;;
     --heartbeat=*) HEARTBEAT=${1#*=} ;;
     --require-fresh) REQUIRE_FRESH=1 ;;
+    --require-active-timer) REQUIRE_ACTIVE_TIMER=1 ;;
+    --activate) ACTIVATE=1 ;;
+    --no-activate) ACTIVATE=0 ;;
     --max-heartbeat-age-minutes) MAX_HEARTBEAT_AGE_MIN=${2:?需要分钟数}; shift ;;
     --max-heartbeat-age-minutes=*) MAX_HEARTBEAT_AGE_MIN=${1#*=} ;;
     --cron-dir) CRON_DIR=${2:?--cron-dir 需要目录}; shift ;;
@@ -211,11 +223,16 @@ PY
 }
 
 check_heartbeat() {
-  local hb=$HEARTBEAT line=${1:-} now mtime age max
+  local hb=$HEARTBEAT line=${1:-} now mtime age max require_fresh
   if [ -z "$hb" ] && [ -n "$line" ]; then
     hb=$(printf '%s\n' "$line" | sed -n 's/.*--heartbeat[ =]\([^ ]*\).*/\1/p')
   fi
-  if [ "$REQUIRE_FRESH" != 1 ]; then
+  # systemd ExecStart uses the %h specifier; this shell must expand it before
+  # testing the file, otherwise a real apply heartbeat is never found.
+  hb=${hb//%h/$HOME}
+  require_fresh=$REQUIRE_FRESH
+  [ "$APPLY" = 1 ] && require_fresh=1
+  if [ "$require_fresh" != 1 ]; then
     if [ -n "$hb" ] && [ -f "$hb" ]; then
       now=$(date +%s); mtime=$(stat -c %Y "$hb" 2>/dev/null || echo "$now")
       echo "heartbeat: $hb age=$((now - mtime))s"
@@ -229,6 +246,38 @@ check_heartbeat() {
   if [ "$age" -gt "$max" ]; then
     echo "heartbeat stale: $hb age=${age}s > ${max}s" >&2
     return 1
+  fi
+  if [ "$APPLY" = 1 ]; then
+    if ! python3 - "$hb" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        doc = json.load(fh)
+except Exception as exc:
+    print("apply heartbeat invalid: %s" % exc, file=sys.stderr)
+    sys.exit(1)
+if not isinstance(doc, dict):
+    print("apply heartbeat invalid: not an object", file=sys.stderr)
+    sys.exit(1)
+problems = []
+if doc.get("schema") != "bridge-disk-retention-heartbeat/v1":
+    problems.append("schema=%r" % (doc.get("schema"),))
+if doc.get("mode") != "apply":
+    problems.append("mode=%r" % (doc.get("mode"),))
+if doc.get("apply_gate") != "passed":
+    problems.append("apply_gate=%r" % (doc.get("apply_gate"),))
+if doc.get("halted") is True or str(doc.get("escape", "")).lower() == "on":
+    problems.append("halted/escape")
+if problems:
+    print("apply heartbeat invalid: " + ", ".join(problems), file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+      echo "heartbeat not apply: $hb（需新 apply heartbeat: mode=apply, apply_gate=passed）" >&2
+      return 1
+    fi
   fi
   echo "heartbeat fresh: $hb age=${age}s"
 }
@@ -358,6 +407,18 @@ PY
 # --- systemd owner path (same installer, mutually exclusive with cron) -----
 SYSTEMD_UNITS="bridge-disk-retention.service bridge-disk-retention.timer"
 
+systemd_owner_dir() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
+
+same_path() { [ "$(realpath -m "$1")" = "$(realpath -m "$2")" ]; }
+
+# Default: activate only when managing the real user unit directory. Custom
+# --systemd-dir targets (tests, staging) stay write-only unless --activate.
+activation_wanted() {
+  [ "$ACTIVATE" = 0 ] && return 1
+  [ "$ACTIVATE" = 1 ] && return 0
+  same_path "$SYSTEMD_DIR" "$(systemd_owner_dir)"
+}
+
 systemd_src() { echo "$HERE/../systemd/$1"; }
 
 systemd_render_service() {
@@ -456,7 +517,26 @@ systemd_enable() {
     fi
   done
   if [ "$DRY_RUN" = 1 ]; then
-    echo "[dry-run] would run: systemctl --user daemon-reload && systemctl --user enable --now bridge-disk-retention.timer"
+    if activation_wanted; then
+      echo "[dry-run] would run: systemctl --user daemon-reload && systemctl --user enable --now bridge-disk-retention.timer"
+    else
+      echo "[dry-run] timer activation skipped（自定义 --systemd-dir；--activate 可强制）"
+    fi
+  elif activation_wanted; then
+    command -v systemctl >/dev/null 2>&1 || {
+      echo "ERROR: 找不到 systemctl，无法激活 timer（用 --no-activate 只写 units）" >&2
+      exit 1
+    }
+    echo "激活 user timer：systemctl --user daemon-reload && systemctl --user enable --now bridge-disk-retention.timer"
+    systemctl --user daemon-reload || {
+      echo "ERROR: systemctl --user daemon-reload 失败；units 已写但 timer 未激活" >&2
+      exit 1
+    }
+    systemctl --user enable --now bridge-disk-retention.timer || {
+      echo "ERROR: systemctl --user enable --now bridge-disk-retention.timer 失败；units 已写但 timer 未激活" >&2
+      exit 1
+    }
+    echo "已激活：bridge-disk-retention.timer"
   else
     echo "下一步（user unit）：systemctl --user daemon-reload && systemctl --user enable --now bridge-disk-retention.timer"
   fi
@@ -464,6 +544,9 @@ systemd_enable() {
 
 systemd_disable() {
   local u dst
+  if [ "$DRY_RUN" != 1 ] && activation_wanted && command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now bridge-disk-retention.timer 2>/dev/null || true
+  fi
   for u in $SYSTEMD_UNITS; do
     dst="$SYSTEMD_DIR/$u"
     if [ "$DRY_RUN" = 1 ]; then
@@ -480,7 +563,13 @@ systemd_disable() {
     fi
   done
   if [ "$DRY_RUN" = 1 ]; then
-    echo "[dry-run] would run: systemctl --user disable --now bridge-disk-retention.timer"
+    if activation_wanted; then
+      echo "[dry-run] would run: systemctl --user disable --now bridge-disk-retention.timer"
+    else
+      echo "[dry-run] timer deactivation skipped（自定义 --systemd-dir；--activate 可强制）"
+    fi
+  elif activation_wanted; then
+    echo "已停用：bridge-disk-retention.timer（若 user manager 可用）"
   else
     echo "下一步（user unit）：systemctl --user disable --now bridge-disk-retention.timer"
   fi
@@ -562,6 +651,23 @@ systemd_check() {
       exit 1
     fi
   done
+  if [ "$APPLY" = 1 ]; then
+    if [ "$REQUIRE_ACTIVE_TIMER" = 1 ] || activation_wanted; then
+      command -v systemctl >/dev/null 2>&1 || {
+        echo "unsafe: 找不到 systemctl，无法证明 timer 已启用" >&2
+        exit 1
+      }
+      systemctl --user is-enabled --quiet bridge-disk-retention.timer || {
+        echo "unsafe: bridge-disk-retention.timer 未 enabled（apply 不会运行）" >&2
+        exit 1
+      }
+      systemctl --user is-active --quiet bridge-disk-retention.timer || {
+        echo "unsafe: bridge-disk-retention.timer 未 active（apply 不会运行）" >&2
+        exit 1
+      }
+      echo "timer active: bridge-disk-retention.timer"
+    fi
+  fi
   echo "installed: $SYSTEMD_DIR/bridge-disk-retention.{service,timer}（模式 $([ "$APPLY" = 1 ] && echo apply || echo dry-run)）"
   check_heartbeat "$line" || exit 1
   if [ "$SMOKE" = 1 ]; then

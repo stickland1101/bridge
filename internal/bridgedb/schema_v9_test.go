@@ -95,6 +95,12 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 	for _, q := range []string{
 		`DROP TABLE temp_key_pool`,
 		`DELETE FROM schema_migrations WHERE name='20261222185341_temp_key_pool'`,
+		`DROP TABLE task_events`,
+		`DROP TABLE tasks`,
+		`ALTER TABLE tasks_v13_legacy RENAME TO tasks`,
+		`CREATE INDEX idx_tasks_state_updated ON tasks(state, updated_at)`,
+		`CREATE INDEX idx_tasks_instance ON tasks(instance_id, state)`,
+		`DELETE FROM schema_migrations WHERE name='20261222180129_task_tracking_state_machine'`,
 		`DROP TABLE branch_sla_metrics`,
 		`DROP TABLE branch_events`,
 		`DELETE FROM schema_migrations WHERE name='20261222071242_branch_events_sla'`,

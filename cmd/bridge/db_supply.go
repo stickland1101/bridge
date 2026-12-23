@@ -53,9 +53,7 @@ func dbSupply(dbPath string, jsonOut bool, maxAge time.Duration) {
 		b.WriteString(" ts=")
 		b.WriteString(time.UnixMilli(sum.ObservedAtMS).UTC().Format(time.RFC3339))
 	}
-	for _, p := range sum.Pools {
-		fmt.Fprintf(&b, " %s=%d", p.Pool, p.RelayAgents)
-	}
+	writeSupplyPools(&b, sum)
 	fmt.Fprintf(&b, " open=%d", len(sum.OpenAlerts))
 	if len(sum.OpenAlerts) > 0 {
 		keys := make([]string, 0, len(sum.OpenAlerts))
@@ -73,9 +71,43 @@ func dbSupply(dbPath string, jsonOut bool, maxAge time.Duration) {
 	}
 }
 
+// writeSupplyPools renders every default pool and every extra row the ledger
+// has. A pool with no row, or a row whose relay source was not observed, is
+// UNKNOWN: printing its stored relay_agents would turn missing into a zero.
+func writeSupplyPools(b *strings.Builder, sum bridgedb.SupplySummary) {
+	byPool := make(map[string]bridgedb.SupplyPoolSummary, len(sum.Pools))
+	for _, p := range sum.Pools {
+		byPool[p.Pool] = p
+	}
+	required := make(map[string]bool, len(bridgedb.RequiredSupplyPools()))
+	for _, pool := range bridgedb.RequiredSupplyPools() {
+		required[pool] = true
+		p, ok := byPool[pool]
+		appendSupplyPool(b, pool, p, ok)
+	}
+	for _, p := range sum.Pools {
+		if required[p.Pool] {
+			continue
+		}
+		appendSupplyPool(b, p.Pool, p, true)
+	}
+}
+
+func appendSupplyPool(b *strings.Builder, pool string, p bridgedb.SupplyPoolSummary, ok bool) {
+	fmt.Fprintf(b, " %s=", pool)
+	if !ok || !p.RelayObserved {
+		b.WriteString("UNKNOWN")
+		return
+	}
+	fmt.Fprintf(b, "%d", p.RelayAgents)
+}
+
 // supplyStaleDetail returns an empty string when the newest sample for every
-// pool is within maxAge. maxAge<=0 means display only. A pool with no row is
-// stale, never a synthetic fresh zero.
+// pool is within maxAge and every default pool has fresh relay evidence.
+// maxAge<=0 means display only. A pool with no row is stale, never a synthetic
+// fresh zero; an unobserved relay source is UNKNOWN, not a zero. Optional pools
+// (for example modelscope when its source is absent) are age-checked but do not
+// fail the gate merely because relay did not report them.
 func supplyStaleDetail(sum bridgedb.SupplySummary, nowMS int64, maxAge time.Duration) string {
 	if maxAge <= 0 {
 		return ""
@@ -94,6 +126,19 @@ func supplyStaleDetail(sum bridgedb.SupplySummary, nowMS int64, maxAge time.Dura
 		}
 		if age > limit {
 			return fmt.Sprintf("pool %s age=%s > %s", p.Pool, time.Duration(age)*time.Millisecond, maxAge)
+		}
+	}
+	present := make(map[string]bridgedb.SupplyPoolSummary, len(sum.Pools))
+	for _, p := range sum.Pools {
+		present[p.Pool] = p
+	}
+	for _, pool := range bridgedb.RequiredSupplyPools() {
+		p, ok := present[pool]
+		if !ok {
+			return fmt.Sprintf("pool %s has no row in the latest watermark", pool)
+		}
+		if !p.RelayObserved {
+			return fmt.Sprintf("pool %s relay unobserved (UNKNOWN)", pool)
 		}
 	}
 	return ""

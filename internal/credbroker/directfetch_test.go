@@ -341,3 +341,36 @@ func TestDirectFetchDefaultOffAndMethodAuth(t *testing.T) {
 	_ = srv.Store
 	_ = gh
 }
+
+// Single-repo pinning is owner/name exact. A bare repository name must never
+// resolve a capability for a different owner to this installation's repo id.
+func TestDirectFetchRepoIDRequiresExactOwnerRepo(t *testing.T) {
+	d := &DirectFetch{repoIDs: map[string]int64{
+		"bridge":               1463997650,
+		"stickland1101/bridge": 111,
+	}}
+	if id, ok := d.repoID("stickland1101/bridge"); !ok || id != 111 {
+		t.Fatalf("exact repo id = %d,%v; want 111,true", id, ok)
+	}
+	if id, ok := d.repoID("STICKLAND1101/Bridge.git"); !ok || id != 111 {
+		t.Fatalf("case-insensitive exact repo id = %d,%v; want 111,true", id, ok)
+	}
+	if id, ok := d.repoID("evil/bridge"); ok {
+		t.Fatalf("cross-owner repo resolved to id %d via bare-name match; want no match", id)
+	}
+	if _, ok := d.repoID("stickland1101/other"); ok {
+		t.Fatal("unmapped repo resolved; want no match")
+	}
+}
+
+func TestDirectFetchDefaultRepoIDsAreOwnerQualified(t *testing.T) {
+	ids := defaultDirectFetchRepoIDs()
+	if len(ids) != 5 {
+		t.Fatalf("default repo ids = %d, want 5", len(ids))
+	}
+	for key, id := range ids {
+		if !strings.HasPrefix(key, "stickland1101/") || id <= 0 {
+			t.Fatalf("default repo id key %q id %d is not owner-qualified", key, id)
+		}
+	}
+}

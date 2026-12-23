@@ -363,4 +363,96 @@ grep -q '^drift:' "$work/check-drift.out"
 echo "PASS: --check matched repo cron, read dash DB via docker exec, and failed closed on drift"
 
 echo
+echo "== 7. rebuilt-host fixture: one external scheduler, installed command collects new rows =="
+# A rebuilt host starts with no cron/systemd schedule. deploy-ensure must
+# restore exactly one external scheduler (cron fallback when the user manager
+# is absent), the installed line must collect new rows into a fresh DB, and
+# the escape switch must survive sudo's env_reset. Deploy entrypoints must not
+# also enable dash's in-process collector (single collector).
+for f in deploy/docker/compose.control.yml deploy/docker/run-control-docker.sh \
+         deploy/systemd/bridge-dash.service deploy/dash-keepalive.sh \
+         deploy/docker/containers.spec.json; do
+  if grep -q -- '-collect-interval\|-collect-timeout\|BRIDGE_DASH_COLLECT_' "$repo/$f"; then
+    echo "FAIL: $f enables dash in-process collect alongside external scheduler" >&2
+    exit 1
+  fi
+done
+rebuild="$work/rebuild"
+mkdir -p "$rebuild/bin" "$rebuild/cron.d" "$rebuild/systemd" "$rebuild/state"
+cat >"$rebuild/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = --user ] && shift
+case "${1:-}" in
+  show-environment) exit 1 ;;
+  *) exit 0 ;;
+esac
+EOF
+cat >"$rebuild/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+unset BRIDGE_COLLECT_DASH_CRON_DISABLED
+exec "$@"
+EOF
+cat >"$rebuild/bin/flock" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = -n ] && shift 2
+exec "$@"
+EOF
+cat >"$rebuild/bin/docker" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+case "\${1:-}" in
+  inspect) echo true ;;
+  exec)
+    shift 3
+    exec "$bin" "\$@" -db "$rebuild/bridge.db" \
+      -backends "$fixture/backends.json" -leases "$fixture/leases.json" \
+      -colab-lease "$fixture/colab-lease-extra.json" \
+      -kaggle-lease "$fixture/kaggle-lease.json" \
+      -modelscope-lease "$fixture/modelscope-lease.json" \
+      -modelscope-ai-lease "$fixture/modelscope-ai-lease.json" \
+      -sessions "$fixture/sessions.jsonl" ;;
+  *) echo "rebuild fake docker: unexpected \$*" >&2; exit 2 ;;
+esac
+EOF
+chmod +x "$rebuild/bin/systemctl" "$rebuild/bin/sudo" "$rebuild/bin/flock" "$rebuild/bin/docker"
+wrapper="$repo/deploy/collect-dash-cron/deploy-ensure.sh"
+rebuild_args=(bash "$wrapper" --systemd-dir "$rebuild/systemd" --cron-dir "$rebuild/cron.d"
+  --log "$rebuild/state/collect-dash.cron.log" --sudo "$rebuild/bin/sudo")
+echo "\$ deploy-ensure.sh (no scheduler yet; systemd unavailable -> cron fallback)"
+PATH="$rebuild/bin:$PATH" BRIDGE_COLLECT_DASH_CRON_DISABLED=0 "${rebuild_args[@]}" >"$rebuild/ensure1.out"
+PATH="$rebuild/bin:$PATH" BRIDGE_COLLECT_DASH_CRON_DISABLED=0 "${rebuild_args[@]}" >"$rebuild/ensure2.out"
+count="$(find "$rebuild/cron.d" -maxdepth 1 -type f | wc -l | tr -d ' ')"
+lines="$(grep -cE '^[[:space:]]*[^#[:space:]][^=]*collect-dash -once' "$rebuild/cron.d/bridge-collect-dash")"
+echo "rebuild_cron_files=$count schedule_lines=$lines"
+[ "$count" = 1 ] && [ "$lines" = 1 ] || { echo "FAIL: rebuild scheduler not single/idempotent" >&2; exit 1; }
+[ ! -e "$rebuild/systemd/bridge-collect-dash.timer" ] || { echo "FAIL: timer written in cron fallback" >&2; exit 1; }
+cron_cmd="$(grep -vE '^[[:space:]]*(#|$|[A-Za-z_]+=)' "$rebuild/cron.d/bridge-collect-dash" | tail -n1)"
+cron_cmd="${cron_cmd#* root }"
+cron_cmd="${cron_cmd//\/usr\/bin\/flock/$rebuild/bin/flock}"
+cron_cmd="${cron_cmd//\/usr\/bin\/docker/$rebuild/bin/docker}"
+cron_cmd="${cron_cmd//\/home\/collin\/.local\/state\/bridge\/collect-dash.cron.log/$rebuild/state/collect-dash.cron.log}"
+echo "\$ installed cron command (paths redirected to test stand-ins)"
+PATH="$rebuild/bin:$PATH" bash -c "$cron_cmd"
+PATH="$rebuild/bin:$PATH" bash -c "$cron_cmd"
+python3 - "$rebuild/bridge.db" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+leases = con.execute("SELECT COUNT(*) FROM leases").fetchone()[0]
+distinct = con.execute("SELECT COUNT(DISTINCT lease_id) FROM leases").fetchone()[0]
+obs = con.execute("SELECT row_count FROM source_observations WHERE source='leases'").fetchone()[0]
+print(f"rebuild_db leases={leases} distinct={distinct} leases_observation={obs}")
+if leases != 6 or distinct != 6 or obs != 6:
+    raise SystemExit("FAIL: installed rebuild command did not collect 6 unique leases")
+print("PASS: rebuilt-host installed schedule command collected new rows")
+PY
+echo "\$ escape through wrapper + sudo env_reset removes scheduler"
+PATH="$rebuild/bin:$PATH" BRIDGE_COLLECT_DASH_CRON_DISABLED=1 "${rebuild_args[@]}" >"$rebuild/escape.out"
+[ ! -e "$rebuild/cron.d/bridge-collect-dash" ] || { echo "FAIL: escape left scheduler installed" >&2; exit 1; }
+PATH="$rebuild/bin:$PATH" BRIDGE_COLLECT_DASH_CRON_DISABLED=0 "${rebuild_args[@]}" >"$rebuild/restore.out"
+[ -e "$rebuild/cron.d/bridge-collect-dash" ] || { echo "FAIL: unset escape did not restore scheduler" >&2; exit 1; }
+echo "PASS: rebuilt host gets exactly one external scheduler; escape works through sudo; single collector guarded"
+
+echo
 echo "ALL PASS"

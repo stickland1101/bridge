@@ -22,6 +22,11 @@
 #   bash deploy/collect-dash-cron/deploy-ensure.sh --dry-run
 #   bash deploy/collect-dash-cron/deploy-ensure.sh --systemd-dir DIR --cron-dir DIR \
 #       --log FILE --sudo ''   # tests/staging
+#
+# The deploy-time escape switch BRIDGE_COLLECT_DASH_CRON_DISABLED is forwarded
+# explicitly through sudo (sudo's env_reset would otherwise drop it). --check
+# is read-only and never invokes sudo, so it inspects the invoking user's
+# crontab/systemd state instead of root's.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 
@@ -29,6 +34,7 @@ SYSTEMD_DIR=${HOME}/.config/systemd/user
 CRON_DIR=/etc/cron.d
 LOG=/home/collin/.local/state/bridge/collect-dash.cron.log
 SUDO=sudo
+ENV_DISABLED=BRIDGE_COLLECT_DASH_CRON_DISABLED
 ACTION=ensure
 NO_ACTIVATE=0
 KEEP_CRON=0
@@ -74,6 +80,10 @@ run_installer() {
 run_installer_privileged() {
   if [ -z "$SUDO" ]; then
     run_installer "$@"
+  elif [ -n "${BRIDGE_COLLECT_DASH_CRON_DISABLED+x}" ]; then
+    # sudo resets env by default; forward the escape explicitly so the
+    # deploy-time switch still disables the cron fallback.
+    $SUDO env "$ENV_DISABLED=$BRIDGE_COLLECT_DASH_CRON_DISABLED" bash "$HERE/install.sh" "$@"
   else
     $SUDO bash "$HERE/install.sh" "$@"
   fi
@@ -114,7 +124,9 @@ case "$ACTION" in
     else
       args=(--check --cron-dir "$CRON_DIR" --log "$LOG")
       [ "$DB_CHECK" = 0 ] && args+=(--no-db-check)
-      run_installer_privileged "${args[@]}"
+      # Read-only: run as the invoking user so crontab/systemd checks see the
+      # same user state as the installed schedule.
+      run_installer "${args[@]}"
     fi
     ;;
   status)

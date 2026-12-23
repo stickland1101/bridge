@@ -9,6 +9,8 @@
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:/home/collin/.local/bin
 export BRIDGE_DASH_SNAPSHOTS_WRITE="${BRIDGE_DASH_SNAPSHOTS_WRITE:-1}"
+export BRIDGE_DASH_DB_READ_ENABLE="${BRIDGE_DASH_DB_READ_ENABLE:-0}"
+export BRIDGE_DASH_DB_READ_DISABLED="${BRIDGE_DASH_DB_READ_DISABLED:-0}"
 BIN=/home/collin/.local/bin/bridge
 STATE="$HOME/.local/state/bridge"
 LOG="$STATE/dash.log"
@@ -27,7 +29,6 @@ fi
 echo "$(ts) dash down -> start" >>"$LOG"
 ( exec setsid nohup "$BIN" dash \
     -listen 127.0.0.1:8765 -interval "${BRIDGE_DASH_INTERVAL:-10}" -history 90 -procs 12 \
-    -collect-interval "${BRIDGE_DASH_COLLECT_INTERVAL:-60s}" -collect-timeout "${BRIDGE_DASH_COLLECT_TIMEOUT:-50s}" \
     -state "$STATE/dash-history.jsonl" -queue-state= \
     -events-file "$STATE/sessions.jsonl" -trust-proxy-auth \
     >>"$LOG" 2>&1 </dev/null ) 9>&- &

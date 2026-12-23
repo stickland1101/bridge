@@ -81,6 +81,7 @@
   "session_git": {
     "root": "~/.local/state/bridge/session-git",
     "keep_per_session": 8,
+    "history_max_bytes": 67108864,
     "settled_after_hours": 24,
     "latest_max_age_hours": 72,
     "integration_refs": [
@@ -91,6 +92,7 @@
       "refs/remotes/origin/master",
       "refs/heads/master"
     ],
+    "metric": "newest-first contiguous history capped by count (8) and apparent bytes (64MiB default; newest snapshot always kept; 0 disables byte cap)",
     "in_flight": "recent snapshot, dirty worktree, missing repo/head, or branch not verifiably merged/pushed; uncertain is kept"
   },
   "lane_inbox": {

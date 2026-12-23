@@ -196,7 +196,6 @@ services:
     entrypoint: ["/usr/local/bin/bridge"]
     command: >
       dash -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL:-10} -history 90 -procs 12
-      -collect-interval ${BRIDGE_DASH_COLLECT_INTERVAL:-60s} -collect-timeout ${BRIDGE_DASH_COLLECT_TIMEOUT:-50s}
       -state /home/bridge/.local/state/bridge/dash-history.jsonl -queue-state=
       -events-file /home/bridge/.local/state/bridge/sessions.jsonl
       -logs-file /home/bridge/.config/bridge/logsources.json
@@ -540,7 +539,7 @@ services:
   # codeg.db 线索。healthcheck 以 status -max-age 3m 验证 tick 新鲜且对应表非空
   # （默认同时要求 queue/bindings、pipeline 三表与 dynconc_metrics）。
   # 默认 60s tick，BRIDGE_RECONCILER_ONCE=1 仅用于冷启动冒烟。
-  # BRIDGE_OWNER_MATERIALIZE / BRIDGE_OWNER_PIPELINE 默认 1；逃生关闭分别设 0。
+  # BRIDGE_OWNER_MATERIALIZE / BRIDGE_OWNER_PIPELINE / BRIDGE_OWNER_TASKS 默认 1；逃生关闭分别设 0。
   reconciler-owner:
     <<: *control-image
     container_name: bridge-reconciler-owner
@@ -552,6 +551,7 @@ services:
       BRIDGE_RECONCILER_HEALTH_MAX_AGE: "${BRIDGE_RECONCILER_HEALTH_MAX_AGE:-3m}"
       BRIDGE_OWNER_MATERIALIZE: "${BRIDGE_OWNER_MATERIALIZE:-1}"
       BRIDGE_OWNER_PIPELINE: "${BRIDGE_OWNER_PIPELINE:-1}"
+      BRIDGE_OWNER_TASKS: "${BRIDGE_OWNER_TASKS:-1}"
       BRIDGE_DB: "${BRIDGE_RECONCILER_DB:-/home/bridge/.local/state/bridge/bridge.db}"
       CODEG_ACP_TRANSCRIPTS: "${BRIDGE_RECONCILER_TRANSCRIPTS:-/home/bridge/.local/share/codeg/acp-transcripts}"
       BRIDGE_LANE_INBOX: "${BRIDGE_RECONCILER_INBOX:-/home/bridge/.local/state/bridge/lane-inbox}"

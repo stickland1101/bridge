@@ -80,6 +80,7 @@ class WiringTest(unittest.TestCase):
         self.assertEqual(env.get("BRIDGE_RECONCILER_MODE"), "${BRIDGE_RECONCILER_MODE:-shadow}")
         self.assertEqual(env.get("BRIDGE_RECONCILER_INTERVAL"), "${BRIDGE_RECONCILER_INTERVAL:-60s}")
         self.assertEqual(env.get("BRIDGE_OWNER_PIPELINE"), "${BRIDGE_OWNER_PIPELINE:-1}")
+        self.assertEqual(env.get("BRIDGE_OWNER_TASKS"), "${BRIDGE_OWNER_TASKS:-1}")
         self.assertIn("bridge.db", env.get("BRIDGE_DB", ""))
         self.assertIn("dispatches.jsonl", env.get("BRIDGE_DISPATCH_LEDGER", ""))
         self.assertNotIn("BRIDGE_DB_WRITE", env, "owner must not inherit the shadow kill switch")
@@ -117,6 +118,7 @@ class WiringTest(unittest.TestCase):
         self.assertIn("Environment=BRIDGE_RECONCILER_MODE=shadow", text)
         self.assertIn("Environment=BRIDGE_OWNER_MATERIALIZE=1", text)
         self.assertIn("Environment=BRIDGE_OWNER_PIPELINE=1", text)
+        self.assertIn("Environment=BRIDGE_OWNER_TASKS=1", text)
         self.assertIn("Restart=always", text)
         self.assertIn("MemoryAccounting=yes", text)
         self.assertNotIn("MemoryMax=", text)
@@ -139,8 +141,10 @@ class WiringTest(unittest.TestCase):
         self.assertIn("BRIDGE_RECONCILER_MODE", env_example)
         self.assertIn("BRIDGE_OWNER_MATERIALIZE", env_example)
         self.assertIn("BRIDGE_OWNER_PIPELINE", env_example)
+        self.assertIn("BRIDGE_OWNER_TASKS", env_example)
         self.assertIn("BRIDGE_OWNER_MATERIALIZE", readme)
         self.assertIn("BRIDGE_OWNER_PIPELINE", readme)
+        self.assertIn("BRIDGE_OWNER_TASKS", readme)
         self.assertTrue(os.access(SMOKE, os.X_OK), "cold-start smoke script must be executable")
 
     def test_scripts_are_executable_and_syntax_valid(self) -> None:
@@ -217,6 +221,7 @@ class EntrypointTest(unittest.TestCase):
                 "-interval 30s",
                 "-materialize-queue-bindings=true",
                 "-materialize-pipeline=true",
+                "-materialize-tasks=true",
             ):
                 self.assertIn(want, args)
             self.assertTrue((tmp / "state").is_dir())
@@ -274,12 +279,40 @@ class EntrypointTest(unittest.TestCase):
             self.assertIn("-materialize-pipeline=false", args)
             self.assertIn("pipeline=false", proc.stderr)
 
+    def test_tasks_escape_reaches_explicit_cli_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            (tmp / "bin").mkdir()
+            log = tmp / "args.log"
+            _write_fake_bridge(
+                tmp / "bin/bridge",
+                f'printf "%s\n" "$*" > "{log}"\n',
+            )
+            env = self._env(
+                tmp,
+                BRIDGE_RECONCILER_ONCE="1",
+                BRIDGE_OWNER_TASKS="0",
+            )
+            proc = subprocess.run(
+                [str(ENTRYPOINT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            args = log.read_text(encoding="utf-8").strip()
+            self.assertIn("-materialize-queue-bindings=true", args)
+            self.assertIn("-materialize-pipeline=true", args)
+            self.assertIn("-materialize-tasks=false", args)
+            self.assertIn("tasks=false", proc.stderr)
+
     def test_rejects_invalid_materialize_escape(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             (tmp / "bin").mkdir()
             _write_fake_bridge(tmp / "bin/bridge", "exit 0\n")
-            for switch in ("BRIDGE_OWNER_MATERIALIZE", "BRIDGE_OWNER_PIPELINE"):
+            for switch in ("BRIDGE_OWNER_MATERIALIZE", "BRIDGE_OWNER_PIPELINE", "BRIDGE_OWNER_TASKS"):
                 proc = subprocess.run(
                     [str(ENTRYPOINT)],
                     env=self._env(tmp, **{switch: "maybe"}),
@@ -349,7 +382,7 @@ class EntrypointTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 2)
             self.assertIn("not executable", proc.stderr)
-            for switch in ("BRIDGE_OWNER_MATERIALIZE", "BRIDGE_OWNER_PIPELINE"):
+            for switch in ("BRIDGE_OWNER_MATERIALIZE", "BRIDGE_OWNER_PIPELINE", "BRIDGE_OWNER_TASKS"):
                 proc = subprocess.run(
                     [str(ENTRYPOINT)],
                     env=self._env(tmp, **{switch: "maybe"}),
@@ -424,6 +457,8 @@ class HealthcheckTest(unittest.TestCase):
                 "changes": 1,
                 "trains": 1,
                 "pipeline_events": 2,
+                "tasks": 1,
+                "task_events": 1,
             },
         }
 
@@ -444,6 +479,8 @@ class HealthcheckTest(unittest.TestCase):
             "zero_changes": lambda s: s["counts"].update(changes=0),
             "zero_trains": lambda s: s["counts"].update(trains=0),
             "zero_pipeline_events": lambda s: s["counts"].update(pipeline_events=0),
+            "zero_tasks": lambda s: s["counts"].update(tasks=0),
+            "zero_task_events": lambda s: s["counts"].update(task_events=0),
         }
         for name, mutate in cases.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as raw:
@@ -469,6 +506,24 @@ class HealthcheckTest(unittest.TestCase):
                 extra_env={"BRIDGE_OWNER_PIPELINE": "maybe"},
             )
             self.assertNotEqual(proc.returncode, 0, "invalid pipeline switch must fail closed")
+
+    def test_tasks_escape_switch_is_honored_and_invalid_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            status = self._good()
+            status["counts"].update(tasks=0, task_events=0)
+            proc = self._run(
+                Path(raw),
+                status,
+                extra_env={"BRIDGE_OWNER_TASKS": "0"},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        with tempfile.TemporaryDirectory() as raw:
+            proc = self._run(
+                Path(raw),
+                self._good(),
+                extra_env={"BRIDGE_OWNER_TASKS": "maybe"},
+            )
+            self.assertNotEqual(proc.returncode, 0, "invalid tasks switch must fail closed")
 
     def test_rejects_missing_metrics_rows(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

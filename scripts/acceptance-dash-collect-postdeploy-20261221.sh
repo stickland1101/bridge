@@ -18,12 +18,14 @@
 #   bash scripts/acceptance-dash-collect-postdeploy-20261221.sh \
 #     [--db /home/bridge/.local/state/bridge/bridge.db] \
 #     [--cron-file /etc/cron.d/bridge-collect-dash] \
+#     [--systemd-dir DIR] \
 #     [--dash-url http://127.0.0.1:8090] [--max-age 900]
 set -uo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 db="/home/bridge/.local/state/bridge/bridge.db"
 cron="/etc/cron.d/bridge-collect-dash"
+systemd_dir=""
 dash_url=""
 max_age=900
 
@@ -31,14 +33,15 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --db) db="$2"; shift 2 ;;
     --cron-file) cron="$2"; shift 2 ;;
+    --systemd-dir) systemd_dir="$2"; shift 2 ;;
     --dash-url) dash_url="$2"; shift 2 ;;
     --max-age) max_age="$2"; shift 2 ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 64 ;;
   esac
 done
 
-python3 - "$repo" "$db" "$cron" "$dash_url" "$max_age" <<'PY'
+python3 - "$repo" "$db" "$cron" "$dash_url" "$max_age" "$systemd_dir" <<'PY'
 import json
 import os
 import sqlite3
@@ -46,7 +49,7 @@ import sys
 import time
 import urllib.request
 
-repo, db, cron, dash_url, max_age = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+repo, db, cron, dash_url, max_age, systemd_dir = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6]
 now_ms = int(time.time() * 1000)
 results = []
 db_pools = {}
@@ -71,16 +74,35 @@ def normalized_cron(path):
         return [ln.rstrip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
 
 
-# 1. cron installed from the repo source.
-source_cron = os.path.join(repo, "deploy", "cron", "bridge-collect-dash.cron")
-if not os.path.exists(cron):
-    add("cron.installed", "UNKNOWN", "%s absent (not deployed/accessible here)" % cron)
-elif not os.path.exists(source_cron):
-    add("cron.installed", "UNKNOWN", "repo source %s missing" % source_cron)
-elif normalized_cron(cron) == normalized_cron(source_cron):
-    add("cron.installed", "PASS", "%s matches repo source" % cron)
+# 1. scheduler installed from the repo source: systemd timer form when
+# --systemd-dir is given, otherwise the legacy cron file form.
+if systemd_dir:
+    for unit in ("bridge-collect-dash.service", "bridge-collect-dash.timer"):
+        installed = os.path.join(systemd_dir, unit)
+        source = os.path.join(repo, "deploy", "systemd", unit)
+        if not os.path.exists(installed):
+            add("systemd." + unit, "UNKNOWN", "%s: %s absent" % (systemd_dir, unit))
+        elif not os.path.exists(source):
+            add("systemd." + unit, "UNKNOWN", "repo source %s missing" % source)
+        else:
+            with open(installed, "rb") as f:
+                got = f.read()
+            with open(source, "rb") as f:
+                want = f.read()
+            if got == want:
+                add("systemd." + unit, "PASS", "%s matches repo source" % unit)
+            else:
+                add("systemd." + unit, "FAIL", "%s drifted from repo source (rerun install.sh --ensure)" % unit)
 else:
-    add("cron.installed", "FAIL", "%s drifted from repo source (rerun install.sh --enable)" % cron)
+    source_cron = os.path.join(repo, "deploy", "cron", "bridge-collect-dash.cron")
+    if not os.path.exists(cron):
+        add("cron.installed", "UNKNOWN", "%s absent (not deployed/accessible here)" % cron)
+    elif not os.path.exists(source_cron):
+        add("cron.installed", "UNKNOWN", "repo source %s missing" % source_cron)
+    elif normalized_cron(cron) == normalized_cron(source_cron):
+        add("cron.installed", "PASS", "%s matches repo source" % cron)
+    else:
+        add("cron.installed", "FAIL", "%s drifted from repo source (rerun install.sh --enable)" % cron)
 
 # 2/3. bridge.db observations and per-pool relay caliber.
 if not os.path.exists(db):

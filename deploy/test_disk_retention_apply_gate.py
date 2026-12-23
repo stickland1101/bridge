@@ -85,7 +85,10 @@ class ApplyGateContractTest(unittest.TestCase):
                              f"stale shadow exit date in {path}")
         self.assertNotIn("production apply NOT enabled", row)
         self.assertNotIn("NOT an extension", row)
-        self.assertIn("production apply enabled", row)
+        # Control-plane evidence is absent, so the registry must not claim
+        # production apply is enabled; repo wiring readiness is separate.
+        self.assertIn("production apply enable is UNKNOWN", row)
+        self.assertNotIn("production apply enabled", row)
         self.assertIn("≤24h", row)
 
     def test_production_apply_wiring_is_check_in_and_deploy_reachable(self):

@@ -32,7 +32,30 @@ Legacy `sessions_status=no_data/error` is also treated as `UNKNOWN`.
 `dash: db-read-shadow applied=false status=<...> ...`
 
 It does not mutate `out.Backends`, `out.Overview`, routing, `BRIDGE_DB_READ`,
-or any authority flag. There is no code path that applies the shadow.
+or any authority flag.
+
+### Cutover evidence wiring (2026-12-23)
+
+The shadow report itself remains observe-only, but the explicit cutover gate
+is now wired end-to-end for review and rollback evidence:
+
+- `applied=true` requires **all three**: explicit `BRIDGE_DASH_DB_READ_ENABLE=1`
+  (or `-dash-db-read-enable`), the review date `>= 2026-12-28` (overridable for
+  tests/ops with `DASH_DB_READ_NOW_DATE=YYYY-MM-DD`; malformed dates fail
+  closed), and a successfully persisted `0600` marker
+  (`BRIDGE_DASH_DB_READ_MARKER` or `-dash-db-read-marker`, default
+  `~/.local/state/bridge/dash-db-read-applied.json`). Any marker error keeps
+  `applied=false`.
+- Rollback (`BRIDGE_DASH_DB_READ_DISABLED=1`) wins, reports
+  `applied=false (rollback_disabled)`, and clears the persisted applied flag.
+  A missing marker is not created while `applied=false`; a malformed or
+  group/world-readable existing marker fails closed and is left untouched.
+- Optional `BRIDGE_DASH_DB_READ_SHADOW_LEDGER` / `-dash-db-read-shadow-ledger`
+  appends one JSONL row per refresh (`ts`, `applied=false`, `read_only=true`,
+  `status`, `pools`, `freshness`, `reported_at`) under an `flock` lock so the
+  diff state can be replayed. Ledger rows are always recorded as
+  `applied=false, read_only=true` even after cutover so the audit trail never
+  borrows live authority.
 
 ## Exit conditions / observation window / legacy retirement
 

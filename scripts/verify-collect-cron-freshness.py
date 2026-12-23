@@ -9,18 +9,21 @@ Checks, without writing anything:
    SQLite read-only mode, and the four dash domains (components/leases/
    sessions/events) have a source_observations watermark no older than
    --max-age seconds.
-3. The keeper read side has a fresh pool_watermark sample (the supply
+3. With --systemd-dir, the preferred systemd timer/service units are compared
+   byte-for-byte against deploy/systemd/ instead of the legacy cron file.
+4. The keeper read side has a fresh pool_watermark sample (the supply
    freshness metric collect writes in the same pass), so dash
    (source_observations) and keeper (pool_watermark) both prove the collector
    is running, not just that a scheduler file exists.
 
-A missing cron file, a drifted cron file, a missing DB, a missing observation
-(no_data) or an observation older than --max-age all make the command exit 1.
+A missing/drifted scheduler file, a missing DB, a missing observation (no_data)
+or an observation older than --max-age all make the command exit 1.
 The DB is never created or migrated; a missing DB stays missing.
 
 Usage:
   python3 scripts/verify-collect-cron-freshness.py
   python3 scripts/verify-collect-cron-freshness.py --db PATH --cron-file PATH
+  python3 scripts/verify-collect-cron-freshness.py --systemd-dir DIR --db PATH
   python3 scripts/verify-collect-cron-freshness.py --max-age 180 --json
 """
 
@@ -63,6 +66,11 @@ def parse_args(argv):
         default=str(repo_root() / "deploy/cron/bridge-collect-dash.cron"),
         help="checked-in cron source (default: deploy/cron/bridge-collect-dash.cron)",
     )
+    p.add_argument(
+        "--systemd-dir",
+        default="",
+        help="preferred timer form: installed systemd unit dir to compare against deploy/systemd",
+    )
     p.add_argument("--max-age", type=float, default=180.0, help="max observation age in seconds (default: 180)")
     p.add_argument("--now-ms", type=int, default=None, help="test hook: override current epoch milliseconds")
     p.add_argument("--json", action="store_true", help="emit one JSON object")
@@ -81,6 +89,34 @@ def check_cron(path, source):
     same = target.read_bytes() == src.read_bytes()
     out["state"] = "installed" if same else "drift"
     out["ok"] = same
+    return out
+
+
+def check_systemd(directory, repo):
+    out = {"path": str(Path(directory)), "kind": "systemd", "state": "missing", "ok": False, "units": {}}
+    units = ("bridge-collect-dash.service", "bridge-collect-dash.timer")
+    all_ok = True
+    for unit in units:
+        target = Path(directory) / unit
+        source = Path(repo) / "deploy/systemd" / unit
+        entry = {"path": str(target), "source": str(source), "state": "missing", "ok": False}
+        if not target.exists():
+            entry["state"] = "missing"
+            all_ok = False
+        elif not source.exists():
+            entry["state"] = "source_missing"
+            all_ok = False
+        else:
+            same = target.read_bytes() == source.read_bytes()
+            entry["state"] = "installed" if same else "drift"
+            entry["ok"] = same
+            if not same:
+                all_ok = False
+        out["units"][unit] = entry
+    out["ok"] = all_ok
+    out["state"] = "installed" if all_ok else "drift" if any(
+        u["state"] == "drift" for u in out["units"].values()
+    ) else "missing"
     return out
 
 
@@ -202,8 +238,23 @@ def check_db(path, max_age_s, now_ms):
 
 def build_report(args):
     now_ms = args.now_ms if args.now_ms is not None else int(time.time() * 1000)
-    cron = check_cron(args.cron_file, args.cron_source)
     db = check_db(args.db, args.max_age, now_ms)
+    if args.systemd_dir:
+        systemd = check_systemd(args.systemd_dir, repo_root())
+        return {
+            "ok": bool(
+                systemd["ok"]
+                and db["state"] == "ok"
+                and all(db["domains"][name]["status"] == "ok" for name in DOMAINS)
+                and db["supply"]["status"] == "ok"
+            ),
+            "max_age_s": args.max_age,
+            "now_ms": now_ms,
+            "scheduler": "systemd",
+            "systemd": systemd,
+            "db": db,
+        }
+    cron = check_cron(args.cron_file, args.cron_source)
     ok = (
         cron["ok"]
         and db["state"] == "ok"
@@ -214,6 +265,7 @@ def build_report(args):
         "ok": ok,
         "max_age_s": args.max_age,
         "now_ms": now_ms,
+        "scheduler": "cron",
         "cron": cron,
         "db": db,
     }
@@ -227,8 +279,16 @@ def emit(report, as_json):
     if as_json:
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return
-    cron = report["cron"]
-    print(f"cron: {cron['state']} path={cron['path']} source={cron['source']}")
+    if "cron" in report:
+        cron = report["cron"]
+        print(f"cron: {cron['state']} path={cron['path']} source={cron['source']}")
+    else:
+        systemd = report["systemd"]
+        unit_states = " ".join(
+            "%s=%s" % (name, entry["state"])
+            for name, entry in sorted(systemd["units"].items())
+        )
+        print(f"systemd: {systemd['state']} path={systemd['path']} {unit_states}")
     db = report["db"]
     line = f"db: {db['state']} path={db['path']}"
     if db.get("error"):

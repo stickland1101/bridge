@@ -15,12 +15,15 @@ Type=simple
 Environment=BRIDGE_DASH_INTERVAL=10
 # dash_snapshots writer default ON; dash.env can override with =0 (escape).
 Environment=BRIDGE_DASH_SNAPSHOTS_WRITE=1
+# DB-read cutover default OFF; dash.env can arm (ENABLE=1) or roll back
+# (DISABLED=1) after the 2026-12-28 shadow review. DISABLED always wins.
+Environment=BRIDGE_DASH_DB_READ_ENABLE=0
+Environment=BRIDGE_DASH_DB_READ_DISABLED=0
 EnvironmentFile=-%h/.config/bridge/dash.env
 # 显式写出关键参数，运维 systemctl cat 时不用回头翻代码里的默认值。
 # -state 落盘让曲线跨重启；-queue-state 指向既有 heavy-queue（文件不存在时该卡片自动隐藏）。
 ExecStart=%h/.local/bin/bridge dash \
     -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL} -history 90 -procs 12 \
-    -collect-interval 60s -collect-timeout 50s \
     -state %h/.local/state/bridge/dash-history.jsonl \
     -queue-state %h/memmon/queue_state.json \
     -events-file %h/.local/state/bridge/sessions.jsonl -trust-proxy-auth

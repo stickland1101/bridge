@@ -51,11 +51,11 @@ const (
 // token to every repository on the installation.
 func defaultDirectFetchRepoIDs() map[string]int64 {
 	return map[string]int64{
-		"bridge":    1463997650,
-		"colab-lab": 1465318032,
-		"one-agent": 1459728063,
-		"newapi":    1459758301,
-		"okx":       1463065970,
+		"stickland1101/bridge":    1463997650,
+		"stickland1101/colab-lab": 1465318032,
+		"stickland1101/one-agent": 1459728063,
+		"stickland1101/newapi":    1459758301,
+		"stickland1101/okx":       1463065970,
 	}
 }
 
@@ -225,14 +225,14 @@ func splitDirectFetchRepo(repo string) (owner, name string, ok bool) {
 }
 
 func (d *DirectFetch) repoID(repo string) (int64, bool) {
-	_, name, ok := splitDirectFetchRepo(repo)
+	owner, name, ok := splitDirectFetchRepo(repo)
 	if !ok {
 		return 0, false
 	}
-	if id, ok := d.repoIDs[strings.ToLower(name)]; ok && id > 0 {
-		return id, true
-	}
-	if id, ok := d.repoIDs[strings.ToLower(repo)]; ok && id > 0 {
+	// Exact owner/name only. Matching a bare repository name would let a
+	// capability for another owner's same-named repo mint a token for this
+	// installation's repository.
+	if id, ok := d.repoIDs[strings.ToLower(owner+"/"+name)]; ok && id > 0 {
 		return id, true
 	}
 	return 0, false

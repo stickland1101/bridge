@@ -115,6 +115,8 @@ $SUDO docker run -d --name bridge-dash \
   --user 1000:1000 -e HOME=/home/bridge \
   -e BRIDGE_OS_RELEASE=/host-os-release \
   -e BRIDGE_DASH_SNAPSHOTS_WRITE="${BRIDGE_DASH_SNAPSHOTS_WRITE:-1}" \
+  -e BRIDGE_DASH_DB_READ_ENABLE="${BRIDGE_DASH_DB_READ_ENABLE:-0}" \
+  -e BRIDGE_DASH_DB_READ_DISABLED="${BRIDGE_DASH_DB_READ_DISABLED:-0}" \
   -v /etc/os-release:/host-os-release:ro \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge \
@@ -125,7 +127,6 @@ $SUDO docker run -d --name bridge-dash \
   --memory "${BRIDGE_DASH_MEM_LIMIT:-0}" --stop-timeout 15 \
   --entrypoint /usr/local/bin/bridge "$IMG" \
   dash -listen 127.0.0.1:8765 -interval ${BRIDGE_DASH_INTERVAL:-10} -history 90 -procs 12 \
-    -collect-interval ${BRIDGE_DASH_COLLECT_INTERVAL:-60s} -collect-timeout ${BRIDGE_DASH_COLLECT_TIMEOUT:-50s} \
     -state /home/bridge/.local/state/bridge/dash-history.jsonl \
     -queue-state= \
     -events-file /home/bridge/.local/state/bridge/sessions.jsonl \
@@ -172,7 +173,9 @@ $SUDO bash deploy/disk-retention-cron/install.sh --enable \
   --log /home/collin/.local/state/bridge/disk-retention.log
 
 RETENTION_CHECK_ARGS=()
-if [ -f /home/collin/.local/state/bridge/disk-retention-heartbeat.json ]; then
+# apply 模式必须证明首轮真跑（mode=apply heartbeat）；只在文件已存在时
+# 才 --require-fresh 会让“装好但从未运行”的 apply 接线通过部署。
+if [ "$RETENTION_MODE" = apply ] || [ -f /home/collin/.local/state/bridge/disk-retention-heartbeat.json ]; then
   RETENTION_CHECK_ARGS=(--require-fresh)
 fi
 log "=== 4d. disk-retention cron + smoke 检查（失败即部署失败）==="

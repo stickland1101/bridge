@@ -178,7 +178,9 @@ fi
 
 log "=== 4c. disk-retention cron + smoke 检查（失败即部署失败）==="
 RETENTION_CHECK_ARGS=()
-if [ -f "$STATE/disk-retention-heartbeat.json" ]; then
+# apply 模式必须证明首轮真跑（mode=apply heartbeat）；只在文件已存在时
+# 才 --require-fresh 会让“装好但从未运行”的 apply 接线通过部署。
+if [ "$RETENTION_MODE" = apply ] || [ -f "$STATE/disk-retention-heartbeat.json" ]; then
   RETENTION_CHECK_ARGS=(--require-fresh)
 fi
 if $SUDO bash deploy/disk-retention-cron/install.sh --check \

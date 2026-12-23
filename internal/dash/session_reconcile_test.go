@@ -324,6 +324,110 @@ func TestCloneSessionReconciliationKeepsByPool(t *testing.T) {
 	}
 }
 
+// 多池会话输入夹具：事件聚合 -> buildSessionReconciliation -> 快照深拷贝 ->
+// /api/state JSON 全链路必须保留 by_pool（含 0 值池），且缺失源保持 no_data，
+// 不把缺失补成 0；freshness 随源透传。
+func TestSessionReconcileMultiPoolFixtureByPoolSurvivesCloneAndAPI(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	nowUnix := now.Unix()
+	colabA := "11111111-1111-4111-8111-111111111111"
+	colabB := "22222222-2222-4222-8222-222222222222"
+	kaggleA := "33333333-3333-4333-8333-333333333333"
+	localA := "44444444-4444-4444-8444-444444444444"
+	events := []sessionlog.Event{
+		{TS: nowUnix - 30, ID: "acp-c1", Kind: sessionlog.KindStart, Trace: "tr-c1"},
+		{TS: nowUnix - 29, ID: "acp-c1", Kind: sessionlog.KindConnect, Backend: "colab-a", SID: colabA, Trace: "tr-c1"},
+		{TS: nowUnix - 2, ID: "acp-c1", Kind: sessionlog.KindHeartbeat, Backend: "colab-a", SID: colabA, Trace: "tr-c1"},
+		{TS: nowUnix - 30, ID: "acp-c2", Kind: sessionlog.KindStart, Trace: "tr-c2"},
+		{TS: nowUnix - 29, ID: "acp-c2", Kind: sessionlog.KindConnect, Backend: "colab-a", SID: colabB, Trace: "tr-c2"},
+		{TS: nowUnix - 2, ID: "acp-c2", Kind: sessionlog.KindHeartbeat, Backend: "colab-a", SID: colabB, Trace: "tr-c2"},
+		{TS: nowUnix - 28, ID: "acp-k1", Kind: sessionlog.KindStart, Trace: "tr-k1"},
+		{TS: nowUnix - 27, ID: "acp-k1", Kind: sessionlog.KindConnect, Backend: "kaggle-a", SID: kaggleA, Trace: "tr-k1"},
+		{TS: nowUnix - 2, ID: "acp-k1", Kind: sessionlog.KindHeartbeat, Backend: "kaggle-a", SID: kaggleA, Trace: "tr-k1"},
+		{TS: nowUnix - 26, ID: "acp-l1", Kind: sessionlog.KindStart, Trace: "tr-l1"},
+		{TS: nowUnix - 25, ID: "acp-l1", Kind: sessionlog.KindConnect, Backend: "local-a", SID: localA, Trace: "tr-l1"},
+		{TS: nowUnix - 2, ID: "acp-l1", Kind: sessionlog.KindHeartbeat, Backend: "local-a", SID: localA, Trace: "tr-l1"},
+	}
+	pools := map[string]string{
+		"colab-a":  OverviewPoolColab,
+		"kaggle-a": OverviewPoolKaggle,
+		"local-a":  OverviewPoolLocal,
+	}
+	reg := buildSessionRegistry(events, now, nil, pools)
+	reg.Source = "fixture:multi-pool-events"
+	reg.UpdatedAt = nowUnix - 1
+	reg.AgeS = dataSourceAge(nowUnix, reg.UpdatedAt)
+	relay := &RelayState{
+		Observed: true, Reported: true, Updated: nowUnix - 2,
+		Groups: []RelayGroup{
+			{ID: "18881", Enabled: true, Agents: 2, Members: []string{"colab-a"}},
+			{ID: "18882", Enabled: true, Agents: 1, Members: []string{"kaggle-a"}},
+			{ID: "18883", Enabled: true, Agents: 1, Members: []string{"local-a"}},
+		},
+	}
+	rc := buildSessionReconciliation(reg, "", relay, nil, nowUnix)
+	if rc == nil {
+		t.Fatal("buildSessionReconciliation returned nil")
+	}
+	cloned := cloneSessionReconciliation(rc)
+	if cloned == nil {
+		t.Fatal("cloneSessionReconciliation returned nil")
+	}
+	regSrc := reconcileSourceByKey(cloned.Sources, "session_registry")
+	if regSrc.Status != DataSourceStatusOK || regSrc.Count == nil || *regSrc.Count != 4 {
+		t.Fatalf("多池 registry 源计数应为 4: %+v", regSrc)
+	}
+	wantPools := map[string]int64{
+		OverviewPoolColab: 2, OverviewPoolKaggle: 1,
+		OverviewPoolLocal: 1, OverviewPoolDevice: 0,
+	}
+	for pool, want := range wantPools {
+		if got, ok := regSrc.ByPool[pool]; !ok || got != want {
+			t.Fatalf("多池 registry 源深拷贝后 %s by_pool=%d (ok=%t) 期望 %d: %+v", pool, got, ok, want, regSrc.ByPool)
+		}
+	}
+	var sum int64
+	for _, n := range regSrc.ByPool {
+		sum += n
+	}
+	if sum != *regSrc.Count {
+		t.Fatalf("by_pool 求和 %d 与 count %d 不一致: %+v", sum, *regSrc.Count, regSrc.ByPool)
+	}
+	if regSrc.UpdatedAt != nowUnix-1 || regSrc.AgeS == nil || *regSrc.AgeS != 1 {
+		t.Fatalf("registry 源 freshness 丢失: updated_at=%d age_s=%v", regSrc.UpdatedAt, regSrc.AgeS)
+	}
+	relaySrc := reconcileSourceByKey(cloned.Sources, "relay_agents")
+	if relaySrc.Status != DataSourceStatusOK || relaySrc.Count == nil || *relaySrc.Count != 4 {
+		t.Fatalf("多池 relay 源计数应为 4: %+v", relaySrc)
+	}
+	if relaySrc.ByPool[OverviewPoolColab] != 2 || relaySrc.ByPool[OverviewPoolKaggle] != 1 || relaySrc.ByPool[OverviewPoolLocal] != 1 {
+		t.Fatalf("多池 relay 源 by_pool 丢失: %+v", relaySrc.ByPool)
+	}
+	raw, err := json.Marshal(cloned)
+	if err != nil {
+		t.Fatalf("marshal session_reconcile: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal session_reconcile: %v", err)
+	}
+	srcs, _ := decoded["sources"].([]any)
+	if len(srcs) == 0 {
+		t.Fatalf("JSON 缺 sources: %s", raw)
+	}
+	first, _ := srcs[0].(map[string]any)
+	bp, _ := first["by_pool"].(map[string]any)
+	if bp[OverviewPoolColab] != float64(2) || bp[OverviewPoolKaggle] != float64(1) || bp[OverviewPoolLocal] != float64(1) {
+		t.Fatalf("JSON 序列化后 by_pool 丢失: %s", raw)
+	}
+	missing := cloneSessionReconciliation(buildSessionReconciliation(nil, "", nil, nil, nowUnix))
+	for _, src := range missing.Sources {
+		if src.Count != nil || src.ByPool != nil || src.AgeS != nil {
+			t.Fatalf("缺失源 %s 必须 no_data 且不带 count/by_pool/age_s: %+v", src.Key, src)
+		}
+	}
+}
+
 func TestRefreshReconcilesRegistryTranscriptsRelayAndCodeg(t *testing.T) {
 	dir := t.TempDir()
 	policy, leases := writeSchedBase(t, dir)

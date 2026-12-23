@@ -14,9 +14,9 @@ import (
 )
 
 // DB read shadow compares the current legacy overview calculation against a
-// read-only view of the unified bridge.db dash collection tables. It is
-// deliberately observe-only: Applied is always false and no caller may use
-// the report to replace legacy traffic in this phase.
+// read-only view of the unified bridge.db dash collection tables. The compare
+// itself is observe-only; Applied only becomes true after the explicit cutover
+// switch, review date, and persisted marker are all satisfied.
 const (
 	DBReadShadowStatusMatch   = "match"
 	DBReadShadowStatusDiff    = "diff"
@@ -150,7 +150,10 @@ func shadowSourceFreshness(source string, obs bridgedb.SourceObservation, observ
 }
 
 func shadowFreshness(sources []DBReadShadowSourceFreshness) DBReadShadowFreshness {
-	out := DBReadShadowFreshness{Sources: append([]DBReadShadowSourceFreshness{}, sources...), Status: "ok"}
+	out := DBReadShadowFreshness{Sources: append([]DBReadShadowSourceFreshness{}, sources...), Status: DBReadShadowStatusUnknown}
+	if len(sources) > 0 {
+		out.Status = "ok"
+	}
 	hasUnknown, hasStale := false, false
 	for _, s := range sources {
 		if s.Status == DBReadShadowStatusUnknown {
@@ -199,6 +202,9 @@ func makeShadowMetric(legacy, db *int64, detail string) DBReadShadowMetric {
 }
 
 func aggregateShadowPoolStatus(metrics map[string]DBReadShadowMetric) string {
+	if len(metrics) == 0 {
+		return DBReadShadowStatusUnknown
+	}
 	hasUnknown := false
 	for _, m := range metrics {
 		if m.Status == DBReadShadowStatusDiff {
@@ -274,6 +280,27 @@ func unknownPoolsReport(dbPath string, legacy *OverviewSummary, nowMS int64, err
 	return rep
 }
 
+// shadowSessionPool attributes a DB session backend without the device-pool
+// fallback used by overviewPoolOf. A backend that is neither configured nor
+// recognizable by name is unattributed, not silently treated as device.
+func shadowSessionPool(backend string, pools map[string]string) (string, bool) {
+	if key := backendPoolKey(backend); key != "" {
+		if pool := pools[key]; pool != "" {
+			return pool, true
+		}
+	}
+	name := strings.ToLower(strings.TrimSpace(backend))
+	switch {
+	case strings.HasPrefix(name, OverviewPoolColab):
+		return OverviewPoolColab, true
+	case strings.HasPrefix(name, OverviewPoolKaggle):
+		return OverviewPoolKaggle, true
+	case name == OverviewPoolLocal || strings.HasPrefix(name, OverviewPoolLocal):
+		return OverviewPoolLocal, true
+	}
+	return "", false
+}
+
 // buildDBReadShadowReport performs one read-only shadow comparison. It opens
 // the unified DB through bridgedb's read-only handle (no migrations, no
 // registration, no writes), then compares the legacy overview with the DB
@@ -337,13 +364,21 @@ func buildDBReadShadowReport(ctx context.Context, dbPath string, legacy *Overvie
 		}
 	}
 	dbLive := map[string]int64{}
+	unattributedSessions := 0
 	for _, r := range sessions {
 		switch r.State {
 		case "starting", "active", "draining":
 		default:
 			continue
 		}
-		pool := poolOfBackend(r.Backend, dbPools)
+		pool, known := shadowSessionPool(r.Backend, dbPools)
+		if !known {
+			// A live DB session we cannot attribute to a pool makes every
+			// per-pool session count potentially incomplete. Report UNKNOWN
+			// instead of silently dropping the row and looking green.
+			unattributedSessions++
+			continue
+		}
 		if isShadowPool(pool) {
 			dbLive[pool]++
 		}
@@ -406,6 +441,14 @@ func buildDBReadShadowReport(ctx context.Context, dbPath string, legacy *Overvie
 			"sessions":          makeShadowMetric(legacySessions, dbLivePtr, legacySessionsDetail),
 			"live_sessions":     makeShadowMetric(legacyLive, dbLivePtr, liveDetail),
 		}
+		if unattributedSessions > 0 {
+			for _, name := range []string{"sessions", "live_sessions"} {
+				m := metrics[name]
+				m.Status = DBReadShadowStatusUnknown
+				m.Detail = fmt.Sprintf("db live sessions unattributed=%d", unattributedSessions)
+				metrics[name] = m
+			}
+		}
 		if !compObserved {
 			for _, name := range []string{"components_total", "components_online"} {
 				m := metrics[name]
@@ -457,7 +500,7 @@ func summarizeDBReadShadow(rep *DBReadShadowReport) string {
 		return "applied=false status=UNKNOWN"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "applied=false status=%s", rep.Status)
+	fmt.Fprintf(&b, "applied=%t status=%s", rep.Applied, rep.Status)
 	for _, p := range rep.Pools {
 		fmt.Fprintf(&b, " %s=%s", p.Pool, p.Status)
 		keys := make([]string, 0, len(p.Metrics))

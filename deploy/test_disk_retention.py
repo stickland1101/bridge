@@ -314,6 +314,31 @@ class DiskRetentionTest(unittest.TestCase):
         self.assertEqual(s.get("halted"), True)
         self.assertEqual(tree_digest(self.tree), before)
         self.assertIn("escape", proc.stdout.lower())
+        # escape marker file at the default path (no CLI/env switch needed):
+        # touch ~/.local/state/bridge/disk-retention.disabled to halt.
+        marker = self.tmp / ".local/state/bridge/disk-retention.disabled"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("halt\n")
+        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply",
+                                 "--apply-ack", APPLY_ACK,
+                                 env={"HOME": str(self.tmp)})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        s = self.summary(ev)
+        self.assertEqual((s.get("escape"), s.get("halted")), ("on", True))
+        self.assertEqual(tree_digest(self.tree), before)
+        esc = [e for e in ev if e.get("event") == "escape"][-1]
+        self.assertEqual(esc.get("reason"), "escape-switch:file")
+        self.assertEqual(esc.get("escape_file"), str(marker))
+        # explicit --disabled-file override is honored independently of HOME
+        alt = self.tmp / "alt-disabled"
+        alt.write_text("halt\n")
+        proc, ev = self.run_tool("--disk-free-gib", "8.0", "--apply",
+                                 "--apply-ack", APPLY_ACK,
+                                 "--disabled-file", str(alt),
+                                 env={"HOME": str(self.tmp / "no-default")})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.summary(ev).get("halted"), True)
+        self.assertEqual(tree_digest(self.tree), before)
 
     def test_lock_held_skips_cleanly(self):
         self.lock.parent.mkdir(parents=True, exist_ok=True)

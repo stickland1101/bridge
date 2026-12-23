@@ -10,6 +10,7 @@ func normalizeBoolFlags(args []string) []string {
 	boolFlags := map[string]bool{
 		"-session": true, "--session": true,
 		"-read-only": true, "--read-only": true,
+		"-relay-detach-drain": true, "--relay-detach-drain": true,
 		"-v": true, "--v": true,
 	}
 	out := make([]string, 0, len(args))

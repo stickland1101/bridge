@@ -25,6 +25,14 @@ A failed write, a failed `systemctl --user enable --now`, or an inactive timer
 is a deployment error. There is no success line and no silent fallback after
 the systemd path was chosen: the deploy scripts run with `set -e` and stop.
 
+Production has exactly one collector: this external per-minute schedule.
+The dash deployment entrypoints (`compose.control.yml`,
+`run-control-docker.sh`, `bridge-dash.service`, `dash-keepalive.sh`,
+`containers.spec.json`) do not pass `-collect-interval`/`-collect-timeout`.
+Those flags default to 0 (off) and remain a manual diagnostic opt-in only;
+`cmd/bridge/dash_deploy_test.go` guards the deployment files against
+re-enabling a second in-process collector on a rebuilt host.
+
 ## No double run (migration order)
 
 1. Install/activate the new scheduler and prove it is fresh:
@@ -48,13 +56,19 @@ scheduler), and when a hand-installed crontab entry is still present.
 
 `BRIDGE_COLLECT_DASH_CRON_DISABLED=1|true|yes|on` removes the managed target
 and stays off; unset/0/false/no/off keeps it enabled. The switch is applied by
-the installer at deploy time (the cron file cannot read env).
+the installer at deploy time (the cron file cannot read env). `deploy-ensure.sh`
+forwards the variable explicitly through sudo (`sudo env ...`) so sudo's
+`env_reset` cannot silently drop it; `--check` is read-only and does not invoke
+sudo, so it inspects the invoking user's crontab/systemd state.
 
 ## Registration surface
 
 - schema: none; reuse the existing `source_observations` and `pool_watermark`.
 - registry: `docs/lifecycle-registry.md` env row, workaround row, kill-switch.
-- env: no new variable; only `BRIDGE_COLLECT_DASH_CRON_DISABLED`.
+- env: `BRIDGE_COLLECT_DASH_CRON_DISABLED` (deploy-time escape);
+  `BRIDGE_DASH_COLLECT_INTERVAL`/`BRIDGE_DASH_COLLECT_TIMEOUT` are manual dash
+  diagnostics only and must not be set by deployment artifacts (single
+  external collector).
 - dual-write: timer vs cron file (check fails), hand crontab (warn/adopt).
 - conflict surface: `internal/dash` read-side lanes may change dash readers,
   not this schedule wiring.

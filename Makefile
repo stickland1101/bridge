@@ -22,7 +22,7 @@ REGRESS_ENV := $(TEST_ENV) RELAY_PORT=$(RELAY_PORT) BACKEND_PORT=$(BACKEND_PORT)
 	lint vuln dist specs sec-check test-lane-notify test-lane-image test-control-image test-transcript-retention \
 	test-session-backups-retention test-session-archive-retention test-disk-watermark-governor test-image-retention \
 	test-disk-retention test-disk-retention-cron test-disk-retention-wiring \
-	test-disk-retention-apply-gate \
+	test-disk-retention-apply-gate test-retention-apply-r2 test-retention-enable-r2 \
 	disk-retention-cron-install disk-retention-cron-check \
 	disk-retention-cron-apply-install disk-retention-cron-apply-check \
 	test-mcp-relay-override test-provider-status-retention test-disk-memory-governance \
@@ -118,6 +118,18 @@ test-disk-retention-cron:
 # apply gate 合同：shadow expiry 单一真相、apply 接线可达、旧双写手退役。
 test-disk-retention-apply-gate:
 	python3 deploy/test_disk_retention_apply_gate.py
+
+# 生产 apply/enable 包装：ack 门零写、逃生零写、df 前后证据、真删 fixture、session-git 字节预算。
+test-retention-apply-prod:
+	python3 deploy/test_retention_apply_prod.py
+
+# R2 真开补口：apply heartbeat 严格校验、硬到期零写、exit-schedule 出口、真实回收 smoke 夹具。
+test-retention-apply-r2:
+	python3 deploy/test_disk_retention_apply_r2.py
+
+# enable R2：apply check 隐含 freshness、systemd %h heartbeat、timer 激活/active 校验、compose 固化。
+test-retention-enable-r2:
+	python3 deploy/test_disk_retention_enable_r2.py
 
 # 冷启接线：从 systemd/cron 定义取出真实入口并各跑一轮（隔离状态，dry-run）。
 test-disk-retention-wiring:

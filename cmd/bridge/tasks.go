@@ -10,26 +10,81 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/stickland1101/bridge/internal/bridgedb"
 	"github.com/stickland1101/bridge/internal/dispatch"
 	"github.com/stickland1101/bridge/internal/tasklog"
 )
 
-// cmdTasks 读取 trace 级任务历史（bridge exec / acp-remote 写入）。
+// cmdTasks 读取 trace 级任务历史（bridge exec / acp-remote 写入），并提供
+// DB 任务状态机的读写/对账/PLAN 导出入口。
 //
 //	bridge tasks list  [-limit 20] [-json] [-tasks PATH]
 //	bridge tasks show  <trace>     [-json] [-tasks PATH]
+//	bridge tasks db <list|show|events|snapshot|create|enqueue|claim|start|transition|renew|reap|demote|reconcile|plan|export> ... [-db PATH] [-json]
 func cmdTasks(args []string) {
 	fs := flag.NewFlagSet("tasks", flag.ExitOnError)
 	path := fs.String("tasks", tasklog.DefaultPath(), "任务历史 JSONL（off 表示无）")
 	limit := fs.Int("limit", 20, "list 最多显示多少条（<=0 不限）")
 	jsonOut := fs.Bool("json", false, "输出 JSON")
+	dbPath := fs.String("db", bridgedb.DefaultPath(), "统一 DB 文件（tasks db 子命令）")
+	lane := fs.String("lane", "", "DB task lane_id")
+	title := fs.String("title", "", "DB task 标题")
+	owner := fs.String("owner", "", "claim owner（默认 env BRIDGE_TASK_OWNER/USER）")
+	token := fs.String("token", "", "claim token（默认 env BRIDGE_TASK_TOKEN）")
+	epoch := fs.Int64("epoch", 0, "claim epoch（默认 env BRIDGE_TASK_EPOCH）")
+	ttl := fs.Duration("ttl", 45*time.Minute, "claim 租约 TTL")
+	sla := fs.Duration("sla", 0, "新建任务 SLA deadline 时长（0=不设置）")
+	to := fs.String("to", "", "transition 目标状态 / demote 目标 background|attachment")
+	reason := fs.String("reason", "", "事件/降格原因")
+	state := fs.String("state", "", "list/plan 过滤状态")
+	out := fs.String("out", "", "plan 输出文件（空/- 为 stdout）")
+	openOnly := fs.Bool("open", false, "plan 只导出未 done 任务")
 	// 允许 flags 出现在子命令前后（tasks list -limit 2 与 tasks -limit 2 list）。
-	flagArgs, rest := splitFlags(args, "json")
+	flagArgs, rest := splitFlags(args, "json", "open")
 	fs.Parse(flagArgs)
+	dbExplicit := false
+	fs.Visit(func(fl *flag.Flag) {
+		if fl.Name == "db" {
+			dbExplicit = true
+		}
+	})
 	sub := "list"
 	if len(rest) > 0 {
 		sub = rest[0]
 		rest = rest[1:]
+	}
+	dbFlags := taskDBFlags{
+		db: *dbPath, lane: *lane, title: *title, owner: *owner, token: *token,
+		epoch: *epoch, ttl: *ttl, sla: *sla, to: *to, reason: *reason,
+		state: *state, out: *out, openOnly: *openOnly, jsonOut: *jsonOut, limit: *limit,
+	}
+	dbActions := map[string]bool{
+		"state": true, "events": true, "snapshot": true, "create": true, "enqueue": true,
+		"claim": true, "start": true, "transition": true, "settle": true, "merge": true,
+		"deploy": true, "deployed": true, "canary": true, "done": true, "renew": true,
+		"reap": true, "demote": true, "reconcile": true, "plan": true, "export": true,
+		"export-plan": true,
+	}
+	if sub == "db" || dbActions[sub] {
+		if sub == "db" {
+			if len(rest) == 0 {
+				fmt.Fprintln(os.Stderr, "用法: bridge tasks db <list|show|events|snapshot|create|enqueue|claim|start|transition|settle|merge|deploy|canary|done|renew|reap|demote|reconcile|plan|export> ...")
+				os.Exit(2)
+			}
+			action := rest[0]
+			rest = rest[1:]
+			runTasksDBSub(action, rest, dbFlags)
+			return
+		}
+		if sub == "export-plan" {
+			sub = "plan"
+		}
+		runTasksDBSub(sub, rest, dbFlags)
+		return
+	}
+	if dbExplicit && (sub == "list" || sub == "show") {
+		runTasksDBSub(sub, rest, dbFlags)
+		return
 	}
 	tlPath := *path
 	if tlPath == "off" || tlPath == "0" {
@@ -69,7 +124,7 @@ func cmdTasks(args []string) {
 		}
 		writeTaskDetail(os.Stdout, rec)
 	default:
-		fmt.Fprintln(os.Stderr, "用法: bridge tasks list|show <trace> [-limit N] [-json] [-tasks PATH]")
+		fmt.Fprintln(os.Stderr, "用法: bridge tasks list|show <trace> [-limit N] [-json] [-tasks PATH] | bridge tasks db <list|show|events|snapshot|create|enqueue|claim|start|transition|settle|merge|deploy|canary|done|renew|reap|demote|reconcile|plan|export> ... [-db PATH]")
 		os.Exit(2)
 	}
 }

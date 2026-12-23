@@ -69,6 +69,10 @@ type ReconcileOptions struct {
 	// same pass. The resident reconciler-owner defaults this on; other callers
 	// may opt in.
 	MaterializePipeline bool
+	// MaterializeTasks writes real tasks/task_events rows from the reconciled
+	// lanes and runs task reconciliation in the same pass. The resident
+	// reconciler-owner defaults this on; other callers may opt in.
+	MaterializeTasks bool
 	// Schedule runs the owner-driven lane_queue state machine after
 	// materialization. Nil or off keeps every existing caller unchanged.
 	Schedule *ScheduleOptions
@@ -308,6 +312,9 @@ func (l *Ledger) ReconcileLanes(ctx context.Context, opts ReconcileOptions) (Lan
 	}
 	if opts.MaterializePipeline {
 		res.Errors = append(res.Errors, l.materializePipeline(ctx, opts, lanes)...)
+	}
+	if opts.MaterializeTasks {
+		res.Errors = append(res.Errors, l.materializeTasks(ctx, opts, lanes)...)
 	}
 	if opts.Schedule != nil {
 		sched := *opts.Schedule

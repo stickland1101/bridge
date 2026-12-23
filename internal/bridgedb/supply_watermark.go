@@ -188,6 +188,13 @@ type SupplyAlertSummary struct {
 	LastSeenAtMS int64  `json:"last_seen_at_ms"`
 }
 
+// RequiredSupplyPools are the pools every collect round writes, even when the
+// relay did not report them. A summary that omits one is missing, not a
+// measured zero; consumers must render it UNKNOWN.
+func RequiredSupplyPools() []string {
+	return []string{SupplyPoolColab, SupplyPoolKaggle, SupplyPoolResident}
+}
+
 // SupplySummary is the keeper/CLI one-shot view.
 type SupplySummary struct {
 	ObservedAtMS int64                `json:"observed_at_ms"`
@@ -515,8 +522,9 @@ func loadProviderRowsTx(ctx context.Context, tx *sql.Tx) ([]supplyProviderRow, e
 }
 
 func supplyPools(agents, active map[string]int, signals map[string]PoolSignal, classifier *supplyClassifier) []string {
-	set := map[string]bool{
-		SupplyPoolColab: true, SupplyPoolKaggle: true, SupplyPoolResident: true,
+	set := map[string]bool{}
+	for _, pool := range RequiredSupplyPools() {
+		set[pool] = true
 	}
 	for _, m := range []map[string]int{agents, active} {
 		for pool := range m {

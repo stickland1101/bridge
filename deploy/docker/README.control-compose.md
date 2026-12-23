@@ -82,12 +82,14 @@ curl -fsS -H "Authorization: Bearer $(cat ~/.local/state/bridge/a2a/bearer-token
 静默跳过），并对它执行 `healthcheck-reconciler-owner` 探针。它不派发、不改
 codeg 设置，只做 lane 对账和 dynconc shadow tick，并写入统一 DB 的
 `lanes`、`lane_events`、`lane_queue`、`lane_bindings`、`changes`、`trains`、
-`pipeline_events`、`dynconc_ticks`、`dynconc_state`、`dynconc_metrics`。
-queue/bindings 与 pipeline 三表默认开启（`BRIDGE_OWNER_MATERIALIZE=1` /
-`BRIDGE_OWNER_PIPELINE=1`），healthcheck 会在对应表为空时 fail-closed；
-逃生开关为 `BRIDGE_OWNER_MATERIALIZE=0`（仅停两表物化）与
-`BRIDGE_OWNER_PIPELINE=0`（仅停三表物化，healthcheck 同步跳过三表非空要求；
-其余 tick/表继续）。非法开关值 entrypoint/healthcheck 都 fail-closed。
+`pipeline_events`、`tasks`、`task_events`、`dynconc_ticks`、`dynconc_state`、
+`dynconc_metrics`。
+queue/bindings、pipeline 三表与 tasks/task_events 默认开启（`BRIDGE_OWNER_MATERIALIZE=1` /
+`BRIDGE_OWNER_PIPELINE=1` / `BRIDGE_OWNER_TASKS=1`），healthcheck 会在对应表为空时 fail-closed；
+逃生开关为 `BRIDGE_OWNER_MATERIALIZE=0`（仅停两表物化）、
+`BRIDGE_OWNER_PIPELINE=0`（仅停三表物化）与 `BRIDGE_OWNER_TASKS=0`
+（仅停 task 两表物化，healthcheck 同步跳过对应表非空要求；其余 tick/表继续）。
+非法开关值 entrypoint/healthcheck 都 fail-closed。
 默认 `BRIDGE_RECONCILER_ENABLED=1`；逃生关闭设 `BRIDGE_RECONCILER_ENABLED=0`
 （容器保持 Up、不跑 tick、不写库，healthcheck 返回 disabled 健康态）。
 单写者由 `bridge reconciler-owner serve` 在 `bridge.db` 旁持有的

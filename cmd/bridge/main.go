@@ -109,6 +109,8 @@ func main() {
 		cmdDocs(os.Args[2:])
 	case "tasks":
 		cmdTasks(os.Args[2:])
+	case "task":
+		cmdTasks(append([]string{"db"}, os.Args[2:]...))
 	case "dispatch":
 		cmdDispatch(os.Args[2:])
 	case "queue":

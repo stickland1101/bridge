@@ -3452,54 +3452,42 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			if err != nil {
 				// Canceled/deadline budget exhaustion is not an artifact
 				// defect: classify as queue/budget without marking the
-				// artifact breaker. Step-local transient timeouts likewise
-				// fail over through the normal transient breaker path.
+				// artifact breaker.
 				if cause := r.spawnBudgetCause(); cause != nil {
 					s := r.spawnBudgetExhaustedResult("spawn", b.Name, artifactStep.nextLabel, cause, "spawn_budget_exhausted")
 					return s.code, s.fatal
 				}
-				if !isTransientSpawnError(err) {
-					// artifact_failed：写短时工件熔断（独立于后端健康计数），
-					// 并剔除后续熔断目标、追加其它后端候选，再走原有 stepNext/
-					// 本地回退/终局判定。显式单后端也会切到可用备选后端，
-					// 不再因 resident unicom 工件 403 直接 fatal。
-					now := time.Now()
-					entry, merr := markArtifactBreaker(target, err)
-					if merr != nil {
-						r.logf("ARTIFACT-BREAKER-ERROR trace=%s backend=%s err=%v", r.cfg.trace, b.Name, merr)
+				info := classifyArtifactFailure(err)
+				r.logf("ARTIFACT-FAIL-CLASS trace=%s backend=%s class=%s exit=%d code=%s detail=%s",
+					r.cfg.trace, b.Name, info.Class, info.Exit, info.Code, info.Detail)
+				if info.Global {
+					// Global manifest/config mistakes are deterministic and
+					// must stay a named fatal; backend-local failures never
+					// reach this branch.
+					r.logf("ARTIFACT-CONFIG-FATAL trace=%s backend=%s code=%s err=%v",
+						r.cfg.trace, b.Name, info.Code, err)
+					r.decisionf("spawn", "fatal", info.Code,
+						"backend=%s step=%s class=%s exit=%d err=%v",
+						b.Name, artifactStep.nextLabel, info.Class, info.Exit, err)
+					msg := fmt.Sprintf("远端工件配置无效: %v (backend=%s trace=%s)", err, b.Name, r.cfg.trace)
+					r.surfaceFatal(info.Code, b.Name, msg)
+					r.endTaskWithCode(1, msg, info.Code)
+					return 1, msg
+				}
+				var s stepResult
+				targets, s = r.handleArtifactSpawnFailure(target, err, info, targets, i)
+				if s.action == stepNext {
+					continue
+				}
+				if s.action == stepRetry {
+					if i == len(targets)-1 {
+						i = -1
 					} else {
-						r.logf("ARTIFACT-BREAKER-OPEN trace=%s backend=%s until=%s ttl_s=%d reason=%v",
-							r.cfg.trace, b.Name, time.Unix(entry.UntilUnix, 0).UTC().Format(time.RFC3339),
-							entry.TTLSeconds, err)
+						i--
 					}
-					kept := targets[:i+1]
-					for j := i + 1; j < len(targets); j++ {
-						if be, open := artifactBreakerOpen(targets[j].Backend.Name, now); open {
-							r.logf("ARTIFACT-BREAKER-SKIP trace=%s backend=%s until=%s reason=%s",
-								r.cfg.trace, targets[j].Backend.Name,
-								time.Unix(be.UntilUnix, 0).UTC().Format(time.RFC3339), be.Reason)
-							continue
-						}
-						kept = append(kept, targets[j])
-					}
-					targets = kept
-					for _, alt := range r.resolveArtifactAlternatives(targets) {
-						r.logf("ARTIFACT-BREAKER-SWITCH trace=%s from=%s to=%s", r.cfg.trace, b.Name, alt.Backend.Name)
-						targets = append(targets, alt)
-					}
+					continue
 				}
-				if s := r.handleStepError(target, err, "artifact_failed", i, len(targets), artifactStep); s.action != stepNext {
-					if s.action == stepRetry {
-						if i == len(targets)-1 {
-							i = -1
-						} else {
-							i--
-						}
-						continue
-					}
-					return s.code, s.fatal
-				}
-				continue
+				return s.code, s.fatal
 			}
 		}
 
@@ -3531,7 +3519,21 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 			stepCancel()
 			if err != nil {
 				if r.spawnBudgetCause() == nil && !isTransientSpawnError(err) {
-					targets = r.failoverDeterministicStep(target, err, "agent_probe_failed", targets, i)
+					var s stepResult
+					targets, s = r.handleDeterministicSpawnFailure(target, err, "agent_probe_failed",
+						"spawn", "probe_backoff", "probe_failover", "PROBE", probeStep.nextLabel, targets, i)
+					if s.action == stepNext {
+						continue
+					}
+					if s.action == stepRetry {
+						if i == len(targets)-1 {
+							i = -1
+						} else {
+							i--
+						}
+						continue
+					}
+					return s.code, s.fatal
 				}
 				if s := r.handleStepError(target, err, "agent_probe_failed", i, len(targets), probeStep); s.action != stepNext {
 					if s.action == stepRetry {
@@ -3603,13 +3605,21 @@ func (r *acpRunner) runTargets(targets []preflight.Target, rejected string) (int
 		stepCancel()
 		if err != nil {
 			if errors.Is(err, errCheckoutQuarantined) && r.spawnBudgetCause() == nil {
-				targets = r.failoverDeterministicStep(target, err, "checkout_not_ready", targets, i)
-				r.logf("DISPATCH-CHECKOUT-NEXT trace=%s backend=%s reason=%s",
-					r.cfg.trace, b.Name, err)
-				r.decisionf("checkout", "next", "checkout_not_ready", "backend=%s reason=%s", b.Name, err)
-				r.endAttempt(1, err.Error(), "checkout_not_ready")
-				r.inflight.releaseAll()
-				continue
+				var s stepResult
+				targets, s = r.handleDeterministicSpawnFailure(target, err, "checkout_not_ready",
+					"checkout", "checkout_backoff", "checkout_failover", "CHECKOUT", "checkout 就绪门", targets, i)
+				if s.action == stepNext {
+					continue
+				}
+				if s.action == stepRetry {
+					if i == len(targets)-1 {
+						i = -1
+					} else {
+						i--
+					}
+					continue
+				}
+				return s.code, s.fatal
 			}
 			if s := r.handleStepError(target, err, "sync_failed", i, len(targets), pushStep); s.action != stepNext {
 				if s.action == stepRetry {
@@ -5251,7 +5261,7 @@ func ensureArtifacts(ctx context.Context, c *client.Client, manifestPath, adapte
 	h client.Health, rules map[string]string, trace string) error {
 	m, src, err := artifact.LoadOrDefault(manifestPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("artifact config invalid: %w", err)
 	}
 	if adapter == "" {
 		return nil
@@ -5269,13 +5279,13 @@ func ensureArtifacts(ctx context.Context, c *client.Client, manifestPath, adapte
 			return fmt.Errorf("探测远端 adapter %s: %w", adapter, err)
 		}
 		if !st.Exists {
-			return fmt.Errorf("远端 adapter %s 不存在，且清单 %s 未声明它", adapter, src)
+			return fmt.Errorf("artifact config invalid: 远端 adapter %s 不存在，且清单 %s 未声明它", adapter, src)
 		}
 		return nil
 	}
 	specs := m.SpecsFor(only)
 	if len(specs) == 0 {
-		return fmt.Errorf("清单 %s 没有提供 %s 的工件", src, adapter)
+		return fmt.Errorf("artifact config invalid: 清单 %s 没有提供 %s 的工件", src, adapter)
 	}
 	// 快路径：adapter/CLI 都在就只做 stat，不进远端 exec。每次会话启动都对
 	// 215MB 的 Bun 包做 sha256 没必要；完整校验留给 `bridge artifacts ensure`。
@@ -5321,7 +5331,7 @@ func ensureArtifacts(ctx context.Context, c *client.Client, manifestPath, adapte
 			return fmt.Errorf("探测远端 CLI %s: %w", claudeExe, err)
 		}
 		if !st.Exists {
-			return fmt.Errorf("远端 CLI %s 不存在，且清单 %s 未声明它", claudeExe, src)
+			return fmt.Errorf("artifact config invalid: 远端 CLI %s 不存在，且清单 %s 未声明它", claudeExe, src)
 		}
 	}
 	return nil

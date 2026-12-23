@@ -97,6 +97,11 @@ type Config struct {
 	WSBufferSize int
 	// Tunnel 调整隧道参数（测试用来缩短心跳）；V2 字段由握手协商决定，这里的值被忽略。
 	Tunnel tunnel.Options
+	// DetachDrain 控制后端从热加载真相源移除时是否先 drain 在途流再关闭旧隧道。
+	// nil（默认）读环境变量 BRIDGE_RELAY_DETACH_DRAIN（缺省 true）。显式设为
+	// false 或 BRIDGE_RELAY_DETACH_DRAIN=0 是运维逃生开关：恢复旧行为，立即
+	// 关闭旧隧道，在途流会按 tunnel-closed 记 RELAY-STREAM-DROP。
+	DetachDrain *bool
 	// GroupKind 是本 relay group 的类型："colab"/"kaggle"/"modelscope" 或 "agent"
 	// （空=未标注，测试默认）。leased-runtime 组的注册额外校验租约；agent 组注册
 	// 成功会打告警（执行端本应已下线）。
@@ -397,6 +402,10 @@ type Server struct {
 	// detached 记录已被同名注册顶替、正在 drain 的旧隧道。它们不在 agents
 	// 表里，但 Close 必须一起收掉，否则对应处理器会一直等 mux.Done。
 	detached map[*agent]struct{}
+
+	// detachDrain 是解析后的后端移除 drain 开关（默认 true；false=逃生开关
+	// 立即关）。仅作用于 detachBackend，不影响同名顶替/租约轮换的 drain 语义。
+	detachDrain bool
 
 	// 动态后端：specMu 保护 specs/listeners，不与上面的 agents 锁混用，
 	// 避免「关监听」时阻塞注册/转发。
@@ -793,6 +802,12 @@ func (s *Server) detachBackend(name string) {
 	}
 	s.mu.Unlock()
 	if ag != nil {
+		if !s.detachDrain {
+			s.cfg.Logf("BACKEND-REMOVED name=%s remote=%s old_streams=%d action=close escape=true",
+				name, ag.remote, streams)
+			s.closeDetached(ag, "backend-removed")
+			return
+		}
 		s.cfg.Logf("BACKEND-REMOVED name=%s remote=%s old_streams=%d action=drain",
 			name, ag.remote, streams)
 		s.retireAgent(ag)
@@ -1411,6 +1426,12 @@ func New(cfg Config) *Server {
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
+	detachDrain := true
+	if cfg.DetachDrain != nil {
+		detachDrain = *cfg.DetachDrain
+	} else {
+		detachDrain = envBool("BRIDGE_RELAY_DETACH_DRAIN", true)
+	}
 	locks := cfg.AddrLocks
 	if locks == nil {
 		locks = NewAddrLocks()
@@ -1430,6 +1451,7 @@ func New(cfg Config) *Server {
 		replay:        auth.NewReplayCache(),
 		agents:        make(map[string]*agent),
 		detached:      make(map[*agent]struct{}),
+		detachDrain:   detachDrain,
 		dead:          make(map[string]DeadInfo),
 		rejects:       make(map[string]rejectInfo),
 		regs:          make(map[string]regRecord),
@@ -2237,6 +2259,19 @@ func normalizeBufferSize(n, def int) int {
 		return MaxRelayBufferSize
 	}
 	return n
+}
+
+// envBool 读一个布尔环境变量；空/非法值回落默认值（与 cmd/bridge 同口径）。
+func envBool(key string, def bool) bool {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return def
+	}
+	return v
 }
 
 func envPositiveInt(key string, def int) int {

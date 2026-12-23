@@ -1,11 +1,11 @@
 #!/bin/bash
 # Default control-plane entrypoint for the reconciler-owner single writer.
 # It runs `bridge reconciler-owner serve` in shadow/observation mode: lanes,
-# lane_events, lane_queue, lane_bindings, changes, trains, pipeline_events and
-# dynconc_* are written to the unified DB, while dispatch stays owned by laneq.
-# Queue/binding and pipeline table materialization are default-on;
-# BRIDGE_OWNER_MATERIALIZE=0 / BRIDGE_OWNER_PIPELINE=0 are the escape
-# switches. The loop is resident by default (compose `up -d` / systemd);
+# lane_events, lane_queue, lane_bindings, changes, trains, pipeline_events,
+# tasks/task_events and dynconc_* are written to the unified DB, while dispatch
+# stays owned by laneq. Queue/binding, pipeline and task table materialization
+# are default-on; BRIDGE_OWNER_MATERIALIZE=0 / BRIDGE_OWNER_PIPELINE=0 /
+# BRIDGE_OWNER_TASKS=0 are the escape switches. The loop is resident by default (compose `up -d` / systemd);
 # BRIDGE_RECONCILER_ONCE=1 is only for cold-start/deploy-form smoke runs.
 set -euo pipefail
 umask 077
@@ -42,7 +42,8 @@ fi
 # hatch and must be valid so a typo never silently changes production behavior.
 MATERIALIZE_FLAG=true
 PIPELINE_FLAG=true
-for switch in BRIDGE_OWNER_MATERIALIZE BRIDGE_OWNER_PIPELINE; do
+TASKS_FLAG=true
+for switch in BRIDGE_OWNER_MATERIALIZE BRIDGE_OWNER_PIPELINE BRIDGE_OWNER_TASKS; do
   raw="${!switch:-1}"
   case "$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) flag=true ;;
@@ -52,6 +53,7 @@ for switch in BRIDGE_OWNER_MATERIALIZE BRIDGE_OWNER_PIPELINE; do
   case "$switch" in
     BRIDGE_OWNER_MATERIALIZE) MATERIALIZE_FLAG="$flag" ;;
     BRIDGE_OWNER_PIPELINE) PIPELINE_FLAG="$flag" ;;
+    BRIDGE_OWNER_TASKS) TASKS_FLAG="$flag" ;;
   esac
 done
 
@@ -96,10 +98,11 @@ args=(
   -interval "$INTERVAL"
   -materialize-queue-bindings="$MATERIALIZE_FLAG"
   -materialize-pipeline="$PIPELINE_FLAG"
+  -materialize-tasks="$TASKS_FLAG"
 )
 case "$(printf '%s' "${BRIDGE_RECONCILER_ONCE:-0}" | tr '[:upper:]' '[:lower:]')" in
   1|true|yes|on) args+=(-once) ;;
 esac
 
-printf 'reconciler-owner: starting mode=shadow db=%s interval=%s materialize=%s pipeline=%s\n' "$DB" "$INTERVAL" "$MATERIALIZE_FLAG" "$PIPELINE_FLAG" >&2
+printf 'reconciler-owner: starting mode=shadow db=%s interval=%s materialize=%s pipeline=%s tasks=%s\n' "$DB" "$INTERVAL" "$MATERIALIZE_FLAG" "$PIPELINE_FLAG" "$TASKS_FLAG" >&2
 exec "$BIN" "${args[@]}"

@@ -98,7 +98,7 @@ import sys
 
 db = sys.argv[1]
 con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-tables = ["lanes", "lane_events", "lane_queue", "lane_bindings", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "changes", "trains", "pipeline_events"]
+tables = ["lanes", "lane_events", "lane_queue", "lane_bindings", "dynconc_ticks", "dynconc_state", "dynconc_metrics", "changes", "trains", "pipeline_events", "tasks", "task_events"]
 counts = {}
 for table in tables:
     counts[table] = con.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0]
@@ -147,4 +147,12 @@ events = con.execute(
     "SELECT event_key, kind, lane_id FROM pipeline_events ORDER BY event_id"
 ).fetchall()
 print("rows pipeline_events=%r" % (events,))
+task_row = con.execute(
+    "SELECT task_id, lane_id, state, executor_role FROM tasks ORDER BY task_id LIMIT 1"
+).fetchone()
+print("row tasks=%r" % (task_row,))
+task_events = con.execute(
+    "SELECT task_id, kind, from_state, to_state FROM task_events ORDER BY event_id"
+).fetchall()
+print("rows task_events=%r" % (task_events,))
 PY

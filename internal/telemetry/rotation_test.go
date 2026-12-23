@@ -110,7 +110,7 @@ func TestJSONLRotationConsumeOrder(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		rec := Record{
-			Backend:      "be-" + string(rune('0' + i)),
+			Backend:      "be-" + string(rune('0'+i)),
 			ObservedAtMS: int64(i) * 1000,
 			Source:       SourceMeasured,
 		}
@@ -364,5 +364,29 @@ func TestJSONLRotationNilPreserved(t *testing.T) {
 	}
 	if records[0].ACPSessions != nil {
 		t.Fatal("expected ACPSessions to be nil for missing record")
+	}
+}
+
+// TestJSONLRotationReadAllRecordsCorruptionFails verifies that a damaged
+// retained segment is reported instead of being silently skipped (which would
+// make the consumer's view lose records without any error).
+func TestJSONLRotationReadAllRecordsCorruptionFails(t *testing.T) {
+	tmpdir := t.TempDir()
+	r := NewJSONLRotator(tmpdir, "", 1, 0)
+	if err := r.Append(Record{Backend: "one", ObservedAtMS: 1, Source: SourceMeasured}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Rotate(); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(tmpdir, "executor-telemetry.*.jsonl"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("expected a rotated segment, files=%v err=%v", files, err)
+	}
+	if err := os.WriteFile(files[0], []byte("{not-json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadAllRecords(tmpdir); err == nil {
+		t.Fatal("expected corruption error, got nil (records silently dropped)")
 	}
 }

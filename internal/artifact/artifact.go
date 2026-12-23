@@ -430,9 +430,44 @@ func Ensure(ctx context.Context, c *client.Client, m *Manifest, opts EnsureOptio
 		return res, err
 	}
 	if code != 0 {
+		if detail := ensureFailureDetail(out.String()); detail != "" {
+			return res, fmt.Errorf("artifact ensure 失败 (exit=%d): %s", code, detail)
+		}
 		return res, fmt.Errorf("artifact ensure 失败 (exit=%d)", code)
 	}
 	return res, nil
+}
+
+var artifactDetailURLRe = regexp.MustCompile(`https?://[^\s"']+`)
+
+// ensureFailureDetail extracts the useful stderr lines from an ensure run
+// (dropping progress lines), redacts URLs, and caps the result so dispatch
+// decisions stay readable without leaking signed query strings.
+func ensureFailureDetail(output string) string {
+	var lines []string
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "artifact ensure backend=") ||
+			strings.HasPrefix(line, "ok ") ||
+			strings.HasPrefix(line, "installed ") ||
+			strings.HasPrefix(line, "link ") ||
+			strings.HasPrefix(line, "removed self-referential link ") ||
+			strings.HasPrefix(line, "warning ") {
+			continue
+		}
+		lines = append(lines, artifactDetailURLRe.ReplaceAllString(line, "<url>"))
+	}
+	if len(lines) > 6 {
+		lines = lines[len(lines)-6:]
+	}
+	detail := strings.Join(lines, "; ")
+	if r := []rune(detail); len(r) > 240 {
+		detail = string(r[:240]) + "…"
+	}
+	return detail
 }
 
 // GC 清理不再被清单引用的缓存、陈旧临时文件和过期 env 文件。
@@ -510,7 +545,12 @@ fetch() {
   mkdir -p "$CACHE/sha256"
   tmp="$CACHE/.tmp.$$"
   rm -f "$tmp"
-  curl -fsSL --retry 3 --connect-timeout 20 -o "$tmp" "$url"
+  curl -fsSL --retry 3 --connect-timeout 20 -o "$tmp" "$url" || {
+    rc=$?
+    rm -f "$tmp"
+    echo "artifact download failed (curl exit=$rc)" >&2
+    return 3
+  }
   got=$(hash_of "$tmp")
   if [ "$got" != "$sha" ]; then
     rm -f "$tmp"

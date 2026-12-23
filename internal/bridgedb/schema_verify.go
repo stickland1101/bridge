@@ -87,6 +87,16 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Columns:     []string{"train_id", "change_id", "repo", "branch", "lane_id", "head_sha", "marker", "state", "phase", "source", "payload_json", "created_at_ms", "updated_at_ms"},
 	},
 	{
+		MigrationID: "20261222180129_task_tracking_state_machine",
+		Name:        "tasks",
+		Columns:     []string{"task_id", "trace_id", "source", "lane_id", "state", "claim_token_hash", "claim_owner", "claim_expires_at", "epoch", "sla_deadline_at", "executor_role", "executor_demoted_to", "created_at", "updated_at"},
+	},
+	{
+		MigrationID: "20261222180129_task_tracking_state_machine",
+		Name:        "task_events",
+		Columns:     []string{"event_id", "task_id", "kind", "from_state", "to_state", "source", "reason", "payload_json", "created_at"},
+	},
+	{
 		MigrationID: "20261222071242_branch_events_sla",
 		Name:        "branch_events",
 		Columns:     []string{"event_id", "event_key", "repo", "branch", "head_sha", "kind", "event_at_ms", "event_source", "payload_json", "recorded_at_ms"},
@@ -146,6 +156,11 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{MigrationID: "20261222072121_train_changes", Name: "idx_train_changes_change"},
 	{MigrationID: "20261222072121_train_changes", Name: "idx_train_changes_lane"},
 	{MigrationID: "20261222072121_train_changes", Name: "idx_train_changes_updated"},
+	{MigrationID: "20261222180129_task_tracking_state_machine", Name: "idx_tasks_active_claim"},
+	{MigrationID: "20261222180129_task_tracking_state_machine", Name: "idx_tasks_sla_deadline"},
+	{MigrationID: "20261222180129_task_tracking_state_machine", Name: "idx_tasks_state_updated"},
+	{MigrationID: "20261222180129_task_tracking_state_machine", Name: "idx_tasks_claim_expires"},
+	{MigrationID: "20261222180129_task_tracking_state_machine", Name: "idx_task_events_task"},
 	{MigrationID: "20261222071242_branch_events_sla", Name: "idx_branch_events_repo_branch_at"},
 	{MigrationID: "20261222071242_branch_events_sla", Name: "idx_branch_events_kind_at"},
 	{MigrationID: "20261222071242_branch_events_sla", Name: "idx_branch_events_at"},

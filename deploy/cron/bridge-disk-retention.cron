@@ -10,7 +10,10 @@
 # 活跃 apply 行必须同时带 --apply-ack（缺/错 ack 时工具 rc=2 零写入）。
 # 旧 archive/backups/watermark/transcript --apply 调度已退役，部署脚本先执行
 # deploy/retention-converge.sh 停旧双写手。切流条件/≤24h 出口见 docs/disk-retention.md。
-# 逃生开关：BRIDGE_DISK_RETENTION_DISABLED=1（全停零写入，summary.escape=on/halted=true）。
+# 逃生开关：BRIDGE_DISK_RETENTION_DISABLED=1，或创建 marker 文件
+# ~/.local/state/bridge/disk-retention.disabled（--disabled-file /
+# BRIDGE_DISK_RETENTION_DISABLED_FILE 可覆盖；全停零写入，
+# summary.escape=on/halted=true）。
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""

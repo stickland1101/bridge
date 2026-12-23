@@ -26,6 +26,7 @@ type artifactBreakerEntry struct {
 	UntilUnix    int64  `json:"until_unix"`
 	MarkedAtUnix int64  `json:"marked_at_unix"`
 	TTLSeconds   int64  `json:"ttl_s"`
+	Failures     int    `json:"failures,omitempty"`
 	Reason       string `json:"reason"`
 	InstanceID   string `json:"instance_id,omitempty"`
 }
@@ -148,6 +149,12 @@ func markArtifactBreaker(target preflight.Target, cause error) (artifactBreakerE
 	}
 	defer func() { _ = fslock.Unlock(lockF) }()
 	st := readArtifactBreakerLocked(path)
+	prev := st.Backends[backend]
+	if prev.Failures > 0 && prev.UntilUnix > now.Unix() {
+		entry.Failures = prev.Failures + 1
+	} else {
+		entry.Failures = 1
+	}
 	pruneArtifactBreaker(&st, now)
 	st.Backends[backend] = entry
 	if err := writeArtifactBreakerLocked(path, st); err != nil {

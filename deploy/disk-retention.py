@@ -25,6 +25,7 @@ Safety rails:
     actions and writes nothing; structured JSON-line events to stdout.
 """
 import argparse
+import calendar
 import fcntl
 import gzip
 import importlib.util
@@ -41,10 +42,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_POLICY = os.path.join(HERE, "disk-retention-policy.json")
 GIB = 1 << 30
 DEFAULT_ESCAPE_ENV = "BRIDGE_DISK_RETENTION_DISABLED"
+DEFAULT_ESCAPE_FILE = "~/.local/state/bridge/disk-retention.disabled"
 DEFAULT_CAP_ENV = "BRIDGE_DISK_RETENTION_MAX_RECLAIM_BYTES"
 DEFAULT_APPLY_ACK_ENV = "BRIDGE_DISK_RETENTION_APPLY_ACK"
 DEFAULT_ALERT_COOLDOWN_SECONDS = 3600
 DEFAULT_LANE_INBOX_ROOT = "~/.local/state/bridge/lane-inbox"
+DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES = 64 << 20
 SNAPSHOT_NAME_RE = re.compile(r"^snapshot-[0-9]+\.json$")
 HEX_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 
@@ -576,9 +579,23 @@ def _classify_session_git_file(path, now, cfg, integration_refs):
     return "candidate", "settled-clean-pushed-or-merged", st, age_hours
 
 
+def _session_git_history_max_bytes(cfg):
+    raw = cfg.get("history_max_bytes", DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES)
+    if isinstance(raw, bool):
+        return DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES
+    if val < 0:
+        return DEFAULT_SESSION_GIT_HISTORY_MAX_BYTES
+    return val
+
+
 def _plan_session_git(policy, roots, now, tier, actions, plans, summary):
     cfg = policy.get("session_git", {})
     keep = int(cfg.get("keep_per_session", 8))
+    history_max_bytes = _session_git_history_max_bytes(cfg)
     settled_hours = float(cfg.get("settled_after_hours", 24))
     latest_hours = float(cfg.get("latest_max_age_hours", 72))
     integration_refs = cfg.get("integration_refs") or [
@@ -614,7 +631,7 @@ def _plan_session_git(policy, roots, now, tier, actions, plans, summary):
                 except OSError:
                     continue
                 hist = [n for n in names if SNAPSHOT_NAME_RE.match(n)]
-                protected = set(hist[-keep:]) if keep > 0 else set()
+                hist_entries = []
                 for name in hist:
                     path = os.path.join(entry.path, name)
                     try:
@@ -623,6 +640,24 @@ def _plan_session_git(policy, roots, now, tier, actions, plans, summary):
                             continue
                     except OSError:
                         continue
+                    hist_entries.append((name, path, st))
+                # Newest-first contiguous protection: keep at most keep
+                # snapshots AND at most history_max_bytes total (always keep
+                # the newest snapshot even if it alone exceeds the budget).
+                protected = set()
+                if keep > 0:
+                    kept = 0
+                    kept_bytes = 0
+                    for name, path, st in reversed(hist_entries):
+                        if kept >= keep:
+                            break
+                        if kept > 0 and history_max_bytes > 0 \
+                                and kept_bytes + st.st_size > history_max_bytes:
+                            break
+                        protected.add(name)
+                        kept += 1
+                        kept_bytes += st.st_size
+                for name, path, st in hist_entries:
                     if name in protected:
                         _add_item(plans, "session-git", path, "skip", 0,
                                   "keep-newest-per-session:%d" % keep,
@@ -1379,7 +1414,31 @@ def _summary_base(mode, applied, tier, free_bytes, probe_source, actions,
     }
 
 
-def _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source):
+def _shadow_exit_state(policy, now):
+    shadow = (policy or {}).get("shadow") if isinstance(policy, dict) else None
+    shadow = shadow if isinstance(shadow, dict) else {}
+    raw = str(shadow.get("exit_date") or "").strip()
+    doc = {
+        "exit_date": raw or None,
+        "owner": shadow.get("owner"),
+        "expires_at": None,
+        "expired": False,
+        "error": None,
+    }
+    if not raw:
+        return doc
+    try:
+        expires_at = int(calendar.timegm(time.strptime(raw, "%Y-%m-%d")))
+    except (TypeError, ValueError, OverflowError):
+        doc["error"] = "invalid-exit-date"
+        return doc
+    doc["expires_at"] = expires_at
+    doc["expired"] = bool(now is not None and float(now) >= expires_at)
+    return doc
+
+
+def _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source,
+                            now=None):
     wm = policy.get("watermark", {}) if isinstance(policy, dict) else {}
     if not isinstance(wm, dict):
         wm = {}
@@ -1440,6 +1499,7 @@ def _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source):
             },
             "session_git": {
                 "keep_per_session": gcfg.get("keep_per_session", 8),
+                "history_max_bytes": _session_git_history_max_bytes(gcfg),
                 "settled_after_hours": gcfg.get("settled_after_hours", 24),
                 "latest_max_age_hours": gcfg.get("latest_max_age_hours", 72),
             },
@@ -1461,12 +1521,17 @@ def _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source):
     s["retention"] = retention
     s["protection"] = protection
     shadow = (policy.get("shadow") or {}) if isinstance(policy, dict) else {}
+    exit_state = _shadow_exit_state(policy, now)
     s["shadow"] = {
         "records_path": shadow.get("records_path"),
         "exit_date": shadow.get("exit_date"),
         "cutover_condition": shadow.get("cutover_condition"),
         "owner": shadow.get("owner"),
+        "enforced": True,
+        "expired": exit_state["expired"],
+        "expires_at": exit_state["expires_at"],
     }
+    s["retention_exit"] = exit_state
     return s
 
 
@@ -1668,13 +1733,22 @@ def main(argv=None, out=print):
                              "list + amount + shadow exit metadata)")
     parser.add_argument("--disabled", action="store_true",
                         help="escape switch: halt all actions")
+    parser.add_argument("--disabled-file", default=None,
+                        help="escape switch: halt all actions when this file "
+                             "exists (default: env "
+                             "BRIDGE_DISK_RETENTION_DISABLED_FILE or "
+                             "~/.local/state/bridge/disk-retention.disabled)")
     args = parser.parse_args(argv)
     now = time.time() if args.now is None else args.now
     policy_path = args.config
     policy, perr = _load_policy(policy_path)
     escape_env = (policy or {}).get("defaults", {}).get(
         "escape_env", DEFAULT_ESCAPE_ENV)
-    escape_on = args.disabled or _truthy(os.environ.get(escape_env)) \
+    escape_file = _expand(args.disabled_file or os.environ.get(
+        "BRIDGE_DISK_RETENTION_DISABLED_FILE") or DEFAULT_ESCAPE_FILE)
+    escape_file_on = os.path.lexists(escape_file)
+    escape_on = args.disabled or escape_file_on \
+        or _truthy(os.environ.get(escape_env)) \
         or _truthy(os.environ.get(DEFAULT_ESCAPE_ENV))
     mode = "apply" if (args.apply and not escape_on) else "dry-run"
     if perr:
@@ -1683,7 +1757,7 @@ def main(argv=None, out=print):
                           escape_on, 0,
                           _actions_log(actions, escape_on, "unknown"))
         s["config"] = perr
-        _attach_policy_metadata(s, {}, policy_path, None, 0, "config:%s" % perr)
+        _attach_policy_metadata(s, {}, policy_path, None, 0, "config:%s" % perr, now)
         if escape_on:
             _emit(out, "escape", action="halt", escape="on",
                   reason="escape-switch", config=perr)
@@ -1721,10 +1795,14 @@ def main(argv=None, out=print):
         s = _summary_base(mode, args.apply, tier, free_bytes, probe_source,
                           actions, True, cap,
                           _actions_log(actions, True, tier))
-        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source)
-        _emit(out, "escape", action="halt", escape="on",
-              reason="escape-switch", tier=tier,
-              actions_log=s["actions_log"])
+        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source, now)
+        fields = {"action": "halt", "escape": "on",
+                  "reason": "escape-switch:file" if escape_file_on
+                  else "escape-switch",
+                  "tier": tier, "actions_log": s["actions_log"]}
+        if escape_file_on:
+            fields["escape_file"] = escape_file
+        _emit(out, "escape", **fields)
         # Escape is fully inert: no lock, no heartbeat/state/alert write.
         _emit_summary(out, s, None)
         return 0
@@ -1736,7 +1814,7 @@ def main(argv=None, out=print):
         s = _summary_base("dry-run", args.apply, tier, free_bytes,
                           probe_source, actions, False, cap,
                           _actions_log(actions, False, tier))
-        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source)
+        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source, now)
         s.update(gate_info)
         s["mode"] = "dry-run"
         s["apply_requested"] = True
@@ -1745,6 +1823,32 @@ def main(argv=None, out=print):
               reason=gate_info.get("apply_gate_reason"),
               env=gate_info.get("apply_gate_source"))
         # Blocked apply is inert: no lock, no state/heartbeat write.
+        _emit_summary(out, s, None)
+        return 2
+
+    # Retention exit (hard expiry): after policy shadow.exit_date, apply is
+    # refused before any lock/state/heartbeat/tree write. Re-registering a
+    # new policy with new evidence is the only way to extend the window.
+    exit_state = _shadow_exit_state(policy, now)
+    if args.apply and exit_state.get("expired"):
+        s = _summary_base("dry-run", args.apply, tier, free_bytes,
+                          probe_source, actions, False, cap,
+                          _actions_log(actions, False, tier))
+        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source,
+                                now)
+        s.update(gate_info)
+        s["mode"] = "dry-run"
+        s["apply_requested"] = True
+        s["halted"] = True
+        s["skipped"] = "retention-exit-expired"
+        s["retention_exit"].update({
+            "state": "expired",
+            "reason": "retention-exit-expired",
+        })
+        _emit(out, "retention_exit", state="expired", action="halt",
+              exit_date=exit_state.get("exit_date"),
+              expires_at=exit_state.get("expires_at"),
+              owner=exit_state.get("owner"), reason="retention-exit-expired")
         _emit_summary(out, s, None)
         return 2
 
@@ -1758,7 +1862,7 @@ def main(argv=None, out=print):
         s = _summary_base(mode, args.apply, tier, free_bytes, probe_source,
                           actions, False, cap,
                           _actions_log(actions, False, tier))
-        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source)
+        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source, now)
         s["skipped"] = "lock-open-error:%s" % exc
         _emit(out, "error", error=s["skipped"])
         _emit_summary(out, s, args.heartbeat)
@@ -1770,7 +1874,7 @@ def main(argv=None, out=print):
             s = _summary_base(mode, args.apply, tier, free_bytes, probe_source,
                               actions, False, cap,
                               _actions_log(actions, False, tier))
-            _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source)
+            _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source, now)
             s["skipped"] = "lock-held"
             _emit(out, "lock", state="held", path=roots["lock"])
             _emit_summary(out, s, args.heartbeat)
@@ -1874,7 +1978,7 @@ def main(argv=None, out=print):
         s = _summary_base(mode, args.apply, tier, free_bytes, probe_source,
                           actions, False, cap,
                           _actions_log(actions, False, tier))
-        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source)
+        _attach_policy_metadata(s, policy, policy_path, roots, cap, cap_source, now)
         s.update(gate_info)
         s.update({
             "shadow_records": args.shadow_records,

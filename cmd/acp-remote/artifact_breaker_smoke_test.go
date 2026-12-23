@@ -193,3 +193,220 @@ done
 	}
 	t.Logf("SMOKE-BINARY-OK artifact403_hits=%d switched=unicorn->fallback session=sid-smoke-binary cancelled=0 exit=0", hits.Load())
 }
+
+// TestSmokeRealBinaryArtifactSingleCandidateBackoff 是真二进制冒烟：单候选
+// 工件下载 403（ensure exit=3）在修复后必须走短熔断+退避排队重试，最终按
+// dispatch_queue_exhausted 非零退出；绝不能是 artifact_failed fatal 或
+// cancelled 空壳。
+func TestSmokeRealBinaryArtifactSingleCandidateBackoff(t *testing.T) {
+	bin := strings.TrimSpace(os.Getenv("SMOKE_ACP_BIN"))
+	if bin == "" {
+		t.Skip("set SMOKE_ACP_BIN")
+	}
+	isolateColabState(t)
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	remote := filepath.Join(root, "remote-work")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readyCheckout(t, remote)
+	adapter := filepath.Join(root, "bin", "smoke-single-adapter.sh")
+	if err := os.MkdirAll(filepath.Dir(adapter), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nwhile IFS= read -r line; do :; done\n"
+	if err := os.WriteFile(adapter, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lease := newFakeLease(t, "smoke-single", root)
+	var hits atomic.Int32
+	artifactSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "artifact denied", http.StatusForbidden)
+	}))
+	defer artifactSrv.Close()
+	targetURL, err := url.Parse(lease.ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/fs/stat" && r.URL.Query().Get("path") == adapter {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"exists":false,"path":%q}`, adapter)
+			return
+		}
+		httputil.NewSingleHostReverseProxy(targetURL).ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+	cfgPath := writeSmokeBackends(t, root, []map[string]any{
+		{"name": "smoke-single", "url": proxy.URL, "kind": "resident", "token": "tok", "priority": 100, "session": true, "exec": true, "max_concurrent": 4},
+	})
+	manifestPath := filepath.Join(root, "artifacts.json")
+	manifestRaw, _ := json.Marshal(map[string]any{"version": 1, "cache_dir": filepath.Join(root, "artifact-cache"),
+		"artifacts": []map[string]any{{
+			"name": "smoke-single-artifact", "url": artifactSrv.URL + "/adapter", "sha256": strings.Repeat("b", 64),
+			"dest": adapter, "kind": "file", "mode": "0755", "provides": []string{adapter},
+		}}})
+	if err := os.WriteFile(manifestPath, manifestRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tasksPath := filepath.Join(root, "tasks.jsonl")
+	cmd, stdin, _, stderr, _ := startSmokeBinary(t, bin, []string{
+		"-config", cfgPath, "-backend", "smoke-single", "-adapter", adapter,
+		"-cwd", remote, "-sync", "none", "-ensure=true", "-artifacts", manifestPath,
+		"-wait", "1s", "-trace", "smoke-artifact-single-binary", "-mcp-tunnel=false",
+		"-tasks", tasksPath, "-log",
+	}, []string{
+		"HOME=" + home, "BRIDGE_ARTIFACT_BREAKER=" + filepath.Join(home, "artifact-breaker.json"),
+		"BRIDGE_DISPATCH_DEFER=off", "BRIDGE_DISPATCH_RECHECK=120ms", "BRIDGE_COLDSTART=off",
+		"BRIDGE_ABNORMAL_CLOSE_RETRIES=0", "BRIDGE_SESSION_MIGRATE=0",
+		"PI_CODING_AGENT_DIR=" + filepath.Join(home, ".pi", "agent"),
+		"PI_CODING_AGENT_SESSION_DIR=" + filepath.Join(home, "sessions"),
+		"BRIDGE_SESSION_TMP=", "BRIDGE_LANE=smoke-lane-artifact-single",
+		"BRIDGE_LANE_ID=smoke-lane-artifact-single",
+	})
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var waitErr error
+	select {
+	case waitErr = <-done:
+	case <-time.After(8 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = stdin.Close()
+		t.Fatalf("single-candidate artifact binary did not terminate on wait budget: stderr=%s", stderr.String())
+	}
+	_ = stdin.Close()
+	if waitErr == nil {
+		t.Fatalf("single-candidate artifact failure must exit non-zero: stderr=%s", stderr.String())
+	}
+	decisionsRaw, err := os.ReadFile(filepath.Join(root, "dispatch-decision.log"))
+	if err != nil {
+		t.Fatalf("read dispatch-decision.log: %v stderr=%s", err, stderr.String())
+	}
+	ds := string(decisionsRaw)
+	logs := stderr.String()
+	if strings.Contains(ds, "outcome=fatal") {
+		t.Fatalf("single-candidate artifact exit3 must not be fatal: %s\nstderr=%s", ds, logs)
+	}
+	for _, want := range []string{
+		"outcome=queue", "error_code=artifact_failed", "class=permission", "exit=3",
+		"reason=artifact_backoff", "outcome=fail", "error_code=dispatch_queue_exhausted",
+	} {
+		if !strings.Contains(ds, want) {
+			t.Fatalf("missing decision %q: %s\nstderr=%s", want, ds, logs)
+		}
+	}
+	for _, want := range []string{"ARTIFACT-FAIL-CLASS", "class=permission", "exit=3", "ARTIFACT-BREAKER-OPEN"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("missing log %q: stderr=%s", want, logs)
+		}
+	}
+	if hits.Load() < 2 {
+		t.Fatalf("artifact 403 hits=%d, want >=2 backoff retries", hits.Load())
+	}
+	if strings.Contains(logs, "cancelled") {
+		t.Fatalf("unexpected cancelled in single artifact flow: stderr=%s", logs)
+	}
+	t.Logf("SMOKE-BINARY-OK artifact-single 403_hits=%d backoff=on fatal=0 cancelled=0 exit_nonzero=1 decisions=%s",
+		hits.Load(), strings.TrimSpace(ds))
+}
+
+// TestSmokeRealBinaryCheckoutNotReadyBackoff 是真二进制冒烟：OA 形状的
+// checkout_not_ready（远端工作区目录非 git checkout）必须同款走短熔断+
+// 退避排队重试，最终 dispatch_queue_exhausted，不允许 fatal/cancel。
+func TestSmokeRealBinaryCheckoutNotReadyBackoff(t *testing.T) {
+	bin := strings.TrimSpace(os.Getenv("SMOKE_ACP_BIN"))
+	if bin == "" {
+		t.Skip("set SMOKE_ACP_BIN")
+	}
+	isolateColabState(t)
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	local := filepath.Join(root, "local")
+	remote := filepath.Join(root, "remote-not-git")
+	for _, d := range []string{home, local, remote} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(remote, "dirty.txt"), []byte("not a checkout\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	adapter := filepath.Join(root, "bin", "smoke-checkout-adapter.sh")
+	if err := os.MkdirAll(filepath.Dir(adapter), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adapter, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lease := newFakeLease(t, "smoke-checkout", root)
+	cfgPath := filepath.Join(root, "backends.json")
+	cfgRaw, _ := json.Marshal(map[string]any{
+		"health_ttl_s": 1,
+		"path_map":     map[string]string{local: remote},
+		"backends": []map[string]any{
+			{"name": "smoke-checkout", "url": lease.ts.URL, "kind": "resident", "token": "tok", "priority": 100, "session": true, "exec": true, "max_concurrent": 4},
+		},
+	})
+	if err := os.WriteFile(cfgPath, cfgRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tasksPath := filepath.Join(root, "tasks.jsonl")
+	cmd, stdin, _, stderr, _ := startSmokeBinary(t, bin, []string{
+		"-config", cfgPath, "-backend", "smoke-checkout", "-adapter", adapter,
+		"-cwd", local, "-sync", "none", "-sync-if-missing=false", "-ensure=false",
+		"-wait", "1s", "-trace", "smoke-checkout-binary", "-mcp-tunnel=false",
+		"-tasks", tasksPath, "-log",
+	}, []string{
+		"HOME=" + home, "BRIDGE_SPAWN_BREAKER=" + filepath.Join(home, "spawn-breaker.json"),
+		"BRIDGE_ARTIFACT_BREAKER=" + filepath.Join(home, "artifact-breaker.json"),
+		"BRIDGE_DISPATCH_DEFER=off", "BRIDGE_DISPATCH_RECHECK=120ms", "BRIDGE_COLDSTART=off",
+		"BRIDGE_ABNORMAL_CLOSE_RETRIES=0", "BRIDGE_SESSION_MIGRATE=0",
+		"PI_CODING_AGENT_DIR=" + filepath.Join(home, ".pi", "agent"),
+		"PI_CODING_AGENT_SESSION_DIR=" + filepath.Join(home, "sessions"),
+		"BRIDGE_SESSION_TMP=", "BRIDGE_LANE=smoke-lane-checkout",
+		"BRIDGE_LANE_ID=smoke-lane-checkout",
+	})
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var waitErr error
+	select {
+	case waitErr = <-done:
+	case <-time.After(8 * time.Second):
+		_ = cmd.Process.Kill()
+		_ = stdin.Close()
+		t.Fatalf("checkout-not-ready binary did not terminate on wait budget: stderr=%s", stderr.String())
+	}
+	_ = stdin.Close()
+	if waitErr == nil {
+		t.Fatalf("checkout_not_ready must exit non-zero after wait budget: stderr=%s", stderr.String())
+	}
+	decisionsRaw, err := os.ReadFile(filepath.Join(root, "dispatch-decision.log"))
+	if err != nil {
+		t.Fatalf("read dispatch-decision.log: %v stderr=%s", err, stderr.String())
+	}
+	ds := string(decisionsRaw)
+	logs := stderr.String()
+	if strings.Contains(ds, "outcome=fatal") {
+		t.Fatalf("checkout_not_ready must not be fatal: %s\nstderr=%s", ds, logs)
+	}
+	for _, want := range []string{
+		"stage=checkout", "outcome=queue", "error_code=checkout_not_ready",
+		"reason=checkout_backoff", "outcome=fail", "error_code=dispatch_queue_exhausted",
+	} {
+		if !strings.Contains(ds, want) {
+			t.Fatalf("missing decision %q: %s\nstderr=%s", want, ds, logs)
+		}
+	}
+	for _, want := range []string{"DISPATCH-CHECKOUT-QUARANTINE", "DISPATCH-CHECKOUT-BACKOFF", "SPAWN-BREAKER-OPEN", "code=checkout_not_ready"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("missing log %q: stderr=%s", want, logs)
+		}
+	}
+	if strings.Contains(logs, "cancelled") {
+		t.Fatalf("unexpected cancelled in checkout flow: stderr=%s", logs)
+	}
+	t.Logf("SMOKE-BINARY-OK checkout-notready backoff=on fatal=0 cancelled=0 exit_nonzero=1 decisions=%s",
+		strings.TrimSpace(ds))
+}

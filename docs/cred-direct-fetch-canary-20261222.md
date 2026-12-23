@@ -134,3 +134,64 @@ Rollback order and timing (target ≤5 minutes end-to-end):
    capacity change, schedule that deletion only after direct-fetch is accepted
    and verified, and record the exact deletion timestamp and post-deletion
    `eth0` 60 s increments (the next sample after table removal).
+
+## 5. Spec-check addendum (2026-12-23, `fix/cred-direct-flag-canary-20261223`)
+
+This addendum pins the evidence caliber checked against the implementation. It
+does **not** claim the canary ran: the production canary remains **UNKNOWN**.
+
+### 5.1 Status vocabulary
+
+- **UNKNOWN** (default, current): no real canary run with attached evidence.
+  Unit tests, fake-upstream smokes, rollback drills, or a gate dry-run never
+  promote to PASS.
+- **PASS**: every condition in 5.2-5.4 recorded with raw evidence and no
+  rollback trigger fired.
+- **FAIL**: any rollback trigger fired, or evidence exists but misses target.
+
+### 5.2 Single-repo pinning
+
+One canary lane and one repository per canary. `POST /v1/capability/direct-fetch`
+resolves a repository id only by exact `owner/name`; a bare name or another
+owner's same-named repository is `403 repo-not-allowed` and mints nothing. The
+default map keys are owner-qualified (`stickland1101/...`). The mint body is
+exactly `repository_ids:[<one id>]` plus
+`permissions:{contents:read,metadata:read}`.
+
+### 5.3 Traffic evidence caliber
+
+- Metric: control-plane `eth0` `rx_bytes` (GitHub -> control-plane git
+  downlink). `tx_bytes` is recorded but is not the acceptance metric.
+- At least 10 consecutive 60 s pairs; normalize
+  `delta_MiB_per_min = (b1-b0)/1048576 * 60/dt` when an interval drifts.
+- PASS requires >=8/10 samples `<=9.6` MiB/min against the 96 MiB/min
+  rate-limited baseline (or `<=48.3` against the 483 MiB/min unlimited
+  baseline if the rate limit was removed), and every remaining sample
+  `<96` MiB/min.
+- Evaluate a captured log with `scripts/cred-direct-traffic-evidence.py
+  --baseline rate-limited <log>`; its contract tests are
+  `scripts/test-cred-direct-traffic-evidence.py`. Status/exit is
+  0/PASS, 1/FAIL, 2/UNKNOWN; short or malformed evidence is UNKNOWN, never PASS.
+
+### 5.4 Activation and rollback conditions
+
+- Enable only when broker `keystore: true`, `key_file` set, `direct_fetch:
+  true`, entry `git/bridge-cred-direct` present with `ops=[fetch]`, and exactly
+  one canary lane has `BRIDGE_CRED_DIRECT_FETCH=1`. No default enables it.
+- Before traffic: direct route mounted (unauthenticated POST = 401
+  `token-missing`, not 404), lane fetch URL expands to `https://github.com/...`,
+  push URL to the broker, helper is `!cred-git-helper --direct` with
+  `useHttpPath=true`, CNB rewrite preserved, audit readable.
+- Rollback: lane flag off + reinstall/refresh, broker `direct_fetch: false`
+  restart, confirm route 404 and legacy `insteadOf` restored, revoke cached
+  capabilities (`DELETE /installation/token`). Flag-off install also removes the
+  direct-only `pushInsteadOf`, host `--direct` helper, and `useHttpPath` keys
+  while preserving unrelated values.
+- Keep the nft rate-limit table until PASS evidence exists; never delete it
+  during rollback.
+
+### 5.5 Secret hygiene
+
+No capability token, installation token, App private key, or PEM may appear in
+argv, a URL, git config, a file, audit rows, logs, or reports. Tests use
+ephemeral fake keys and placeholder tokens only.

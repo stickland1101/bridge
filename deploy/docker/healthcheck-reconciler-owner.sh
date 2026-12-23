@@ -40,6 +40,15 @@ case "$(printf '%s' "$PIPELINE_RAW" | tr '[:upper:]' '[:lower:]')" in
     exit 1
     ;;
 esac
+TASKS_RAW="${BRIDGE_OWNER_TASKS:-1}"
+case "$(printf '%s' "$TASKS_RAW" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) REQUIRE_TASKS=1 ;;
+  0|false|no|off) REQUIRE_TASKS=0 ;;
+  *)
+    printf 'healthcheck-reconciler-owner: invalid BRIDGE_OWNER_TASKS\n' >&2
+    exit 1
+    ;;
+esac
 
 bin="${BRIDGE_BIN:-/usr/local/bin/bridge}"
 db="${BRIDGE_DB:-/home/bridge/.local/state/bridge/bridge.db}"
@@ -47,7 +56,7 @@ max_age="${BRIDGE_RECONCILER_HEALTH_MAX_AGE:-3m}"
 
 status_json="$("$bin" reconciler-owner status -db "$db" -max-age "$max_age" -json)"
 
-python3 - "$status_json" "$db" "$REQUIRE_MATERIALIZE" "$REQUIRE_PIPELINE" <<'PY'
+python3 - "$status_json" "$db" "$REQUIRE_MATERIALIZE" "$REQUIRE_PIPELINE" "$REQUIRE_TASKS" <<'PY'
 import json
 import sqlite3
 import sys
@@ -76,6 +85,8 @@ else:
         tables += ["lane_queue", "lane_bindings"]
     if sys.argv[4] == "1":
         tables += ["changes", "trains", "pipeline_events"]
+    if len(sys.argv) > 5 and sys.argv[5] == "1":
+        tables += ["tasks", "task_events"]
     for table in tables:
         try:
             n = int(counts.get(table, 0))
