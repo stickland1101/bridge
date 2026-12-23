@@ -78,6 +78,11 @@ type DeleteMerged struct {
 	// trains resolves train_id in auto mode from the pipeline trains table.
 	// Fixtures inject a fake lookup; production reads BRIDGE_DB read-only.
 	trains TrainLookup
+	// openPR / inFlight are the six-gate use facts. Fixtures inject fakes;
+	// production reads the existing changes/lanes tables in BRIDGE_DB
+	// read-only (no schema change).
+	openPR   branchDeleteLookup
+	inFlight branchDeleteLookup
 
 	backoffMu sync.Mutex
 	backoffTo map[string]time.Time
@@ -92,6 +97,8 @@ func newDeleteMerged(audit *AuditLog, entries map[string]Entry, git *GitRelay) *
 		now:       time.Now,
 		getenv:    os.Getenv,
 		trains:    DefaultTrainLookup(os.Getenv),
+		openPR:    defaultBranchDeletePRLookup(os.Getenv),
+		inFlight:  defaultBranchDeleteInFlightLookup(os.Getenv),
 		backoffTo: map[string]time.Time{},
 	}
 }
@@ -171,7 +178,10 @@ type deleteMergedAuditState struct {
 	// grade is the coarse decision classification carried into the response
 	// and audit detail. propose/op/event keep the shadow row distinct from a
 	// real delete row.
-	grade   string
+	grade string
+	// gate carries the six-gate verdict detail (mode, per-gate verdicts,
+	// overall, unique commit count) when the gate ran.
+	gate    string
 	propose bool
 	op      string
 	event   string
@@ -191,6 +201,9 @@ func (d *DeleteMerged) auditEvent(decision string, code DenialCode, st deleteMer
 	}
 	if st.grade != "" {
 		detail += " grade=" + st.grade
+	}
+	if st.gate != "" {
+		detail += " gate=" + st.gate
 	}
 	return Event{
 		TS:       d.now().UTC().Format(time.RFC3339Nano),
@@ -581,6 +594,14 @@ func (d *DeleteMerged) serve(w http.ResponseWriter, r *http.Request, propose boo
 	}
 
 	ancestorOf, mergeBase, proven, unknown := d.proveDeleteMergedAncestor(ctx, mirror, upstream, env, ref, tip, targets)
+	// Six-gate decision (shadow by default): always audited before the
+	// existing ancestry deny/allow path, enforced only when the flag is on.
+	if !propose {
+		if dny := d.branchDeleteGate(ctx, &st, mirror, canonicalRepo, ref, tip, targets, proven, unknown); dny != nil {
+			d.deny(w, r, st, dny, false)
+			return
+		}
+	}
 	if !proven {
 		switch {
 		case unknown:

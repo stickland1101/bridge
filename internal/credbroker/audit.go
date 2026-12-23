@@ -144,6 +144,22 @@ func (a *AuditLog) FileEnabled() bool {
 	return a.fileOn
 }
 
+// Writable reports whether at least one audit destination (legacy JSONL file
+// or the unified cred_events sink) can accept a row. Callers use it as the
+// audit gate before a mutation: a nil log or a log with both destinations off
+// is not writable, and "no account of the use" must fail closed.
+func (a *AuditLog) Writable() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// Mirror Write exactly: a configured file only counts when it is on and has
+	// a path, otherwise the row would silently go nowhere.
+	fileOn := a.fileOn && (a.fileSet || a.path != "")
+	return fileOn || a.sink != nil
+}
+
 // AddSecret registers a credential value to be scrubbed from every audit row.
 // The value is kept in memory only for redaction; it is never written.
 func (a *AuditLog) AddSecret(v string) {

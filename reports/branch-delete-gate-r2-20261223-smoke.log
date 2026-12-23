@@ -1,0 +1,72 @@
+# real-broker smoke 2026-12-23T12:14:57Z host=ace6c1a5dd13
+# worktree /work/bridge-bdg-r2-20261223 branch feat/branch-delete-gate-r2-20261223 head 880dd982
+build cred-broker rc=0
+warning: You appear to have cloned an empty repository.
+fixture heads: main=67819143547f99bf69ef44b45f39598dc13e4ec5 beta=230c5cfe64265e232a50ec9935748b43c8586051
+               merged=67819143547f99bf69ef44b45f39598dc13e4ec5 merged2=67819143547f99bf69ef44b45f39598dc13e4ec5 merged3=67819143547f99bf69ef44b45f39598dc13e4ec5 merged4=67819143547f99bf69ef44b45f39598dc13e4ec5
+fixture DB: changes=[('stickland1101/bridge', 'fix/merged', 'running'), ('stickland1101/bridge', 'fix/merged2', 'running')]
+git http-backend harness: http://127.0.0.1:37771 root=/tmp/branch-delete-gate-r2-20261223/smoke/fixture/upstream pid=58808
+broker started pid=58848 gate=<unset> BRIDGE_DB=/tmp/branch-delete-gate-r2-20261223/smoke/bridge.db
+### POST /v1/delete-merged
+{"mode":"manual","repo":"stickland1101/bridge","branch":"fix/merged","expected_head":"67819143547f99bf69ef44b45f39598dc13e4ec5"}
+{"ok":true,"mode":"manual","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged","deleted":true,"head":"67819143547f99bf69ef44b45f39598dc13e4ec5","expected_head":"67819143547f99bf69ef44b45f39598dc13e4ec5","ancestor_of":"main","merge_base":"67819143547f99bf69ef44b45f39598dc13e4ec5"}
+
+curl rc=0
+fix/merged after shadow: '' (want empty)
+--- gate audit rows ---
+{"ts":"2026-12-23T12:15:01.588880465Z","actor":"admin","event":"use.branch-delete-gate","entry":"git/github","op":"branch-delete-gate","scope":"refs/heads/fix/merged","decision":"shadow","result":"deny","detail":"via=admin-socket mode=manual branch=refs/heads/fix/merged head=67819143547f99bf69ef44b45f39598dc13e4ec5 expected=67819143547f99bf69ef44b45f39598dc13e4ec5 ancestry=not-checked result=deny reason=pr gate=mode=shadow protected=pass ancestry=pass pr=deny inflight=pass unique-content=pass audit=pass overall=deny reason=pr unique_commits=0","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged"}
+broker stopped pid=58848
+broker started pid=58923 gate=enforce BRIDGE_DB=/tmp/branch-delete-gate-r2-20261223/smoke/bridge.db
+### POST /v1/delete-merged
+{"mode":"manual","repo":"stickland1101/bridge","branch":"fix/merged2","expected_head":"67819143547f99bf69ef44b45f39598dc13e4ec5"}
+{"code":"delete-denied","entry":"git/github","hint":"branch-delete gate denied: pr=deny","op":"delete-merged","scope":"refs/heads/fix/merged2"}
+
+curl rc=0
+fix/merged2 after enforce: '67819143547f99bf69ef44b45f39598dc13e4ec5' (want 67819143547f99bf69ef44b45f39598dc13e4ec5)
+### POST /v1/delete-merged
+{"mode":"manual","repo":"stickland1101/bridge","branch":"beta","expected_head":"230c5cfe64265e232a50ec9935748b43c8586051"}
+{"code":"delete-denied","entry":"git/github","hint":"ref deletion is limited to merged fix/feat source branches; protected refs are never deletable","op":"delete-merged","scope":"refs/heads/beta"}
+
+curl rc=0
+beta after enforce: '230c5cfe64265e232a50ec9935748b43c8586051' (want 230c5cfe64265e232a50ec9935748b43c8586051)
+### POST /v1/delete-merged
+{"mode":"manual","repo":"stickland1101/bridge","branch":"fix/merged3","expected_head":"67819143547f99bf69ef44b45f39598dc13e4ec5"}
+{"ok":true,"mode":"manual","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged3","deleted":true,"head":"67819143547f99bf69ef44b45f39598dc13e4ec5","expected_head":"67819143547f99bf69ef44b45f39598dc13e4ec5","ancestor_of":"main","merge_base":"67819143547f99bf69ef44b45f39598dc13e4ec5"}
+
+curl rc=0
+fix/merged3 after enforce: '' (want empty)
+--- gate audit rows ---
+{"ts":"2026-12-23T12:15:01.588880465Z","actor":"admin","event":"use.branch-delete-gate","entry":"git/github","op":"branch-delete-gate","scope":"refs/heads/fix/merged","decision":"shadow","result":"deny","detail":"via=admin-socket mode=manual branch=refs/heads/fix/merged head=67819143547f99bf69ef44b45f39598dc13e4ec5 expected=67819143547f99bf69ef44b45f39598dc13e4ec5 ancestry=not-checked result=deny reason=pr gate=mode=shadow protected=pass ancestry=pass pr=deny inflight=pass unique-content=pass audit=pass overall=deny reason=pr unique_commits=0","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged"}
+{"ts":"2026-12-23T12:15:01.839553216Z","actor":"admin","event":"use.branch-delete-gate","entry":"git/github","op":"branch-delete-gate","scope":"refs/heads/fix/merged2","decision":"deny","code":"delete-denied","result":"deny","detail":"via=admin-socket mode=manual branch=refs/heads/fix/merged2 head=67819143547f99bf69ef44b45f39598dc13e4ec5 expected=67819143547f99bf69ef44b45f39598dc13e4ec5 ancestry=not-checked result=deny reason=pr gate=mode=enforce protected=pass ancestry=pass pr=deny inflight=pass unique-content=pass audit=pass overall=deny reason=pr unique_commits=0","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged2"}
+{"ts":"2026-12-23T12:15:01.909451514Z","actor":"admin","event":"use.branch-delete-gate","entry":"git/github","op":"branch-delete-gate","scope":"refs/heads/fix/merged3","decision":"allow","result":"pass","detail":"via=admin-socket mode=manual branch=refs/heads/fix/merged3 head=67819143547f99bf69ef44b45f39598dc13e4ec5 expected=67819143547f99bf69ef44b45f39598dc13e4ec5 ancestry=not-checked result=pass reason=none gate=mode=enforce protected=pass ancestry=pass pr=pass inflight=pass unique-content=pass audit=pass overall=pass reason=none unique_commits=0","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged3"}
+broker stopped pid=58923
+broker started pid=59028 gate=enforce BRIDGE_DB=/tmp/branch-delete-gate-r2-20261223/smoke/bridge.db
+### POST /v1/delete-merged
+{"mode":"manual","repo":"stickland1101/bridge","branch":"fix/merged4","expected_head":"67819143547f99bf69ef44b45f39598dc13e4ec5"}
+{"code":"delete-denied","entry":"git/github","hint":"branch-delete gate denied: pr=unknown inflight=unknown","op":"delete-merged","scope":"refs/heads/fix/merged4"}
+
+curl rc=0
+fix/merged4 after unknown: '67819143547f99bf69ef44b45f39598dc13e4ec5' (want 67819143547f99bf69ef44b45f39598dc13e4ec5)
+broker stopped pid=59028
+broker started pid=59080 gate=enforce BRIDGE_DB=/tmp/branch-delete-gate-r2-20261223/smoke/bridge.db
+### POST /v1/delete-merged
+{"mode":"manual","repo":"stickland1101/bridge","branch":"fix/merged4","expected_head":"67819143547f99bf69ef44b45f39598dc13e4ec5"}
+{"ok":true,"mode":"manual","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged4","deleted":true,"head":"67819143547f99bf69ef44b45f39598dc13e4ec5","expected_head":"67819143547f99bf69ef44b45f39598dc13e4ec5","ancestor_of":"main","merge_base":"67819143547f99bf69ef44b45f39598dc13e4ec5"}
+
+curl rc=0
+fix/merged4 after recovery: '' (want empty)
+--- gate audit rows ---
+{"ts":"2026-12-23T12:15:02.154569536Z","actor":"admin","event":"use.branch-delete-gate","entry":"git/github","op":"branch-delete-gate","scope":"refs/heads/fix/merged4","decision":"deny","code":"delete-denied","result":"unknown","detail":"via=admin-socket mode=manual branch=refs/heads/fix/merged4 head=67819143547f99bf69ef44b45f39598dc13e4ec5 expected=67819143547f99bf69ef44b45f39598dc13e4ec5 ancestry=not-checked result=unknown reason=pr gate=mode=enforce protected=pass ancestry=pass pr=unknown inflight=unknown unique-content=pass audit=pass overall=unknown reason=pr unique_commits=0","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged4"}
+{"ts":"2026-12-23T12:15:02.36227023Z","actor":"admin","event":"use.branch-delete-gate","entry":"git/github","op":"branch-delete-gate","scope":"refs/heads/fix/merged4","decision":"allow","result":"pass","detail":"via=admin-socket mode=manual branch=refs/heads/fix/merged4 head=67819143547f99bf69ef44b45f39598dc13e4ec5 expected=67819143547f99bf69ef44b45f39598dc13e4ec5 ancestry=not-checked result=pass reason=none gate=mode=enforce protected=pass ancestry=pass pr=pass inflight=pass unique-content=pass audit=pass overall=pass reason=none unique_commits=0","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged4"}
+broker stopped pid=59080
+=== execute rows (non-gate) ===
+{"ts":"2026-12-23T12:15:01.597835435Z","actor":"admin","event":"use.delete-merged","entry":"git/github","op":"delete-merged","scope":"refs/heads/fix/merged","decision":"allow","result":"ok","detail":"via=admin-socket mode=manual branch=refs/heads/fix/merged head=67819143547f99bf69ef44b45f39598dc13e4ec5 expected=67819143547f99bf69ef44b45f39598dc13e4ec5 ancestry=ancestor-of-main:base-67819143547f99bf69ef44b45f39598dc13e4ec5 result=ok reason=none grade=eligible gate=mode=shadow protected=pass ancestry=pass pr=deny inflight=pass unique-content=pass audit=pass overall=deny reason=pr unique_commits=0","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged"}
+{"ts":"2026-12-23T12:15:01.860485515Z","actor":"admin","event":"use.delete-merged","entry":"git/github","op":"delete-merged","scope":"refs/heads/beta","decision":"deny","code":"delete-denied","result":"denied","detail":"via=admin-socket mode=manual branch=refs/heads/beta head=unknown expected=230c5cfe64265e232a50ec9935748b43c8586051 ancestry=not-checked result=denied reason=delete-denied grade=protected","repo":"stickland1101/bridge.git","ref":"refs/heads/beta"}
+{"ts":"2026-12-23T12:15:01.914235823Z","actor":"admin","event":"use.delete-merged","entry":"git/github","op":"delete-merged","scope":"refs/heads/fix/merged3","decision":"allow","result":"ok","detail":"via=admin-socket mode=manual branch=refs/heads/fix/merged3 head=67819143547f99bf69ef44b45f39598dc13e4ec5 expected=67819143547f99bf69ef44b45f39598dc13e4ec5 ancestry=ancestor-of-main:base-67819143547f99bf69ef44b45f39598dc13e4ec5 result=ok reason=none grade=eligible gate=mode=enforce protected=pass ancestry=pass pr=pass inflight=pass unique-content=pass audit=pass overall=pass reason=none unique_commits=0","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged3"}
+{"ts":"2026-12-23T12:15:02.371510939Z","actor":"admin","event":"use.delete-merged","entry":"git/github","op":"delete-merged","scope":"refs/heads/fix/merged4","decision":"allow","result":"ok","detail":"via=admin-socket mode=manual branch=refs/heads/fix/merged4 head=67819143547f99bf69ef44b45f39598dc13e4ec5 expected=67819143547f99bf69ef44b45f39598dc13e4ec5 ancestry=ancestor-of-main:base-67819143547f99bf69ef44b45f39598dc13e4ec5 result=ok reason=none grade=eligible gate=mode=enforce protected=pass ancestry=pass pr=pass inflight=pass unique-content=pass audit=pass overall=pass reason=none unique_commits=0","repo":"stickland1101/bridge.git","ref":"refs/heads/fix/merged4"}
+=== broker log tail ===
+2026/12/23 12:15:02 cred-broker: unified cred events sink map[db_available:true db_path:/tmp/branch-delete-gate-r2-20261223/smoke/bridge.db spool_path:/tmp/branch-delete-gate-r2-20261223/smoke/cred-events-spool.jsonl spooled:0]
+2026/12/23 12:15:02 cred-broker: data plane on 127.0.0.1:55413 (entries=1)
+2026/12/23 12:15:02 cred-broker: admin plane on unix:/tmp/branch-delete-gate-r2-20261223/smoke/admin.sock (0600)
+2026/12/23 12:15:02 cred-broker: shutting down
+# smoke end 2026-12-23T12:15:02Z
