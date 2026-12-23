@@ -2,7 +2,7 @@
 
 - Branch: `fix/cred-max-source-1148-20261223`
 - Base: `origin/main` @ `02af4fc3`
-- Head: `b855486a3a64dc6b75195025146f0db671004350`
+- Code head: `b855486a3a64dc6b75195025146f0db671004350` (the report is a docs-only commit on top)
 - Date: 2026-12-23 (host `hcss-ecs-47d5`)
 - Marker: `CRED-MAX-SOURCE-1148-DONE`
 
@@ -105,9 +105,11 @@ ok  github.com/stickland1101/bridge/internal/credevents    0.916s
 - No production configuration was changed. No database or ledger was written.
   This host has no bridge credential state, so the live `12:12:01` ledger could
   not be read here; classification is code/test-level against the 8250 premise.
-- Self-check: local head and `git ls-remote origin
-  refs/heads/fix/cred-max-source-1148-20261223` both report
-  `b855486a3a64dc6b75195025146f0db671004350`.
+- Self-check (code head, before this report commit): local head and
+  `git ls-remote origin refs/heads/fix/cred-max-source-1148-20261223` both
+  reported `b855486a3a64dc6b75195025146f0db671004350`. The report is a
+  docs-only commit on top; verify the branch tip with `git ls-remote` rather
+  than trusting a value written inside the report itself.
 
 ### New issues / follow-ups
 
