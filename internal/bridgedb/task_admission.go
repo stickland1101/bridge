@@ -63,6 +63,8 @@ type TaskAdmissionCandidate struct {
 	CreatedAt      int64                 `json:"created_at"`
 	SLADeadlineAt  int64                 `json:"sla_deadline_at,omitempty"`
 	Metadata       TaskAdmissionMetadata `json:"metadata"`
+	MetadataJSON   string                `json:"metadata_json,omitempty"`
+	MetaError      string                `json:"meta_error,omitempty"`
 	Ready          bool                  `json:"ready"`
 	Reject         string                `json:"reject,omitempty"`
 	Score          int64                 `json:"score,omitempty"`
@@ -233,6 +235,11 @@ func ParseTaskAdmissionMetadata(raw string) (TaskAdmissionMetadata, error) {
 		out.DependsOn = deps
 	}
 	out.DependsOn = normalizeAdmissionDeps(out.DependsOn)
+	if out.Category != "" {
+		if cat, ok := NormalizeTaskAdmissionCategory(out.Category); ok {
+			out.Category = cat
+		}
+	}
 	if out.Priority > 1_000_000 {
 		out.Priority = 1_000_000
 	}
@@ -412,6 +419,16 @@ func buildTaskAdmissionInputs(nowMS int64, limit int, mode, owner string, done [
 		c := &in.Candidates[i]
 		c.Ready = false
 		c.Reject = ""
+		if strings.TrimSpace(c.MetadataJSON) != "" {
+			md, err := ParseTaskAdmissionMetadata(c.MetadataJSON)
+			if err != nil {
+				c.MetaError = "invalid_metadata"
+				c.Metadata = TaskAdmissionMetadata{}
+			} else {
+				c.MetaError = ""
+				c.Metadata = md
+			}
+		}
 		if c.Metadata.Category == "" {
 			c.Metadata.Category = TaskAdmissionCategoryProject
 		}
@@ -423,6 +440,8 @@ func buildTaskAdmissionInputs(nowMS int64, limit int, mode, owner string, done [
 			c.Reject = "not_queued"
 		case c.ExecutorRole != "authority":
 			c.Reject = "demoted"
+		case c.MetaError != "":
+			c.Reject = c.MetaError
 		case c.Metadata.Blocked:
 			c.Reject = "blocked"
 		case c.Metadata.ReadyAt > nowMS:
@@ -603,11 +622,7 @@ func (s *Store) admitOnce(ctx context.Context, opts TaskAdmissionOptions) (TaskA
 				rows.Close()
 				return err
 			}
-			md, perr := ParseTaskAdmissionMetadata(meta)
-			if perr != nil {
-				md = TaskAdmissionMetadata{}
-			}
-			c.Metadata = md
+			c.MetadataJSON = meta
 			cands = append(cands, c)
 		}
 		if err := rows.Close(); err != nil {
@@ -619,8 +634,14 @@ func (s *Store) admitOnce(ctx context.Context, opts TaskAdmissionOptions) (TaskA
 		selected := ComposeTaskAdmission(ready, opts.Limit)
 		infraN := taskAdmissionInfraCount(selected)
 		infraFloor := (len(selected) + 1) / 2
+		infraAvailable := 0
+		for _, c := range ready {
+			if c.Metadata.Category == TaskAdmissionCategoryInfrastructure {
+				infraAvailable++
+			}
+		}
 		shareOK := true
-		if infraN > 0 || len(selected) > 0 {
+		if infraAvailable > 0 {
 			shareOK = infraN >= infraFloor
 		}
 		log := TaskAdmissionDecisionLog{
@@ -815,7 +836,17 @@ func (s *Store) ReplayTaskAdmission(ctx context.Context) (TaskAdmissionReplayRes
 			prevHash, prevID = r.RoundHash, r.RoundID
 			continue
 		}
-		ready, _ := taskAdmissionReady(in)
+		rebuilt := buildTaskAdmissionInputs(in.NowMS, in.Limit, in.Mode, in.Owner, in.DoneTasks, append([]TaskAdmissionCandidate(nil), in.Candidates...))
+		for i := range in.Candidates {
+			a, b := in.Candidates[i], rebuilt.Candidates[i]
+			if a.Ready != b.Ready || a.Reject != b.Reject || a.Score != b.Score ||
+				a.Metadata.Category != b.Metadata.Category || a.Metadata.Priority != b.Metadata.Priority ||
+				a.Metadata.ReadyAt != b.Metadata.ReadyAt || a.Metadata.Blocked != b.Metadata.Blocked ||
+				strings.Join(a.Metadata.DependsOn, ",") != strings.Join(b.Metadata.DependsOn, ",") {
+				addErr("candidate %s snapshot mismatch ready=%t/%t reject=%q/%q score=%d/%d", a.TaskID, a.Ready, b.Ready, a.Reject, b.Reject, a.Score, b.Score)
+			}
+		}
+		ready, _ := taskAdmissionReady(rebuilt)
 		selected := ComposeTaskAdmission(ready, in.Limit)
 		if got, want := taskAdmissionDecisionIDs(r.Decision.Selected), taskAdmissionIDs(selected); !equalStrings(got, want) {
 			addErr("selected=%v want %v", got, want)

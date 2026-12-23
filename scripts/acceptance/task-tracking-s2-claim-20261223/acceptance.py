@@ -264,6 +264,10 @@ def main() -> int:
                 per_task[tid] = per_task.get(tid, 0) + 1
         double_dispatch = sum(max(0, n - 1) for n in per_task.values())
         record("s2.race.double_dispatch_zero", double_dispatch == 0, f"per_task={per_task}")
+        p = run([binary, "tasks", "db", "admit-replay", "-db", race_db, "-json"])
+        rrep = load_json(p)
+        record("s2.race.replay_ok", p.returncode == 0 and isinstance(rrep, dict) and rrep.get("ok") is True,
+               f"rc={p.returncode} {short(p)}")
 
         # --- kill -9 injection: one round per key, claim and decision together ---
         kill_db = os.path.join(tmp, "kill.db")
@@ -299,6 +303,10 @@ def main() -> int:
                 dup = scalar(kill_db,
                              "SELECT COUNT(*) FROM (SELECT task_id,COUNT(*) c FROM task_events WHERE kind='claimed' GROUP BY task_id HAVING c>1)")
                 record("s2.kill.claim.no_dup", dup == 0, f"tasks_with_duplicate_claim_events={dup}")
+        p = kfx.cli("admit-replay", "-json")
+        krep = load_json(p)
+        record("s2.kill.replay_ok", p.returncode == 0 and isinstance(krep, dict) and krep.get("ok") is True,
+               f"rc={p.returncode} {short(p)}")
 
         # --- decision log replay + tamper detection ---
         p = fx.cli("admit-replay", "-json")

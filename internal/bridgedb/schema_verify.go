@@ -97,6 +97,16 @@ var requiredSchemaTables = []schemaTableRequirement{
 		Columns:     []string{"event_id", "task_id", "kind", "from_state", "to_state", "source", "reason", "payload_json", "created_at"},
 	},
 	{
+		MigrationID: "20261223055436_task_admission_claim",
+		Name:        "task_admission_head",
+		Columns:     []string{"id", "last_round_id", "last_hash", "updated_at"},
+	},
+	{
+		MigrationID: "20261223055436_task_admission_claim",
+		Name:        "task_admission_rounds",
+		Columns:     []string{"round_id", "round_key", "mode", "outcome", "limit_n", "selected_n", "infra_n", "claimed_n", "inputs_json", "decision_json", "prev_hash", "round_hash", "created_at"},
+	},
+	{
 		MigrationID: "20261222071242_branch_events_sla",
 		Name:        "branch_events",
 		Columns:     []string{"event_id", "event_key", "repo", "branch", "head_sha", "kind", "event_at_ms", "event_source", "payload_json", "recorded_at_ms"},
@@ -152,6 +162,9 @@ var requiredSchemaIndexes = []schemaIndexRequirement{
 	{MigrationID: "20261222180129_task_tracking_state_machine", Name: "idx_tasks_state_updated"},
 	{MigrationID: "20261222180129_task_tracking_state_machine", Name: "idx_tasks_claim_expires"},
 	{MigrationID: "20261222180129_task_tracking_state_machine", Name: "idx_task_events_task"},
+	{MigrationID: "20261223055436_task_admission_claim", Name: "idx_task_admission_round_key"},
+	{MigrationID: "20261223055436_task_admission_claim", Name: "idx_task_admission_created"},
+	{MigrationID: "20261223055436_task_admission_claim", Name: "idx_task_admission_mode"},
 	{MigrationID: "20261222071242_branch_events_sla", Name: "idx_branch_events_repo_branch_at"},
 	{MigrationID: "20261222071242_branch_events_sla", Name: "idx_branch_events_kind_at"},
 	{MigrationID: "20261222071242_branch_events_sla", Name: "idx_branch_events_at"},
