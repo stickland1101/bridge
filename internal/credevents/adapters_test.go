@@ -258,3 +258,33 @@ func TestBrokerCapabilityAdapterAndHooks(t *testing.T) {
 		t.Fatalf("capability JSON has credential field: %s", b)
 	}
 }
+
+// The AI relay's settled usage row for the InstaBox entry must land in
+// cred_events with the entry name intact: that is the DB meter the dash reads.
+func TestAIUsageMetersInstaBoxEntryIntoDB(t *testing.T) {
+	dir := t.TempDir()
+	sink := OpenSink(Options{Path: filepath.Join(dir, "bridge.db"), Spool: filepath.Join(dir, "spool.jsonl")})
+	defer sink.Close()
+	audit, err := credbroker.OpenAuditLog("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit.SetSink(NewBrokerAuditSink(sink))
+	audit.SetFileEnabled(false)
+	if err := audit.Write(credbroker.Event{
+		Event: "ai.usage", Entry: "cloud/instabox", Kind: "ai", TokenID: "0123456789ab",
+		Trace: "tr-ib", Session: "s-ib", Lane: "instabox-lane", Op: "chat",
+		Detail: "model=gpt-4o-mini tokens=15 reserved=0 stream=false upstream_status=200",
+	}); err != nil {
+		t.Fatalf("audit.Write: %v", err)
+	}
+	evs, err := sink.Store().QueryEvents(context.Background(), EventQuery{Event: "ai.usage", Entry: "cloud/instabox"})
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("ai.usage rows=%+v err=%v", evs, err)
+	}
+	got := evs[0]
+	if got.Entry != "cloud/instabox" || got.Lane != "instabox-lane" || got.Op != "chat" ||
+		!strings.Contains(got.Detail, "tokens=15") || got.TS == 0 {
+		t.Fatalf("metered event = %+v", got)
+	}
+}

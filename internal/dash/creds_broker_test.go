@@ -251,3 +251,45 @@ func TestCredsBrokerModeDashWithoutMasterKey(t *testing.T) {
 	_ = context.Background()
 	_ = time.Now()
 }
+
+func TestCredsBrokerProbeIsMetadataOnly(t *testing.T) {
+	c, _, _, _, ks, _ := setupBrokerDash(t)
+	const secret = "sk-dash-probe-placeholder-0002"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{
+			map[string]any{"id": "gpt-4o-mini"},
+		}})
+	}))
+	t.Cleanup(up.Close)
+	if _, err := ks.Put("admin", credbroker.KeyInput{
+		Name: "cloud/instabox", Kind: credbroker.KindAI, Upstream: up.URL, Secret: secret,
+		Policy: credbroker.KeyPolicy{Models: []string{"gpt-4o-mini"}},
+	}, false); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	h := c.Handler("")
+	w := doReq(h, "POST", "/api/creds", "admin", "apw", credsBody(t, map[string]any{
+		"op": "probe", "name": "cloud/instabox",
+	}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("probe status=%d body=%s", w.Code, w.Body.String())
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte(secret)) {
+		t.Fatal("dash probe response leaked the credential value")
+	}
+	var out struct {
+		OK             bool     `json:"ok"`
+		UpstreamStatus int      `json:"upstream_status"`
+		Models         []string `json:"models"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !out.OK || out.UpstreamStatus != http.StatusOK || len(out.Models) != 1 || out.Models[0] != "gpt-4o-mini" {
+		t.Fatalf("probe output = %+v body=%s", out, w.Body.String())
+	}
+}

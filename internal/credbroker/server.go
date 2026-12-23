@@ -277,6 +277,7 @@ func (s *Server) AdminHandler() http.Handler {
 		mux.HandleFunc("/v1/keystore/put", s.handleKeystorePut)
 		mux.HandleFunc("/v1/keystore/rotate", s.handleKeystoreRotate)
 		mux.HandleFunc("/v1/keystore/delete", s.handleKeystoreDelete)
+		mux.HandleFunc("/v1/keystore/probe", s.handleKeystoreProbe)
 	}
 	if s.Lease != nil {
 		// Stage6, explicit opt-in only. The admin plane stays a unix socket;

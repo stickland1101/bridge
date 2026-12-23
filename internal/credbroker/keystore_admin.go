@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -39,6 +42,20 @@ type keystoreRotateRequest struct {
 type keystoreDeleteRequest struct {
 	Actor string `json:"actor"`
 	Name  string `json:"name"`
+}
+
+type keystoreProbeRequest struct {
+	Name string `json:"name"`
+}
+
+// keystoreProbeResponse is metadata + the upstream model IDs. It never carries
+// the credential value, a fingerprint, or the upstream response body.
+type keystoreProbeResponse struct {
+	OK             bool     `json:"ok"`
+	Name           string   `json:"name"`
+	UpstreamStatus int      `json:"upstream_status,omitempty"`
+	Models         []string `json:"models,omitempty"`
+	Error          string   `json:"error,omitempty"`
 }
 
 func writeKeystoreJSON(w http.ResponseWriter, status int, v any) {
@@ -150,6 +167,106 @@ func (s *Server) handleKeystoreDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeKeystoreJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.Name})
+}
+
+// handleKeystoreProbe is a read-only reachability check for one AI entry: it
+// resolves the stored value inside the broker, calls the entry's own upstream
+// /v1/models, and returns only the model IDs. The target URL always comes from
+// the stored entry, never from the request, and redirects are not followed.
+func (s *Server) handleKeystoreProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeKeystoreJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		return
+	}
+	if s.Keys == nil {
+		writeKeystoreJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "keystore unavailable"})
+		return
+	}
+	var req keystoreProbeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeKeystoreJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		writeKeystoreJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "name required"})
+		return
+	}
+	entry, err := s.Keys.Get(req.Name)
+	if err != nil {
+		writeKeystoreJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": keystoreErrMessage(err)})
+		return
+	}
+	if strings.ToLower(strings.TrimSpace(entry.Kind)) != KindAI {
+		writeKeystoreJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "probe 只支持 ai 类型条目"})
+		return
+	}
+	upstream := strings.TrimSuffix(strings.TrimSpace(entry.Upstream), "/")
+	u, err := url.Parse(upstream)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		writeKeystoreJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "条目 upstream 必须是 http(s) URL"})
+		return
+	}
+	secret, err := s.Keys.ResolveEntrySecret(req.Name)
+	if err != nil {
+		writeKeystoreJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": keystoreErrMessage(err)})
+		return
+	}
+	out := keystoreProbeResponse{Name: req.Name}
+	preq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstream+"/v1/models", nil)
+	if err != nil {
+		writeKeystoreJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "upstream URL invalid"})
+		return
+	}
+	preq.Header.Set("Authorization", "Bearer "+secret)
+	preq.Header.Set("User-Agent", "cred-broker-keystore-probe")
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(preq)
+	if err != nil {
+		writeKeystoreJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "name": req.Name, "error": "upstream 不可达"})
+		return
+	}
+	defer resp.Body.Close()
+	out.UpstreamStatus = resp.StatusCode
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		out.Error = fmt.Sprintf("upstream 返回 %d", resp.StatusCode)
+		writeKeystoreJSON(w, http.StatusOK, out)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		out.Error = "读取 upstream 响应失败"
+		writeKeystoreJSON(w, http.StatusOK, out)
+		return
+	}
+	var doc struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		out.Error = "upstream 模型列表不可解析"
+		writeKeystoreJSON(w, http.StatusOK, out)
+		return
+	}
+	out.Models = make([]string, 0, len(doc.Data))
+	for _, m := range doc.Data {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		if len(entry.Policy.Models) > 0 && !matchAnyModel(entry.Policy.Models, id) {
+			continue
+		}
+		out.Models = append(out.Models, id)
+	}
+	out.OK = true
+	writeKeystoreJSON(w, http.StatusOK, out)
 }
 
 func keystoreErrMessage(err error) string {

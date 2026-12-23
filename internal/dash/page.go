@@ -4487,6 +4487,7 @@ body.modal-open .content{overflow:hidden}
         '<td>'+esc(e.expires_at||'—')+rot+'</td>'+
         '<td class="tl-muted" style="max-width:280px;word-break:break-all">'+esc(pol.join(' · ')||'—')+'</td>'+
         '<td><button class="btn" type="button" data-cred-pick="'+esc(e.name)+'">选中</button> '+
+            '<button class="btn" type="button" data-cred-probe="'+esc(e.name)+'">探测</button> '+
             '<button class="btn" type="button" data-cred-del="'+esc(e.name)+'">删除</button></td>'+
       '</tr>';
     }).join('');
@@ -4534,7 +4535,7 @@ body.modal-open .content{overflow:hidden}
     if(kind==='api') b.hosts=scope; else b.repos=scope;
     var rd=parseInt(($('#credRotateDays')&&$('#credRotateDays').value)||'0',10);
     b.rotate_after_days=isNaN(rd)?0:rd;
-    if(op!=='delete') b.secret=($('#credSecret')&&$('#credSecret').value)||'';
+    if(op==='import'||op==='update'||op==='rotate') b.secret=($('#credSecret')&&$('#credSecret').value)||'';
     return b;
   }
   function credClearSecret(){
@@ -4580,6 +4581,19 @@ body.modal-open .content{overflow:hidden}
       var nm=pick.getAttribute('data-cred-pick');
       var n=$('#credName'); if(n) n.value=nm;
       credNotice('已选中 '+nm+'（填入新值后可轮换）','success');
+      return;
+    }
+    var probe=e.target.closest('[data-cred-probe]');
+    if(probe){
+      var pname=probe.getAttribute('data-cred-probe');
+      probe.disabled=true;
+      postDash('api/creds',{op:'probe',name:pname}).then(function(r){return r.json()}).then(function(v){
+        probe.disabled=false;
+        if(v&&v.ok){
+          var ms=(v.models||[]).join(', ');
+          credNotice('探测 '+pname+'：HTTP '+(v.upstream_status||'?')+(ms?(' · '+ms):' · 无可用模型'),'success');
+        } else credNotice((v&&v.error)||'探测失败','danger');
+      }).catch(function(err){ probe.disabled=false; credNotice('请求失败：'+(err&&err.message?err.message:err),'danger'); });
       return;
     }
     var del=e.target.closest('[data-cred-del]');
