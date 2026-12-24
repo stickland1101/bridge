@@ -78,22 +78,22 @@ type WorkspaceManifest struct {
 	Hash     string                   `json:"hash"`
 }
 
-// BuildWorkspaceManifest 按 TarGz 的口径扫描 dir，生成清单。
+// walkWorkspaceEntries 是 manifest 与 inventory 共用的工作区遍历：
+// 与 TarGz 相同的排除口径（SkipDirs + systemd-private-* + 根 .gitignore +
+// 软链/非常规文件跳过 + MaxFileSize），回调只收到通过过滤的常规文件。
 //
-// 与 TarGz 一样：不可读文件、软链/非常规文件、systemd-private-* 目录逐条
-// 跳过并计数（Options.SkipStats/Logf），保证清单与实际可打包内容一致；
-// 只有根目录不可用等整体性错误才返回 error。
-func BuildWorkspaceManifest(dir string, opt Options) (*WorkspaceManifest, error) {
+// 目录本身仍按历史行为计入 nonregular 跳过统计（回调不会收到目录）；
+// 不可读条目逐条跳过并计数，绝不因为 /tmp 下别人的 0600 文件 abort 整次扫描。
+func walkWorkspaceEntries(dir string, opt Options, fn func(p, rel string, info os.FileInfo) error) error {
 	fi, err := os.Stat(dir)
 	if err != nil {
-		return nil, fmt.Errorf("archive: 扫描工作区 %s: %w", dir, err)
+		return fmt.Errorf("archive: 扫描工作区 %s: %w", dir, err)
 	}
 	if !fi.IsDir() {
-		return nil, fmt.Errorf("archive: 工作区不是目录: %s", dir)
+		return fmt.Errorf("archive: 工作区不是目录: %s", dir)
 	}
 	gi := LoadGitignore(dir)
-	entries := make([]WorkspaceManifestEntry, 0, 256)
-	walkErr := filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+	return filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			opt.skip("unreadable", p, err)
 			return nil
@@ -132,6 +132,18 @@ func BuildWorkspaceManifest(dir string, opt Options) (*WorkspaceManifest, error)
 		if opt.MaxFileSize > 0 && info.Size() > opt.MaxFileSize {
 			return nil
 		}
+		return fn(p, rel, info)
+	})
+}
+
+// BuildWorkspaceManifest 按 TarGz 的口径扫描 dir，生成清单。
+//
+// 与 TarGz 一样：不可读文件、软链/非常规文件、systemd-private-* 目录逐条
+// 跳过并计数（Options.SkipStats/Logf），保证清单与实际可打包内容一致；
+// 只有根目录不可用等整体性错误才返回 error。
+func BuildWorkspaceManifest(dir string, opt Options) (*WorkspaceManifest, error) {
+	entries := make([]WorkspaceManifestEntry, 0, 256)
+	walkErr := walkWorkspaceEntries(dir, opt, func(p, rel string, info os.FileInfo) error {
 		sum, err := hashFileSHA256With(p, opt.open)
 		if err != nil {
 			opt.skip("unreadable", p, err)

@@ -1691,6 +1691,14 @@ func (r *acpRunner) teardownExhausted(c *client.Client, attempted bool) {
 // 新租约通常是空的，必须先看清单：已经一致就跳过（大工作区不必每迁一次
 // 重推一遍），不一致/缺失/读不到就推。
 func (r *acpRunner) forcePushWorkspace(ctx context.Context, c *client.Client) error {
+	mode, err := r.workspacePushMode()
+	if err != nil {
+		return err
+	}
+	if mode == workspacePushModeOff {
+		r.logWorkspacePushModeEvent(mode, "migration", r.cfg.localCwd, r.cfg.remoteCwd, "")
+		return nil
+	}
 	if need, _, _, err := workspaceNeedsSync(ctx, c, r.cfg.localCwd, r.cfg.remoteCwd); err == nil && !need {
 		r.logf("MIGRATE-WORKSPACE-SKIP trace=%s（目标工作区清单已一致）", r.cfg.trace)
 		return nil
@@ -1708,8 +1716,12 @@ func (r *acpRunner) forcePushWorkspace(ctx context.Context, c *client.Client) er
 	}
 	sctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	if _, err := c.PushDirStream(sctx, r.cfg.localCwd, r.cfg.remoteCwd, max); err != nil {
+	_, transferred, err := r.pushWorkspaceWithMode(sctx, c, "migration", r.cfg.localCwd, r.cfg.remoteCwd, max)
+	if err != nil {
 		return err
+	}
+	if !transferred {
+		return nil
 	}
 	if err := publishWorkspaceManifest(ctx, c, r.cfg.remoteCwd, local); err != nil {
 		return err
