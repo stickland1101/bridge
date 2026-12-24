@@ -544,7 +544,16 @@ func (r *shimRun) prepareBackend(c *client.Client, b client.Backend) (client.Hea
 	sessionsDir := remoteSessionsDir(h)
 	// 远端（沙箱/临时磁盘）工作目录可能为空，先探测再按需推送，
 	// 避免每次都白传几十 MB。
+	// BRIDGE_PUSH_SHADOW 为真（1/true/yes/on）时：只写 manifest sidecar，不造 tar、
+	// 不调用 PushDirStream，避免全量目录外送导致 443 外送 TX 尖峰。
 	if r.cfg.AutoPush {
+		if isPushShadow := strings.EqualFold(envOr("BRIDGE_PUSH_SHADOW", ""), "1") ||
+			strings.EqualFold(envOr("BRIDGE_PUSH_SHADOW", ""), "true") ||
+			strings.EqualFold(envOr("BRIDGE_PUSH_SHADOW", ""), "yes") ||
+			strings.EqualFold(envOr("BRIDGE_PUSH_SHADOW", ""), "on"); isPushShadow {
+			r.logf.Printf("AUTOPUSH-SHADOW-SKIP push-shadow enabled, skip full push cwd=%s", r.cwd)
+			return h, sessionsDir, false
+		}
 		pushStart := time.Now()
 		if st, serr := c.Stat(r.ctx, r.remoteCwd); serr != nil {
 			r.logf.Printf("AUTOPUSH-SKIP backend=%s stat_err=%v", b.Name, serr)
