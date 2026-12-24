@@ -226,6 +226,25 @@ func isBinarySnapshotExt(base string) bool {
 	return false
 }
 
+// isBridgeSelfSnapshotPath 识别控制面自身在工作区里生成的自引用目录/文件：
+// 这类路径若被周期快照递归收录，会把上一轮恢复/保留产物重新抓回，
+// 形成 .bridge-preserve -> 快照 -> .bridge-preserve 的自我膨胀。
+// 只排除 bridge 自身的产物，不碰用户文件。
+func isBridgeSelfSnapshotPath(rel string) bool {
+	rel = strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "./")
+	if rel == "" {
+		return false
+	}
+	parts := strings.SplitN(rel, "/", 2)
+	switch parts[0] {
+	case ".bridge-preserve":
+		return true
+	case ".bridge-workspace-manifest.json":
+		return true
+	}
+	return false
+}
+
 // classifySnapshotPath 返回跳过原因；空串表示可以抓内容（仍需过二进制检测）。
 func classifySnapshotPath(rel string, size int64) string {
 	rel = strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "./")
@@ -273,10 +292,10 @@ cd "$1" 2>/dev/null || exit 3
 echo "@HEAD"; git rev-parse HEAD 2>/dev/null
 echo "@BRANCH"; git rev-parse --abbrev-ref HEAD 2>/dev/null
 echo "@GITDIR"; git rev-parse --absolute-git-dir 2>/dev/null
-echo "@STATUS"; git status --porcelain=v1 --untracked-files=normal 2>/dev/null
-echo "@UNTRACKED"; git ls-files --others --exclude-standard 2>/dev/null
+echo "@STATUS"; git status --porcelain=v1 --untracked-files=normal -- . ':(exclude).bridge-preserve' ':(exclude).bridge-preserve/**' ':(exclude).bridge-workspace-manifest.json' 2>/dev/null
+echo "@UNTRACKED"; git ls-files --others --exclude-standard -- . ':(exclude).bridge-preserve' ':(exclude).bridge-preserve/**' ':(exclude).bridge-workspace-manifest.json' 2>/dev/null
 echo "@UNTRACKED_SIZES"
-git ls-files --others --exclude-standard 2>/dev/null | while IFS= read -r f; do
+git ls-files --others --exclude-standard -- . ':(exclude).bridge-preserve' ':(exclude).bridge-preserve/**' ':(exclude).bridge-workspace-manifest.json' 2>/dev/null | while IFS= read -r f; do
   [ -n "$f" ] || continue
   sz=$(stat -c %s -- "$f" 2>/dev/null || wc -c < "$f" 2>/dev/null || echo 0)
   printf '%s\t%s\n' "$sz" "$f"
@@ -420,6 +439,9 @@ func captureRemoteRepoSnapshot(ctx context.Context, ex snapshotExecer, repoPath 
 	// 已跟踪改动：先按排除清单/二进制/大文件筛选，再只对允许路径拿 diff。
 	var diffPaths []string
 	for _, p := range meta.Tracked {
+		if isBridgeSelfSnapshotPath(p) {
+			continue
+		}
 		sz := meta.TrackedSz[p]
 		if reason := classifySnapshotPath(p, sz); reason != "" {
 			repo.Skipped = append(repo.Skipped, snapshotSkipped{Path: p, Reason: reason, Size: sz})
@@ -465,6 +487,9 @@ printf '\n@ENDDIFF\n'`
 			repo.UntrackedTruncated = true
 			repo.Skipped = append(repo.Skipped, snapshotSkipped{Path: "*", Reason: "untracked_list_truncated_at_512"})
 			break
+		}
+		if isBridgeSelfSnapshotPath(p) {
+			continue
 		}
 		repo.Untracked = append(repo.Untracked, p)
 		sz := meta.UntrackedSz[p]
@@ -927,6 +952,20 @@ func writeDedupZstdGitSnapshot(dir, trace, sid string, snap *gitSnapshot) (snaps
 	stats.RawBytes = int64(len(payload))
 	histDir := filepath.Join(dir, sessionSnapshotHistoryKey(trace, sid))
 	objPath := snapshotObjectPath(histDir, ref)
+	latest := filepath.Join(dir, snapshotFileKey(trace, sid)+".json")
+	// 工作区指纹未变：ref 相同且对象已存在时，连引用文件都不重写（零写入）。
+	if raw, rerr := os.ReadFile(latest); rerr == nil {
+		if oldRef, ok := parseSnapshotRef(raw); ok && oldRef.Ref == ref {
+			if info, serr := os.Stat(objPath); serr == nil {
+				stats.DedupHit = true
+				stats.ZstdBytes = info.Size()
+				if oldRef.StoredBytes > 0 {
+					stats.ZstdBytes = oldRef.StoredBytes
+				}
+				return stats, nil
+			}
+		}
+	}
 	var stored int64
 	if info, statErr := os.Stat(objPath); statErr == nil {
 		stats.DedupHit = true
@@ -952,7 +991,6 @@ func writeDedupZstdGitSnapshot(dir, trace, sid string, snap *gitSnapshot) (snaps
 		return stats, err
 	}
 	line := append(refData, '\n')
-	latest := filepath.Join(dir, snapshotFileKey(trace, sid)+".json")
 	if err := writeJSONAtomic(latest, line); err != nil {
 		return stats, err
 	}
@@ -1466,3 +1504,73 @@ func restoreGitSnapshotIsolation(ctx context.Context, tgt isoTarget, snap *gitSn
 	res.Note = strings.Join(parts, "；")
 	return res, firstErr
 }
+
+// sessionGitSnapshotFlipPrereqSelfCheck 是 flag 翻转前的可执行自检：
+// 1) 读端兼容：v2 明文与 v3 引用都能被 latestControlPlaneSnapshot 读回；
+// 2) 对象回收：pruneSnapshotObjects 会删除未被引用的对象、保留被引用对象；
+// 3) 恢复路径：v3 对象必须能被真实 zstd 解码并读回快照。
+// 任一失败返回非 nil 错误。flag 默认值本函数不修改。
+func sessionGitSnapshotFlipPrereqSelfCheck() error {
+	home, err := os.MkdirTemp("", "session-git-selfcheck-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(home)
+	prevHome := os.Getenv("HOME")
+	prevMode := os.Getenv("BRIDGE_SESSION_GIT_SNAPSHOT_DEDUP_ZSTD")
+	os.Setenv("HOME", home)
+	os.Unsetenv("BRIDGE_SESSION_GIT_SNAPSHOT_DEDUP_ZSTD")
+	defer func() {
+		os.Setenv("HOME", prevHome)
+		if prevMode == "" {
+			os.Unsetenv("BRIDGE_SESSION_GIT_SNAPSHOT_DEDUP_ZSTD")
+		} else {
+			os.Setenv("BRIDGE_SESSION_GIT_SNAPSHOT_DEDUP_ZSTD", prevMode)
+		}
+	}()
+
+	traceV2, sidV2 := "tr-selfcheck-v2", "sid-selfcheck-v2"
+	writeGitSnapshot(traceV2, sidV2, &gitSnapshot{Head: "v2head", At: 1700000010})
+	loadedV2, _ := latestControlPlaneSnapshot(traceV2, sidV2)
+	if loadedV2 == nil || loadedV2.Head != "v2head" {
+		return fmt.Errorf("read-compat v2 failed")
+	}
+
+	os.Setenv("BRIDGE_SESSION_GIT_SNAPSHOT_DEDUP_ZSTD", "on")
+	traceV3, sidV3 := "tr-selfcheck-v3", "sid-selfcheck-v3"
+	snap := &gitSnapshot{Head: "v3head", Diff: "diff", At: 1700000011}
+	writeGitSnapshot(traceV3, sidV3, snap)
+	loadedV3, _ := latestControlPlaneSnapshot(traceV3, sidV3)
+	if loadedV3 == nil || loadedV3.Head != "v3head" || loadedV3.Diff != "diff" {
+		return fmt.Errorf("read-compat v3 failed")
+	}
+
+	root, err := sessionGitDirPath()
+	if err != nil {
+		return err
+	}
+	histDir := filepath.Join(root, sidV3)
+	objectsDir := filepath.Join(histDir, "objects")
+	if err := os.MkdirAll(objectsDir, 0o700); err != nil {
+		return err
+	}
+	orphan := filepath.Join(objectsDir, "0000000000000000000000000000000000000000000000000000000000000000.json.zst")
+	if err := os.WriteFile(orphan, []byte{0x28, 0xb5, 0x2f, 0xfd}, 0o600); err != nil {
+		return err
+	}
+	latestPath := filepath.Join(root, traceV3+".json")
+	pruneSnapshotObjects(histDir, latestPath)
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		return fmt.Errorf("object-recovery: orphan not removed")
+	}
+	// referenced object must remain decodable via latestControlPlaneSnapshot
+	loadedAgain, _ := latestControlPlaneSnapshot(traceV3, sidV3)
+	if loadedAgain == nil || loadedAgain.Head != "v3head" {
+		return fmt.Errorf("restore-path decode failed")
+	}
+	return nil
+}
+
+// 兼容别名：不同命名习惯的调用方都能触发同一自检。
+func CheckSessionGitSnapshotFlipPrereqs() error    { return sessionGitSnapshotFlipPrereqSelfCheck() }
+func SessionGitSnapshotFlipPrereqSelfCheck() error { return sessionGitSnapshotFlipPrereqSelfCheck() }
