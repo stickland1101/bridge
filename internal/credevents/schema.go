@@ -48,7 +48,7 @@ const (
 	// track their own applied migrations in cred_schema_migrations so two
 	// independent domain packages can migrate the same physical file without
 	// fighting over one integer.
-	CredSchemaVersion = 4
+	CredSchemaVersion = 5
 
 	sqliteBusyTimeoutMS = 5000
 	sqliteReadBusyTOMS  = 2000
@@ -188,6 +188,7 @@ func sqliteDSN(path string, readOnly bool) string {
 		q.Add("_pragma", "foreign_keys(1)")
 		q.Add("_pragma", "cache_size(-4096)")
 		q.Add("_pragma", "mmap_size(0)")
+		q.Add("_pragma", "auto_vacuum(INCREMENTAL)")
 		q.Set("_txlock", "immediate")
 	}
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: q.Encode()}
@@ -410,6 +411,17 @@ ALTER TABLE cred_events ADD COLUMN bytes_in INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE cred_events ADD COLUMN bytes_out INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_cred_events_event_repo ON cred_events(event, repo, ts);
 CREATE INDEX IF NOT EXISTS idx_cred_events_event_lane ON cred_events(event, lane_id, ts);
+`,
+	},
+	{
+		// v5: drop prefix-redundant indexes. idx_cred_events_repo is covered by
+		// idx_cred_events_repo_ref (repo, ref, ts); idx_cred_events_lane is covered
+		// by idx_cred_events_lane_decision (lane_id, decision, ts).
+		Version: 5,
+		Name:    "cred_events_drop_redundant_indexes",
+		SQL: `
+DROP INDEX IF EXISTS idx_cred_events_repo;
+DROP INDEX IF EXISTS idx_cred_events_lane;
 `,
 	},
 }

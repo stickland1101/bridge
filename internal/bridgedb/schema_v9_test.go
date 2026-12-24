@@ -124,6 +124,7 @@ func TestSchemaV9MigrationAndRollbackOrder(t *testing.T) {
 		`DELETE FROM schema_migrations WHERE name='20261221214736_pipeline_tables'`,
 		`DROP TABLE lane_events`,
 		`DELETE FROM schema_migrations WHERE version=13`,
+		`DELETE FROM schema_migrations WHERE name='20261224105959_lane_events_agg'`,
 		`DROP TABLE dynconc_metrics`,
 		`DROP TABLE dynconc_ticks`,
 		`DROP TABLE dynconc_state`,

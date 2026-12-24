@@ -63,7 +63,7 @@ func TestQueryEventsRefLaneRepoDecisionTimeFilters(t *testing.T) {
 		t.Fatal("until<since accepted")
 	}
 	// v2 migration index exists and schema version advanced.
-	if h := st.Health(ctx); h["cred_schema_version"] != int64(CredSchemaVersion) || CredSchemaVersion != 4 {
+	if h := st.Health(ctx); h["cred_schema_version"] != int64(CredSchemaVersion) || CredSchemaVersion != 5 {
 		t.Fatalf("schema version = %+v (const %d)", h, CredSchemaVersion)
 	}
 	var idxName string
