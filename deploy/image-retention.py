@@ -38,7 +38,7 @@ import time
 
 GIB = 1 << 30
 DEFAULT_REPO_PREFIX = "bridge-"
-DEFAULT_KEEP_ROLLBACKS = 2
+DEFAULT_KEEP_ROLLBACKS = 1
 ENV_DISABLED = "BRIDGE_IMAGE_RETENTION_DISABLED"
 ENV_PREFIX = "BRIDGE_IMAGE_RETENTION_REPO_PREFIX"
 ENV_KEEP = "BRIDGE_IMAGE_RETENTION_KEEP_ROLLBACKS"
@@ -315,8 +315,75 @@ def collect_docker_inventory():
             "running_images": running, "images": records}, ""
 
 
+
+
+def _all_container_ids():
+    """Return (ids_list_or_None, error). Tries truncated variants."""
+    for cmd in (["docker", "ps", "-a", "-q", "--no-trunc"],
+                ["docker", "ps", "-a", "-q"]):
+        rc, out, err = _run(cmd)
+        if rc == 0:
+            ids = sorted({line.strip() for line in out.splitlines()
+                          if line.strip()})
+            return ids, ""
+    return None, (err.strip()[:200] if err else "docker-ps-a-failed")
+
+
+def _running_container_ids():
+    for cmd in (["docker", "ps", "-q", "--no-trunc"],
+                ["docker", "ps", "-q"]):
+        rc, out, err = _run(cmd)
+        if rc == 0:
+            return {line.strip() for line in out.splitlines() if line.strip()}
+    return set()
+
+
+def _container_image_map(cids):
+    """Map container id -> image id for given container ids."""
+    if not cids:
+        return {}
+    rc, out, err = _run(["docker", "inspect", "--format", "{{.Image}}"] + list(cids),
+                        timeout=120)
+    if rc == 0:
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        if len(lines) == len(cids):
+            return dict(zip(cids, lines))
+    # Fallback: inspect one by one.
+    result = {}
+    for cid in cids:
+        rc, out, err = _run(["docker", "inspect", "--format", "{{.Image}}", cid],
+                            timeout=60)
+        if rc == 0:
+            line = out.strip().splitlines()
+            if line:
+                result[cid] = line[-1].strip()
+    return result
+
+
+def _exited_containers_for_image(iid):
+    all_ids, err = _all_container_ids()
+    if all_ids is None:
+        return None, err
+    running = _running_container_ids()
+    exited = [cid for cid in all_ids if cid not in running]
+    image_map = _container_image_map(exited)
+    return [cid for cid in exited if image_map.get(cid) == iid], ""
+
+
+def _rm_container(cid):
+    for cmd in (["docker", "rm", "-f", cid],
+                ["docker", "rm", cid]):
+        rc, _, _ = _run(cmd, timeout=120)
+        if rc == 0:
+            return True
+    return False
+
 def run_docker_prune(candidates, repo_prefix, out):
-    """Prune candidates in live mode after a fresh running-image probe."""
+    """Prune candidates in live mode after a fresh running-image probe.
+
+    Exited containers referencing an old image are removed first, otherwise
+    ``docker image rm`` refuses the image and nothing is reclaimed.
+    """
     if not candidates:
         return 0, 0
     fresh, err = collect_docker_inventory()
@@ -331,6 +398,19 @@ def run_docker_prune(candidates, repo_prefix, out):
         if iid in running_now:
             out("skip-running-race image=%s repo=%s" % (iid, cand["repo"]))
             continue
+        exited, cerr = _exited_containers_for_image(iid)
+        if exited is None:
+            out("exited-probe-skipped image=%s repo=%s error=%s"
+                % (iid, cand["repo"], cerr))
+        else:
+            for cid in exited:
+                if _rm_container(cid):
+                    out("deleted container=%s image=%s repo=%s"
+                        % (cid, iid, cand["repo"]))
+                else:
+                    rc = 3
+                    out("delete-container-failed container=%s image=%s repo=%s"
+                        % (cid, iid, cand["repo"]))
         rc_rm, rm_out, rm_err = _run(["docker", "image", "rm", iid],
                                      timeout=120)
         if rc_rm == 0:
@@ -373,7 +453,7 @@ def main(argv=None, out=print):
         except ValueError:
             warnings.append("config-warning: keep_rollbacks=%r invalid; using %d"
                             % (raw_keep, DEFAULT_KEEP_ROLLBACKS))
-    if keep_rollbacks < 2 or keep_rollbacks > 100:
+    if keep_rollbacks < 1 or keep_rollbacks > 100:
         warnings.append("config-warning: keep_rollbacks=%r out of range [2,100]; "
                         "using %d" % (raw_keep, DEFAULT_KEEP_ROLLBACKS))
         keep_rollbacks = DEFAULT_KEEP_ROLLBACKS

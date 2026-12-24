@@ -340,7 +340,10 @@ def run_sync(args: argparse.Namespace) -> int:
                     backup_run_dir = new_backup_run_dir(backup_root)
                 backup_path = backup_run_dir / rel
                 backup_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, backup_path)
+                try:
+                    os.link(target, backup_path)
+                except OSError:
+                    shutil.copy2(target, backup_path)
                 if sha256_file(backup_path) != old_sha or file_size(backup_path) != old_size:
                     raise SyncError("备份校验失败: %s" % backup_path)
                 backup_at = utc_now()

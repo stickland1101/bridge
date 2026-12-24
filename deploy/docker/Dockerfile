@@ -70,6 +70,25 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
         -trimpath -ldflags "-s -w" \
         -o /out/acp-remote ./cmd/acp-remote
 
+# ---------- agent runtime：acpbun（VERSION-free 共享层）----------
+# claude-agent-acp + claude CLI 只在这里下载/校验一次。executor 与 control 都用
+# COPY --from=acpbun 取同一份，control 不再依赖整个 executor 阶段。
+# 本阶段不含 ARG VERSION / VERSION-bearing LABEL，跨 release 复用。
+FROM alpine:3.22 AS acpbun
+RUN apk add --no-cache ca-certificates curl
+ARG CLAUDE_AGENT_ACP_VERSION=0.109.1
+ARG CLAUDE_AGENT_ACP_SHA256=e6928844daee05acadb941e2601fe6dcef11b63e0b2db6a4a60268b176b6ac70
+RUN mkdir -p /opt/bridge/acp-bun \
+    && cd /tmp \
+    && curl -fsSL -o claude-agent-acp.tar.gz "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v${CLAUDE_AGENT_ACP_VERSION}/claude-agent-acp-linux-x86_64.tar.gz" \
+    && echo "${CLAUDE_AGENT_ACP_SHA256}  claude-agent-acp.tar.gz" | sha256sum -c - \
+    && tar -xzf claude-agent-acp.tar.gz -C /opt/bridge/acp-bun \
+    && chmod 0755 /opt/bridge/acp-bun/claude-agent-acp /opt/bridge/acp-bun/claude \
+    && rm -f claude-agent-acp.tar.gz \
+    && test -x /opt/bridge/acp-bun/claude-agent-acp \
+    && test -x /opt/bridge/acp-bun/claude \
+    && chmod -R a+rX /opt/bridge/acp-bun
+
 # ---------- 分发端：relay ----------
 FROM alpine:3.22 AS relay
 ARG VERSION=dev
@@ -158,15 +177,8 @@ RUN chmod 0755 /usr/local/bin/bridge /usr/local/bin/entrypoint /usr/local/bin/he
 # 路径 /opt/bridge/*：需同步把 BRIDGE_ROOTS 加上 /opt/bridge（executor.env），
 # 否则 bridge 后端会以 403 拒绝该 adapter 路径。
 # pi CLI（/usr/local/bin/pi）仍由宿主挂载提供（与 node/python 同属 agent 运行时）。
-ARG CLAUDE_AGENT_ACP_VERSION=0.109.1
-ARG CLAUDE_AGENT_ACP_SHA256=e6928844daee05acadb941e2601fe6dcef11b63e0b2db6a4a60268b176b6ac70
-RUN mkdir -p /opt/bridge/acp-bun /opt/bridge/pi-acp-pkg \
+RUN mkdir -p /opt/bridge/pi-acp-pkg \
     && cd /tmp \
-    && curl -fsSL -o claude-agent-acp.tar.gz "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v${CLAUDE_AGENT_ACP_VERSION}/claude-agent-acp-linux-x64.tar.gz" \
-    && echo "${CLAUDE_AGENT_ACP_SHA256}  claude-agent-acp.tar.gz" | sha256sum -c - \
-    && tar -xzf claude-agent-acp.tar.gz -C /opt/bridge/acp-bun \
-    && chmod 0755 /opt/bridge/acp-bun/claude-agent-acp /opt/bridge/acp-bun/claude \
-    && rm -f claude-agent-acp.tar.gz \
     && npm install --prefix /tmp/pi-acp-install --no-audit --no-fund "pi-acp@0.0.35" \
     && cp -r /tmp/pi-acp-install/node_modules/pi-acp/. /opt/bridge/pi-acp-pkg/ \
     && mkdir -p /opt/bridge/pi-acp-pkg/node_modules \
@@ -195,6 +207,9 @@ RUN echo "${PI_ACP_PATCHED_DIST_SHA256}  /opt/bridge/pi-acp-pkg/dist/index.js" |
     && node --check /opt/bridge/pi-acp-pkg/dist/index.js \
     && chmod 0755 /opt/bridge/pi-acp-pkg/dist/index.js \
     && chmod -R a+rX /opt/bridge/pi-acp-pkg
+
+# claude-agent-acp 来自专用 VERSION-free 阶段，与 control 共享同一层。
+COPY --from=acpbun /opt/bridge/acp-bun /opt/bridge/acp-bun
 
 # opencode CLI v2.3.0 (anomalyco/opencode)：opencode-remote 的 adapter。
 # 烘在 /opt/bridge/opencode；/work 是宿主 bind mount，会遮住镜像里 /work 下
@@ -347,7 +362,7 @@ COPY --from=build /out/acp-remote /usr/local/bin/acp-remote
 # /lib64/ld-linux-x86-64.so.2），Alpine/musl 镜像自身跑不起来；运行时依赖由
 # compose.control.yml 的 a2a-server 挂宿主 /lib64、/lib/x86_64-linux-gnu、
 # /etc/ld.so.cache 提供（与 mcp-relay 跑 glibc 版 codeg-mcp 同一做法）。
-COPY --from=executor /opt/bridge/acp-bun /opt/bridge/acp-bun
+COPY --from=acpbun /opt/bridge/acp-bun /opt/bridge/acp-bun
 COPY deploy/codeg-mcp-relay.py /usr/local/bin/codeg-mcp-relay
 COPY deploy/claude-transcript-sync.py /usr/local/bin/claude-transcript-sync
 # 保留非 Compose 的默认 aggregator 副本及其构建期校验。Compose 的 mcp-relay

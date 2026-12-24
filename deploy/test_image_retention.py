@@ -70,15 +70,14 @@ class ImageRetentionTest(unittest.TestCase):
         self.assertEqual(rc, 0, text)
         self.assertIn("keep-live image=sha256:live repo=bridge-control", text)
         self.assertIn("keep-rollback image=sha256:r1", text)
-        self.assertIn("keep-rollback image=sha256:r2", text)
         self.assertIn("would-delete image=sha256:old1", text)
         self.assertIn("would-delete image=sha256:old2", text)
         self.assertIn("keep-unmanaged image=sha256:other repo=nginx", text)
         self.assertNotIn("would-delete image=sha256:r1", text)
         self.assertNotIn("would-delete image=sha256:live", text)
         self.assertIn("summary mode=dry-run disabled=false managed_groups=1 "
-                      "kept_live=1 kept_rollbacks=2 kept_tied=0 candidates=2 "
-                      "deleted=0 skipped_groups=0 unmanaged=1 keep_rollbacks=2",
+                      "kept_live=1 kept_rollbacks=1 kept_tied=0 candidates=3 "
+                      "deleted=0 skipped_groups=0 unmanaged=1 keep_rollbacks=1",
                       text)
         # inventory mode never writes anything
         self.assertEqual(sorted(os.listdir(self.tmp)), ["inventory.json"])
@@ -114,7 +113,7 @@ class ImageRetentionTest(unittest.TestCase):
             ],
         }
         inv = self.write_inventory(doc)
-        rc, text = self.run_main("--inventory", inv)
+        rc, text = self.run_main("--inventory", inv, "--keep-rollbacks", "2")
         self.assertEqual(rc, 0, text)
         self.assertIn("keep-tied image=sha256:tie repo=bridge-a", text)
         self.assertIn("would-delete image=sha256:older repo=bridge-a", text)
@@ -176,7 +175,7 @@ else:
             fh.write(script)
         os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
         os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
-        rc, text = self.run_main("--apply")
+        rc, text = self.run_main("--keep-rollbacks", "2", "--apply")
         self.assertEqual(rc, 0, text)
         self.assertIn("deleted image=sha256:old1", text)
         self.assertNotIn("deleted image=sha256:live", text)
