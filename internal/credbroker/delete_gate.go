@@ -55,7 +55,14 @@ func parseDeleteGateMode(raw string) (deleteGateMode, bool) {
 func deleteGateModeFromEnv(getenv func(string) string) deleteGateMode {
 	mode, ok := parseDeleteGateMode(getenv(EnvBranchDeleteGate))
 	if !ok {
-		return deleteGateModeShadow
+		mode = deleteGateModeShadow
+	}
+	// An armed true-delete switch never bypasses the six-gate protection:
+	// it forces the gate into enforce mode even when the env is left in
+	// shadow/off. A typo or unset env can never turn a real delete into a
+	// shadow pass.
+	if branchDeleteTrueSwitchOn(getenv) {
+		return deleteGateModeEnforce
 	}
 	return mode
 }

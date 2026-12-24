@@ -666,7 +666,9 @@ func (d *DeleteMerged) serve(w http.ResponseWriter, r *http.Request, propose boo
 
 	// The true switch is the second, independent lock on the true-delete
 	// (enforce) path. The full gate verdict was still evaluated and audited
-	// above; in enforce mode an unarmed switch refuses the mutation.
+	// above; in enforce mode an unarmed switch refuses the mutation. An
+	// armed switch additionally forces the six-gate into enforce mode (see
+	// deleteGateModeFromEnv) so it can never bypass PR/in-flight protection.
 	if deleteGateModeFromEnv(d.getenv) == deleteGateModeEnforce && !branchDeleteTrueSwitchOn(d.getenv) {
 		st.result = "not-deleted"
 		st.reason = "true-switch-off"
