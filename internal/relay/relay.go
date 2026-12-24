@@ -138,6 +138,14 @@ type Config struct {
 	// Provider 是本组厂商名（组内策略 provider 一致时由 relaygroups 填），
 	// 仅用于生命周期日志 schema 的 provider 字段；为空不影响路由。
 	Provider string
+	// ZstdMode is the relay data-plane codec state. Accepts "off", "shadow", or "on".
+	// When empty, resolved from BRIDGE_RELAY_ZSTD env var (defaults to off, safe: no wire change).
+	ZstdMode string
+	// ZstdLevel is the zstd encoder level (1-22); <=0 means env default (3).
+	ZstdLevel int
+	// ZstdPlainBelow is the first-write plaintext cutoff (bytes); streams smaller than this
+	// use plaintext. Set from BRIDGE_RELAY_ZSTD_PLAIN_BELOW env var.
+	ZstdPlainBelow int
 	// LifecycleLogf 接收一行结构化生命周期日志（单行 JSON，字段见
 	// logLifecycle）。为空时回落到 Logf（带前缀的多组模式请显式设置，
 	// 以便日志行保持纯 JSON 可解析）。旧的 Logf 文本行逐字保留。
@@ -357,6 +365,7 @@ type Reject struct {
 // Server 持有已注册的执行端并负责转发。
 type Server struct {
 	cfg     Config
+	wire *wireCounters
 	started time.Time
 	enabled atomic.Bool // 面板/控制文件可以停用一个 group；false 时拒绝新注册
 	// backendsReady 表示最近一次读取 BackendsSource 成功（空表也算；静态
@@ -1474,6 +1483,7 @@ func New(cfg Config) *Server {
 		b := make([]byte, cfg.CopyBufferSize)
 		return &b
 	}
+	s.wire = newWireCounters(resolveZstdMode(cfg))
 	s.seedDeadFromSink()
 	if cfg.BackendsSource == nil {
 		// 静态 -backend 列表本身就是完整真相源（空列表也算显式配置）。
