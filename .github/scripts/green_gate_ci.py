@@ -27,7 +27,7 @@ def changed_pkgs(base):
     return [p for p in pkgs if p != "./."]
 
 def changed_py_tests(base):
-    r = run(f"git diff --name-only {base}...HEAD -- 'test_*.py' '*_test.py'")
+    r = run(f"git diff --name-only {base}...HEAD -- ':(glob)**/test_*.py' ':(glob)**/*_test.py'")
     return [f for f in r["out"].splitlines() if f.endswith(".py")]
 
 def main():
