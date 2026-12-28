@@ -1,0 +1,15 @@
+name: diag549a
+on: {workflow_dispatch: {}}
+permissions: {contents: read}
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with: {go-version-file: go.mod, cache: true}
+      - run: go test -count=1 -cover ./internal/xplatform549a/ 2>&1 | tail -20
+      - run: go install github.com/go-gremlins/gremlins/cmd/gremlins@latest
+      - run: ~/go/bin/gremlins unleash --diff d469000b0823a7ec7f8be7ce12c56ae847fcd9a0 --timeout-coefficient 2 --threshold-efficacy 90.0 ./internal/xplatform549a/ || true
