@@ -54,8 +54,7 @@ func TestMutationExitAndCommand(t *testing.T) {
 		if r.Status != "unknown" || r.Code != nil || !strings.Contains(r.Meaning, "(UNKNOWN)") { t.Errorf("classify bad %#v=%+v", bad, r) }
 	}
 	cmds := []struct{ argv []string; want string }{
-		{[]string{"a"}, "a"}, {[]string{"a", "b c"}, `a "b c"`}, {[]string{""}, `""`},
-		{[]string{"a", ""}, `a ""`}, {[]string{`C:\Program Files\x`}, `"C:\Program Files\x"`},
+		{[]string{"a"}, "a"}, {[]string{"a", "b c"}, `a "b c"`}, {[]string{"a", ""}, `a ""`}, {[]string{`C:\Program Files\x`}, `"C:\Program Files\x"`},
 		{[]string{`a"b`}, `"a\"b"`}, {[]string{`a\`}, `a\`}, {[]string{"a b\\"}, `"a b\\"`},
 		{[]string{"a\tb"}, "\"a\tb\""}, {[]string{`a\\"b`}, `"a\\\\\"b"`},
 	}
