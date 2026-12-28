@@ -1,0 +1,30 @@
+{
+ "blob-cas": {
+  "owner": null,
+  "deadline": null
+ },
+ "dynconc": {
+  "owner": null,
+  "deadline": null
+ },
+ "auto-claim": {
+  "owner": null,
+  "deadline": null
+ },
+ "trunk-caller": {
+  "owner": null,
+  "deadline": null
+ },
+ "channel-health": {
+  "owner": null,
+  "deadline": null
+ },
+ "cred-direct": {
+  "owner": null,
+  "deadline": null
+ },
+ "retention": {
+  "owner": null,
+  "deadline": null
+ }
+}
