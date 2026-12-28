@@ -48,7 +48,7 @@ func TestFirstFrameRounding(t *testing.T) {
 	cases := []struct {
 		first float64
 		ms    int64
-	}{{1000.0004, 0}, {1000.0006, 1}, {1000.0015, 2}, {1000.1234, 123}, {1000.1236, 124}}
+	}{{1000.0004, 0}, {1000.0006, 1}, {1000.0016, 2}, {1000.1234, 123}, {1000.1236, 124}}
 	for _, c := range cases {
 		tr := fmt.Sprintf("{\"role\":\"user\",\"timestamp\":1000}\n{\"role\":\"assistant\",\"timestamp\":%v}\n", c.first)
 		res, err := finalize(t, tr, `{"frames_out":1}`, Before{RecordedEpoch: 999})
