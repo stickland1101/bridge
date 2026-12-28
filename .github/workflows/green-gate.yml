@@ -1,0 +1,42 @@
+# 绿门测试流水线 (2026-12-28 用户令: GitHub Actions 做测试, 不在本地验证)
+# build/vet/test 差分 + 属性 + 变异, 结果 artifact ci-envelope.json 供绿门读取签发.
+name: green-gate
+on:
+  push:
+    branches: ["feat/**", "ci/**", "fix/**"]
+  pull_request:
+    branches: [main, beta]
+  workflow_dispatch:
+    inputs:
+      base_sha: {description: "差分基线 SHA/ref", default: "origin/main"}
+      row_id: {description: "task-table 行 id", default: "ci"}
+      mutation_pkgs: {description: "变异包(逗号分隔,空=改动包)", default: ""}
+      mutation_threshold: {description: "变异分数门槛%", default: "90"}
+permissions: {contents: read}
+concurrency:
+  group: green-gate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  green-gate:
+    name: build/vet/test-diff/property/mutation
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: true}
+      - name: green gate (diff+property+mutation)
+        env:
+          BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha || '27983c8f5aeffe26c5f0819c4eae382e9a8bd89e' }}
+          ROW_ID: ${{ inputs.row_id || 'trunk-gate-11' }}
+          MUTATION_PKGS: ${{ inputs.mutation_pkgs || '' }}
+          MUTATION_THRESHOLD: ${{ inputs.mutation_threshold || '90' }}
+        run: python3 .github/scripts/green_gate_ci.py
+      - name: upload ci-envelope
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-envelope-${{ github.sha }}
+          path: ci-envelope.json
+          if-no-files-found: warn
