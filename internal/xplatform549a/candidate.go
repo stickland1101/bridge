@@ -8,6 +8,7 @@
 package xplatform549a
 
 import (
+	"strings"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -40,6 +41,9 @@ func strictInt(v any) (int64, bool) {
 		}
 		return int64(n), true
 	case json.Number:
+		if strings.HasPrefix(string(n), "-0") && len(string(n)) > 2 || string(n) == "-0" {
+			return 0, false
+		}
 		i, err := n.Int64()
 		return i, err == nil
 	default:
