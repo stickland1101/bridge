@@ -61,6 +61,13 @@ def changed_py_tests(base):
 def _gate(status, r):
     return {"status": status, "rc": r["rc"], "out": r["out"][-2000:]}
 
+def _skip_cover_cmd(script, enforce):
+    """skip-cover cmd: budget from SKIP_COVER_BUDGET (default 3, shadow window skips=0)."""
+    try: budget = int(os.environ.get("SKIP_COVER_BUDGET", "3"))
+    except ValueError: budget = 3
+    return (f"python3 {script} --diff /tmp/skip-cover.diff --skip-budget {budget}"
+            + (" --enforce" if enforce else ""))
+
 def skip_cover_gate(base):
     """tdd-rigor-3 caller: skip budget+diff cover on candidate diff. Shadow default; SKIP_COVER_ENFORCE=1 blocks."""
     script = Path("scripts/tdd-rigor-3-skip-cover/skip_cover.py")
@@ -69,10 +76,7 @@ def skip_cover_gate(base):
     diff = run(f"git diff {base}...HEAD")
     Path("/tmp/skip-cover.diff").write_text(diff["out"])
     enforce = os.environ.get("SKIP_COVER_ENFORCE") == "1"
-    try: budget = int(os.environ.get("SKIP_COVER_BUDGET", "3"))
-    except ValueError: budget = 3
-    r = run(f"python3 {script} --diff /tmp/skip-cover.diff --skip-budget {budget}"
-            + (" --enforce" if enforce else ""))
+    r = run(_skip_cover_cmd(script, enforce))
     return _gate("enforce" if enforce else "shadow", r)
 
 def main():
