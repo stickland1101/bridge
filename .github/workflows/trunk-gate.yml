@@ -81,6 +81,10 @@ jobs:
           # plan 不 fetch/push, token 不落盘.
           persist-credentials: false
 
+      - name: trunk-gate-11 drills (acceptance, if runner on main)
+        if: hashFiles('scripts/trunk-gate-11/runner.py') != ''
+        run: python3 scripts/trunk-gate-11/runner.py all
+
       - name: Validate candidates and build prefix matrix
         id: plan
         env:
