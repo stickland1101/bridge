@@ -8,10 +8,11 @@
 package xplatform549a
 
 import (
-	"strings"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
+	"strings"
 )
 
 // Shared strict-int predicate: only true integer types (and integral
@@ -98,12 +99,7 @@ func notAnObject(kind string, v any) string {
 }
 
 func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return slices.Sorted(maps.Keys(m))
 }
 
 func truthy(v any) bool {
