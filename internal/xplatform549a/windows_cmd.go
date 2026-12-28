@@ -158,6 +158,11 @@ func NormalizeWindowsPath(p string) (string, error) {
 		rest = m[2]
 	} else {
 		u := uncRe.FindStringSubmatch(p)
+		// UNC server/share are path segments too: fuzz found
+		// \\0\.. keeping a ".." share segment (owner2348).
+		if u[1] == ".." || u[1] == "." || u[2] == ".." || u[2] == "." {
+			return "", fmt.Errorf("path contains '..': %s", pyRepr(p))
+		}
 		root = "\\\\" + u[1] + "\\" + u[2] + "\\"
 		rest = u[3]
 	}
