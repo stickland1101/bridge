@@ -176,6 +176,14 @@ func syncDBReadAppliedMarker(path string, applied bool, reason string, now time.
 		if existing.Applied == applied && existing.Reason == reason {
 			return nil
 		}
+		// Only rollback and post-cutover freshness regression may clear an
+		// earned applied marker. An armed process whose evidence gate has
+		// not passed yet (evidence_* reasons, e.g. its own ledger path is
+		// unconfigured) must not clobber another writer's applied=true.
+		if existing.Applied && !applied && reason != "rollback_disabled" &&
+			!strings.HasPrefix(reason, "post_cutover_freshness_") {
+			return nil
+		}
 	case errors.Is(err, os.ErrNotExist):
 		if !applied {
 			return nil
