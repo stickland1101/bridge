@@ -30,6 +30,14 @@ def changed_py_tests(base):
     r = run(f"git diff --name-only {base}...HEAD -- ':(glob)**/test_*.py' ':(glob)**/*_test.py'")
     return [f for f in r["out"].splitlines() if f.endswith(".py")]
 
+def trunk_drills_gate():
+    """trunk-gate-11 caller: three drills (bad-image/bad-combination/revert) acceptance in gate."""
+    script = Path("scripts/trunk-gate-11/runner.py")
+    if not script.exists():
+        return {"status": "absent", "rc": 0, "out": ""}
+    r = run(f"python3 {script} all")
+    return {"status": "drills", "rc": r["rc"], "out": r["out"][-2000:]}
+
 def main():
     base = os.environ.get("BASE_SHA") or "origin/main"
     head = run("git rev-parse HEAD")["out"].strip()
@@ -53,6 +61,7 @@ def main():
     for f in changed_py_tests(base):
         r = run(f"python3 {f}"); cmds.append(r)
         py.append({"file": f, "rc": r["rc"]})
+    td = trunk_drills_gate(); cmds.append({"cmd": "trunk_drills_gate", "rc": td["rc"], "dur_s": 0})
     # 变异: gremlins 对改动包, 阈值门
     threshold = float(os.environ.get("MUTATION_THRESHOLD", "90"))
     pkgs = [p for p in os.environ.get("MUTATION_PKGS", "").split(",") if p] or changed_pkgs(base)
@@ -72,7 +81,7 @@ def main():
            "test_delta": {"base_fail": test_fails(base_test["out"]),
                           "cand_fail": test_fails(cand_test["out"]), "new_fail": test_new},
            "property": {"status": prop_status, "rc": prop["rc"]},
-           "python_tests": py,
+           "python_tests": py, "trunk_gate_11": td,
            "mutation": mut,
            "commands": [{k: c[k] for k in ("cmd", "rc", "dur_s")} for c in cmds],
            "ci": {"provider": "github-actions", "run_id": os.environ.get("GITHUB_RUN_ID"),
@@ -81,7 +90,7 @@ def main():
     print(json.dumps(env, ensure_ascii=False, indent=1))
     ok = build["rc"] == 0 and not vet_new and not test_new \
         and prop_status != "fail" and mut["status"] != "fail" \
-        and all(t["rc"] == 0 for t in py)
+        and all(t["rc"] == 0 for t in py) and td["rc"] == 0
     return 0 if ok else 1
 
 if __name__ == "__main__":
