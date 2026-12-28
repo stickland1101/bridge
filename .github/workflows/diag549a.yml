@@ -1,5 +1,7 @@
 name: diag549a
-on: {workflow_dispatch: {}}
+on:
+  push:
+    branches: ["feat/plan-549a5946-20261229"]
 permissions: {contents: read}
 jobs:
   diag:
