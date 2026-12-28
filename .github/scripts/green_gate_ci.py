@@ -9,7 +9,7 @@ from pathlib import Path
 
 def run(cmd, cwd="."):
     t0 = time.time()
-    r = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run("set -o pipefail; "+cmd, shell=True, executable="/bin/bash", cwd=cwd, capture_output=True, text=True)
     return {"cmd": cmd, "rc": r.returncode, "dur_s": round(time.time()-t0, 2),
             "out": (r.stdout + r.stderr)[-8000:]}
 
@@ -52,7 +52,7 @@ def main():
         run("go install github.com/go-gremlins/gremlins/cmd/gremlins@latest")
         m = run(f"~/go/bin/gremlins unleash --threshold-efficacy {threshold} " + " ".join(pkgs))
         cmds.append(m)
-        hit = re.search(r"Efficacy:\s*([\d.]+)%", m["out"])
+        hit = re.search(r"[Ee]fficacy[^0-9]*([\d.]+)\s*%", m["out"])
         mut["score"] = float(hit.group(1)) if hit else None
         mut["status"] = "pass" if m["rc"] == 0 else "fail"
     env = {"schema_version": 2, "row_id": os.environ.get("ROW_ID", "ci"),
