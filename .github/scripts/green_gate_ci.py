@@ -40,6 +40,12 @@ def trunk_drills_gate():
         return _gate("absent", {"rc": 0, "out": ""})
     return _gate("drills", run(f"python3 {script} all"))
 
+def _wiring():
+    """caller 接线声明 (validator R5 口径 env.wiring.caller_refs), 单一真相."""
+    return {"caller_refs": [
+        ".github/scripts/green_gate_ci.py trunk_drills_gate() in main, ci-envelope trunk_gate_11",
+        ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all"]}
+
 def main():
     base = os.environ.get("BASE_SHA") or "origin/main"
     head = run("git rev-parse HEAD")["out"].strip()
@@ -84,9 +90,7 @@ def main():
                           "cand_fail": test_fails(cand_test["out"]), "new_fail": test_new},
            "property": {"status": prop_status, "rc": prop["rc"]},
            "python_tests": py, "trunk_gate_11": td,
-           "wiring": {"caller_refs": [
-               ".github/scripts/green_gate_ci.py trunk_drills_gate() in main, ci-envelope trunk_gate_11",
-               ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all"]},
+           "wiring": _wiring(),
            "mutation": mut,
            "commands": [{k: c[k] for k in ("cmd", "rc", "dur_s")} for c in cmds],
            "ci": {"provider": "github-actions", "run_id": os.environ.get("GITHUB_RUN_ID"),
