@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -38,13 +39,7 @@ func extensionOK(v any) bool {
 	if i <= 0 {
 		return false
 	}
-	ext := "." + strings.ToLower(s[i+1:])
-	for _, a := range allowedExt {
-		if ext == a {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(allowedExt, "."+strings.ToLower(s[i+1:]))
 }
 
 var sha256Re = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)

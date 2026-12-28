@@ -7,6 +7,7 @@ package windows441d
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -111,13 +112,8 @@ func contractAliases(osName, face string) []string {
 	allowed := []string{decl.Contract[face]}
 	allowed = append(allowed, extraAliases[osName][face]...)
 	// Python renders sorted(allowed); dedup not needed (extras differ).
-	out := append([]string{}, allowed...)
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j] < out[j-1]; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
-	}
-	return out
+	slices.Sort(allowed)
+	return allowed
 }
 
 // NormalizeOSValue normalizes an OS spelling; unrecognized or
@@ -194,12 +190,7 @@ func ValidateContract(contract map[string]any) []string {
 	for _, face := range contractFaces {
 		allowed := contractAliases(osName, face)
 		value := strings.ToLower(strings.TrimSpace(contract[face].(string)))
-		found := false
-		for _, a := range allowed {
-			if value == a {
-				found = true
-			}
-		}
+		found := slices.Contains(allowed, value)
 		if !found {
 			quoted := make([]string, len(allowed))
 			for i, a := range allowed {

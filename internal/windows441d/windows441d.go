@@ -1,4 +1,4 @@
-// Package candidate is the Go candidate port of the blue-1903 pure-logic
+// Package windows441d is the Go candidate port of the blue-1903 pure-logic
 // baseline: plan-549a5946 cross-platform abstraction (xplatform.py
 // e2ef2b16) plus plan-441dc359 windows cmd / artifact check.
 //
@@ -10,7 +10,8 @@ package windows441d
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 )
 
 // Shared strict-int predicate: only true integer types (and integral
@@ -99,12 +100,7 @@ func notAnObject(kind string, v any) string {
 }
 
 func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return slices.Sorted(maps.Keys(m))
 }
 
 func truthy(v any) bool {
