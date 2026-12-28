@@ -11,7 +11,7 @@ def run(cmd, cwd="."):
     t0 = time.time()
     r = subprocess.run("set -o pipefail; "+cmd, shell=True, executable="/bin/bash", cwd=cwd, capture_output=True, text=True)
     return {"cmd": cmd, "rc": r.returncode, "dur_s": round(time.time()-t0, 2),
-            "out": (r.stdout + r.stderr)[-8000:]}
+            "out": (r.stdout + r.stderr)[-200000:]}
 
 def vet_findings(out):
     return sorted({re.sub(r":\d+:\d+:", ":", l.strip()) for l in out.splitlines()
@@ -34,8 +34,8 @@ def main():
     # base 差分: worktree 跑同命令取基线
     run(f"git worktree add -f /tmp/base-wt {base}")
     base_vet = run("go vet ./...", "/tmp/base-wt"); cand_vet = run("go vet ./...")
-    base_test = run("go test ./... 2>&1 | tail -n 200", "/tmp/base-wt")
-    cand_test = run("go test ./... 2>&1 | tail -n 200")
+    base_test = run("go test ./...", "/tmp/base-wt")
+    cand_test = run("go test ./...")
     cmds += [cand_vet, cand_test]
     vet_new = [f for f in vet_findings(cand_vet["out"]) if f not in vet_findings(base_vet["out"])]
     test_new = [f for f in test_fails(cand_test["out"]) if f not in test_fails(base_test["out"])]
