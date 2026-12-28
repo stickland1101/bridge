@@ -60,3 +60,10 @@ func TestMissingUnknown(t *testing.T) {
 		t.Fatal("missing must fail all")
 	}
 }
+
+func TestBoundaries(t *testing.T) {
+	ev := good(); ev.LastFrameAgeHours = ptr(24.0); ev.FramesAfter = ptr(int64(11)); ev.Sample.SeqLast = ptr(int64(1))
+	if f := Validate(ev); len(f) != 0 { t.Fatalf("boundary want pass, got %v", f) }
+	ev.LastFrameAgeHours = ptr(24.0001)
+	if !has(Validate(ev), "freshness") { t.Fatal("age>24 want freshness fail") }
+}
