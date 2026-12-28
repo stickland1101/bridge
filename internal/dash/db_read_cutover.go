@@ -139,6 +139,13 @@ func readDBReadAppliedMarker(path string) (DBReadAppliedMarker, error) {
 // process sharing the state volume (e.g. dash-tasks) clobbers the
 // authoritative writer's applied marker every Refresh round. Rollback
 // (rollback_disabled) stays authoritative and still clears applied.
+// markerClearAuthoritative reports whether reason may clear an earned
+// applied marker: explicit rollback or post-cutover freshness regression.
+func markerClearAuthoritative(reason string) bool {
+	return reason == "rollback_disabled" ||
+		strings.HasPrefix(reason, "post_cutover_freshness_")
+}
+
 func syncDBReadAppliedMarker(path string, applied bool, reason string, now time.Time) error {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -180,8 +187,7 @@ func syncDBReadAppliedMarker(path string, applied bool, reason string, now time.
 		// earned applied marker. An armed process whose evidence gate has
 		// not passed yet (evidence_* reasons, e.g. its own ledger path is
 		// unconfigured) must not clobber another writer's applied=true.
-		if existing.Applied && !applied && reason != "rollback_disabled" &&
-			!strings.HasPrefix(reason, "post_cutover_freshness_") {
+		if existing.Applied && !applied && !markerClearAuthoritative(reason) {
 			return nil
 		}
 	case errors.Is(err, os.ErrNotExist):
