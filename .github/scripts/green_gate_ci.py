@@ -30,13 +30,15 @@ def changed_py_tests(base):
     r = run(f"git diff --name-only {base}...HEAD -- ':(glob)**/test_*.py' ':(glob)**/*_test.py'")
     return [f for f in r["out"].splitlines() if f.endswith(".py")]
 
+def _gate(status, r):
+    return {"status": status, "rc": r["rc"], "out": r["out"][-2000:]}
+
 def trunk_drills_gate():
     """trunk-gate-11 caller: three drills (bad-image/bad-combination/revert) acceptance in gate."""
     script = Path("scripts/trunk-gate-11/runner.py")
     if not script.exists():
-        return {"status": "absent", "rc": 0, "out": ""}
-    r = run(f"python3 {script} all")
-    return {"status": "drills", "rc": r["rc"], "out": r["out"][-2000:]}
+        return _gate("absent", {"rc": 0, "out": ""})
+    return _gate("drills", run(f"python3 {script} all"))
 
 def main():
     base = os.environ.get("BASE_SHA") or "origin/main"
