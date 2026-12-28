@@ -11,6 +11,7 @@ package xplatform549a
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -42,13 +43,29 @@ func readJSONObject(path string) (map[string]any, error) {
 	// document is unreadable (Python json.loads raises), never
 	// judged on the first object alone. Trailing whitespace is fine.
 	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err == nil {
 			err = fmt.Errorf("trailing data after JSON document")
 		}
 		return nil, err
 	}
 	return obj, nil
+}
+
+
+// flagValue returns the last value of --name in args[from:], or "".
+func flagValue(args []string, from int, name string) string {
+	v := ""
+	for i := from; i+1 < len(args); i++ {
+		if args[i] == name {
+			v = args[i+1]
+		}
+	}
+	return v
+}
+
+func emitErr(w io.Writer, key string, msg string, rc int) int {
+	return emit(w, map[string]any{key: false, "errors": []string{msg}}, rc)
 }
 
 // RunCLI runs one CLI invocation and returns its exit code.
@@ -59,12 +76,7 @@ func RunCLI(args []string, stdout io.Writer) int {
 	}
 	switch args[0] {
 	case "capability":
-		osName := ""
-		for i := 1; i+1 < len(args); i++ {
-			if args[i] == "--os" {
-				osName = args[i+1]
-			}
-		}
+		osName := flagValue(args, 1, "--os")
 		if osName == "" {
 			fmt.Fprintln(stdout, "usage: candidate capability --os <os>")
 			return 2
@@ -83,23 +95,15 @@ func RunCLI(args []string, stdout io.Writer) int {
 		}
 		ev, err := readJSONObject(args[1])
 		if err != nil {
-			return emit(stdout, map[string]any{
-				"ok":     false,
-				"errors": []string{fmt.Sprintf("unreadable evidence: %v", err)},
-			}, 2)
+			return emitErr(stdout, "ok", fmt.Sprintf("unreadable evidence: %v", err), 2)
 		}
 		var now time.Time
-		for i := 2; i+1 < len(args); i++ {
-			if args[i] == "--now" {
-				parsed, perr := parseTS(args[i+1])
-				if perr != nil {
-					return emit(stdout, map[string]any{
-						"ok":     false,
-						"errors": []string{fmt.Sprintf("unreadable evidence: %v", perr)},
-					}, 2)
-				}
-				now = parsed
+		if v := flagValue(args, 2, "--now"); v != "" {
+			parsed, perr := parseTS(v)
+			if perr != nil {
+				return emitErr(stdout, "ok", fmt.Sprintf("unreadable evidence: %v", perr), 2)
 			}
+			now = parsed
 		}
 		result := ValidateEvidence(ev, now)
 		if result.OK {
