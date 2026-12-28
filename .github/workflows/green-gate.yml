@@ -3,7 +3,7 @@
 name: green-gate
 on:
   push:
-    branches: ["feat/**", "ci/**", "fix/**"]
+    branches: ["feat/**", "ci/**", "fix/**", "beta"]
   pull_request:
     branches: [main, beta]
   workflow_dispatch:
@@ -33,6 +33,8 @@ jobs:
           ROW_ID: ${{ inputs.row_id || 'ci' }}
           MUTATION_PKGS: ${{ inputs.mutation_pkgs || '' }}
           MUTATION_THRESHOLD: ${{ inputs.mutation_threshold || '90' }}
+          SKIP_COVER_ENFORCE: "1"
+          SKIP_COVER_BUDGET: "3"
         run: python3 .github/scripts/green_gate_ci.py
       - name: upload ci-envelope
         if: always()

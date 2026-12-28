@@ -69,7 +69,10 @@ def skip_cover_gate(base):
     diff = run(f"git diff {base}...HEAD")
     Path("/tmp/skip-cover.diff").write_text(diff["out"])
     enforce = os.environ.get("SKIP_COVER_ENFORCE") == "1"
-    r = run(f"python3 {script} --diff /tmp/skip-cover.diff" + (" --enforce" if enforce else ""))
+    try: budget = int(os.environ.get("SKIP_COVER_BUDGET", "3"))
+    except ValueError: budget = 3
+    r = run(f"python3 {script} --diff /tmp/skip-cover.diff --skip-budget {budget}"
+            + (" --enforce" if enforce else ""))
     return _gate("enforce" if enforce else "shadow", r)
 
 def main():
