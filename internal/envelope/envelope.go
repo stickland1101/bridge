@@ -75,11 +75,11 @@ type Envelope struct {
 }
 
 func isSHA256(s string) bool {
-	if len(s) != 64 {
+	if len(s) != 64 || s != strings.ToLower(s) {
 		return false
 	}
 	_, err := hex.DecodeString(s)
-	return err == nil && s == strings.ToLower(s)
+	return err == nil
 }
 
 
