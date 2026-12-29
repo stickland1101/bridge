@@ -107,24 +107,30 @@ func Compute(in Input) (Report, error) {
 			delta[state] = -n
 		}
 	}
-	falseRate := 0.0
-	if blocked > 0 {
-		falseRate = float64(falseBlocked) / float64(blocked)
-	}
 	df := *in.DfPct
 	return Report{
 		MetricsGeneratedBy:    "machine",
 		ColorMigration:        ColorMigration{Current: current, Delta: delta},
 		TrueRowDelta:          done - in.PrevDone,
-		NewHandleRate:         float64(withHandle) / float64(len(in.Rows)),
+		NewHandleRate:         rate(withHandle, len(in.Rows)),
 		HandleRateDenominator: len(in.Rows),
-		FalseBlockedRate:      falseRate,
+		FalseBlockedRate:      rate(falseBlocked, blocked),
 		DfPct:                 &df,
 		ReportRef:             in.ReportRef,
 		SourceHost:            in.SourceHost,
 		CollectedAt:           in.CollectedAt,
 	}, nil
 }
+
+// rate is n/d, or 0 when the denominator is empty (no blocked rows).
+func rate(n, d int) float64 {
+	if d == 0 {
+		return 0
+	}
+	return float64(n) / float64(d)
+}
+
+func inUnit(v float64) bool { return v >= 0 && v <= 1 }
 
 // Validate checks the frozen Then conditions against a report (acceptance):
 // machine-generated, denominator > 0, df <= 70, report_ref non-empty,
@@ -139,11 +145,12 @@ func (r Report) Validate(now time.Time) error {
 	if r.HandleRateDenominator <= 0 {
 		return fmt.Errorf("metrics5: handle_rate_denominator=%d want >0", r.HandleRateDenominator)
 	}
-	if r.NewHandleRate < 0 || r.NewHandleRate > 1 {
-		return fmt.Errorf("metrics5: new_handle_rate=%v out of [0,1]", r.NewHandleRate)
-	}
-	if r.FalseBlockedRate < 0 || r.FalseBlockedRate > 1 {
-		return fmt.Errorf("metrics5: false_blocked_rate=%v out of [0,1]", r.FalseBlockedRate)
+	for name, v := range map[string]float64{
+		"new_handle_rate": r.NewHandleRate, "false_blocked_rate": r.FalseBlockedRate,
+	} {
+		if !inUnit(v) {
+			return fmt.Errorf("metrics5: %s=%v out of [0,1]", name, v)
+		}
 	}
 	if r.DfPct == nil {
 		return errors.New("metrics5: df_pct null")
