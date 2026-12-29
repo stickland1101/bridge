@@ -63,6 +63,15 @@ class WorkflowStructure(unittest.TestCase):
             self.assertIn(f"GATE_STAGE: {stage}", self.wf)
         self.assertIn("green-gate-fast-summary:", self.wf)
         self.assertIn("needs: [green-gate-fast-build, green-gate-fast-vet, green-gate-fast-test, green-gate-fast-property]", self.wf)
+class Shard(unittest.TestCase):
+    def test_shard_partition_complete_disjoint(self):
+        pkgs = [f"./internal/p{i}" for i in range(20)]
+        parts = [gg.shard_pkgs(pkgs, f"{i}/4") for i in range(4)]
+        self.assertEqual(sorted(sum(parts, [])), sorted(pkgs))
+        self.assertEqual(gg.shard_pkgs(pkgs, ""), pkgs)
+    def test_workflow_test_matrix(self):
+        self.assertIn("shard: [0, 1, 2, 3]", WorkflowStructure.wf)
+        self.assertIn("TEST_SHARD:", WorkflowStructure.wf)
 class CandFirst(unittest.TestCase):
     def test_needs_base_only_on_findings(self):
         self.assertFalse(gg.needs_base([]))

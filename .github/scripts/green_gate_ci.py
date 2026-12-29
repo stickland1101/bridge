@@ -12,6 +12,14 @@ from pathlib import Path
 def mutation_enabled(mode):
     return (mode or "full") != "fast"
 
+def shard_pkgs(pkgs, shard):
+    # test 分片: 包名 hash 确定性分区, 4 runner 并行跑 go test
+    if not shard or "/" not in shard:
+        return pkgs
+    i, n = (int(x) for x in shard.split("/", 1))
+    import hashlib
+    return [p for p in pkgs if int(hashlib.md5(p.encode()).hexdigest(), 16) % n == i]
+
 def needs_base(cand_findings):
     # cand-first 差分: cand 无失败/发现时 base 基线无意义, 跳过省一半 test 时间
     return bool(cand_findings)
@@ -27,7 +35,17 @@ def run_stage(stage, base):
         p = run("go test -run 'Property|Rapid|Gopter' -count=1 ./...", timeout=600, stage="property")
         print(p["out"][-2000:], flush=True)
         return 0 if p["rc"] == 0 else 1
-    cmd = "go vet ./..." if stage == "vet" else "go test ./..."
+    if stage == "vet":
+        cmd = "go vet ./..."
+    else:
+        shard = os.environ.get("TEST_SHARD") or ""
+        if shard:
+            pkgs = run("go list ./...", timeout=300, stage="list-pkgs")["out"].split()
+            sel = shard_pkgs(pkgs, shard)
+            print(f"[green-gate] test shard {shard} pkgs={len(sel)}/{len(pkgs)}", flush=True)
+            cmd = "go test " + " ".join(sel) if sel else "true"
+        else:
+            cmd = "go test ./..."
     parse = vet_findings if stage == "vet" else test_fails
     c = run(cmd, ".", 600, f"{stage}-cand")
     if not needs_base(parse(c["out"])):

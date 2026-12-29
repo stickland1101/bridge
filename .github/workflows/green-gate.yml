@@ -74,7 +74,11 @@ jobs:
           GATE_STAGE: vet
         run: python3 .github/scripts/green_gate_ci.py
   green-gate-fast-test:
-    name: fast test
+    name: fast test shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'fast')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -99,6 +103,7 @@ jobs:
           ROW_ID: ${{ inputs.row_id || 'ci' }}
           GATE_MODE: fast
           GATE_STAGE: test
+          TEST_SHARD: ${{ matrix.shard }}/4
         run: python3 .github/scripts/green_gate_ci.py
   green-gate-fast-property:
     name: fast property
