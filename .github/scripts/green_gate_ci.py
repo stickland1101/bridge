@@ -187,15 +187,15 @@ def emit(verdict, failures, extra=None):
     print(f"VERDICT={verdict} failures={failures}", flush=True)
     return 0
 
-def main():
+def _entry():
     # try/if式静默: 任何异常记error字段出VERDICT=error, 永不exit非0
     try:
-        return main_inner()
+        return main()
     except Exception as e:
         import traceback; traceback.print_exc()
         return emit("error", [f"exception: {e!r}"])
 
-def main_inner():
+def main():
     base = os.environ.get("BASE_SHA") or "origin/main"
     stage = os.environ.get("GATE_STAGE") or ""
     if stage:
@@ -273,4 +273,4 @@ def main_inner():
     return emit("pass" if not failures else "fail", failures, extra=env)
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_entry())
