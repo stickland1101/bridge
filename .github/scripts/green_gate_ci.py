@@ -151,14 +151,14 @@ def _wiring():
         ".github/scripts/green_gate_ci.py trunk_drills_gate() in main, ci-envelope trunk_gate_11",
         ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all"]}
 
-def extra_gates(base, cmds):
+def extra_gates(base, cmds, td=None):
     """full道附加门: python测+skip-cover+trunk三演练, 返回(py,sc,td)."""
     py = []
     for f in changed_py_tests(base):
         r = run(f"python3 {f}", timeout=300, stage="py-test"); cmds.append(r)
         py.append({"file": f, "rc": r["rc"]})
     sc = skip_cover_gate(base); cmds.append({"cmd": "skip_cover_gate", "rc": sc["rc"], "dur_s": 0})
-    td = trunk_drills_gate(); cmds.append({"cmd": "trunk_drills_gate", "rc": td["rc"], "dur_s": 0})
+    td = td if td is not None else trunk_drills_gate(); cmds.append({"cmd": "trunk_drills_gate", "rc": td["rc"], "dur_s": 0})
     return py, sc, td
 
 def emit(verdict, failures, extra=None):
@@ -230,7 +230,7 @@ def main_inner():
     cmds.append(prop)
     prop_status = "pass" if prop["rc"] == 0 and "no tests to run" not in prop["out"] else \
                   ("skipped" if prop["rc"] == 0 else "fail")
-    py, sc, td = extra_gates(base, cmds)
+    py, sc, td = extra_gates(base, cmds, td=trunk_drills_gate())
     # 变异: gremlins 对改动包, 阈值门
     threshold = float(os.environ.get("MUTATION_THRESHOLD", "90"))
     explicit = [p for p in os.environ.get("MUTATION_PKGS", "").split(",") if p]
@@ -269,7 +269,7 @@ def main_inner():
         + [f"mutation {mut['status']} score={mut['score']}"] * (mut["status"] in ("fail", "timeout")) \
         + [f"python_tests {[t for t in py if t['rc']]}"] * any(t["rc"] for t in py) \
         + [f"skip_cover rc={sc['rc']}"] * bool(sc["rc"]) \
-        + [f"trunk_gate_11 rc={td['rc']}"] * bool(td["rc"])
+        + [f"trunk_gate_11 rc={td['rc']}"] * (not td["rc"] == 0)
     return emit("pass" if not failures else "fail", failures, extra=env)
 
 if __name__ == "__main__":
