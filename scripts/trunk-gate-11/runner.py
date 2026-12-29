@@ -57,15 +57,16 @@ def run_one(name):
     print(f"{name} rc={0 if ok else 1} {marker if ok else 'FAIL'}")
     return ok
 
+CRITERIA = (("host", lambda ev: ev.get("host") == "8.221.108.244"),
+            ("budget", lambda ev: ev.get("budget", {}).get("traffic_gb", 99) <= 10
+             and ev.get("budget", {}).get("disk_pct", 99) <= 70))
+def _drill_ok(ev, name, marker):
+    d = ev.get("drills", {}).get(name, {})
+    return d.get("marker") == marker and d.get("rc") == 0 and d.get("rollback") is True
 def prod_check(path):
-    ev = json.loads(pathlib.Path(path).read_text()); bad = []
-    if ev.get("host") != "8.221.108.244": bad.append("host")
-    b = ev.get("budget", {})
-    if b.get("traffic_gb", 99) > 10 or b.get("disk_pct", 99) > 70: bad.append("budget")
-    for name, (_, marker) in DRILLS.items():
-        d = ev.get("drills", {}).get(name, {})
-        if d.get("marker") != marker or d.get("rc") != 0 or d.get("rollback") is not True:
-            bad.append(name)
+    ev = json.loads(pathlib.Path(path).read_text())
+    bad = [n for n, ok in CRITERIA if not ok(ev)]
+    bad += [n for n, (_, m) in DRILLS.items() if not _drill_ok(ev, n, m)]
     print("prod-check " + ("FAIL " + ",".join(bad) if bad else "ok"))
     print("overall=" + ("FAIL" if bad else "PASS"))
     return 1 if bad else 0
