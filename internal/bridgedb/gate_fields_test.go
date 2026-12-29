@@ -34,6 +34,9 @@ func TestTaskGateFieldsRoundtrip(t *testing.T) {
 			t.Fatalf("IsTaskState(%q)=false", s)
 		}
 	}
+	if len(TaskSideStates) != 4 {
+		t.Fatalf("TaskSideStates=%v want 4", TaskSideStates)
+	}
 	if IsTaskState("bogus") {
 		t.Fatal("IsTaskState(bogus)=true")
 	}

@@ -51,6 +51,10 @@ const (
 	maxTaskMetadata     = 4096
 )
 
+var TaskSideStates = []string{
+	TaskStateBlocked, TaskStateWaitingHuman, TaskStateException, TaskStateDeadLetter,
+}
+
 var TaskStates = []string{
 	TaskStateQueued, TaskStateClaimed, TaskStateRunning, TaskStateSettled,
 	TaskStateMerged, TaskStateDeployed, TaskStateCanary, TaskStateDone,
@@ -229,9 +233,10 @@ func IsTaskState(s string) bool {
 	if TaskStateIndex(s) >= 0 {
 		return true
 	}
-	switch s {
-	case TaskStateBlocked, TaskStateWaitingHuman, TaskStateException, TaskStateDeadLetter:
-		return true
+	for _, side := range TaskSideStates {
+		if s == side {
+			return true
+		}
 	}
 	return false
 }
