@@ -64,7 +64,7 @@ var requiredKinds = []struct {
 }
 
 func (b *Blocker) named() bool {
-	return b != nil && b.Reason != "" && b.Owner != "" && b.Deadline != ""
+	return b != nil && !slices.Contains([]string{b.Reason, b.Owner, b.Deadline}, "")
 }
 
 func Sign(c Claim) Verdict {
@@ -74,7 +74,7 @@ func Sign(c Claim) Verdict {
 			kinds[h.Kind] = true
 		}
 	}
-	v := Verdict{Fingerprint: fingerprint(c)}
+	v := Verdict{Fingerprint: Fingerprint(c)}
 	var missing []string
 	for _, r := range requiredKinds {
 		if !kinds[r.kind] {
@@ -100,9 +100,7 @@ func Sign(c Claim) Verdict {
 
 // Fingerprint is the single evidence-set identity: same set, same
 // fingerprint, judged once. Sign stamps it on every verdict.
-func Fingerprint(c Claim) string { return fingerprint(c) }
-
-func fingerprint(c Claim) string {
+func Fingerprint(c Claim) string {
 	parts := make([]string, 0, len(c.Handles)+2)
 	for _, h := range c.Handles {
 		parts = append(parts, string(h.Kind)+"="+h.ID)
