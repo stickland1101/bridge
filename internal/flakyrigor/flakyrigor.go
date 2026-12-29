@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const quarantineBound = 14 * 24 * time.Hour
+
 // Verdict of repeated runs.
 func Verdict(results []bool) string {
 	if len(results) < 3 {
@@ -18,14 +20,14 @@ func Verdict(results []bool) string {
 			pass++
 		}
 	}
-	fail := len(results) - pass
-	if pass > 0 && fail > 0 {
+	switch {
+	case pass > 0 && pass < len(results):
 		return "flaky"
-	}
-	if fail > 0 {
+	case pass == 0:
 		return "stable-fail"
+	default:
+		return "stable-pass"
 	}
-	return "stable-pass"
 }
 
 // ShuffleOrder deterministic shuffle by seed.
@@ -45,5 +47,5 @@ func SleepLint(src string) bool { return sleepRe.MatchString(src) }
 
 // Quarantine bounded 14d.
 func QuarantineExpired(since, now time.Time) bool {
-	return now.Sub(since) > 14*24*time.Hour
+	return now.Sub(since) > quarantineBound
 }
