@@ -12,6 +12,10 @@ from pathlib import Path
 def mutation_enabled(mode):
     return (mode or "full") != "fast"
 
+def needs_base(cand_findings):
+    # cand-first 差分: cand 无失败/发现时 base 基线无意义, 跳过省一半 test 时间
+    return bool(cand_findings)
+
 def stage_valid(stage):
     return (stage or "") in ("", "build", "vet", "test", "property")
 
@@ -23,13 +27,14 @@ def run_stage(stage, base):
         p = run("go test -run 'Property|Rapid|Gopter' -count=1 ./...", timeout=600, stage="property")
         print(p["out"][-2000:], flush=True)
         return 0 if p["rc"] == 0 else 1
-    run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
     cmd = "go vet ./..." if stage == "vet" else "go test ./..."
     parse = vet_findings if stage == "vet" else test_fails
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        fb = ex.submit(run, cmd, "/tmp/base-wt", 600, f"{stage}-base")
-        fc = ex.submit(run, cmd, ".", 600, f"{stage}-cand")
-        b, c = fb.result(), fc.result()
+    c = run(cmd, ".", 600, f"{stage}-cand")
+    if not needs_base(parse(c["out"])):
+        print(f"[green-gate] stage={stage} cand clean, base skipped", flush=True)
+        return 0
+    run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+    b = run(cmd, "/tmp/base-wt", 600, f"{stage}-base")
     new = [x for x in parse(c["out"]) if x not in parse(b["out"])]
     print(f"[green-gate] stage={stage} new={new}", flush=True)
     if new:
@@ -96,19 +101,22 @@ def main():
     cmds = []
     build = run("go build ./...", timeout=600, stage="build"); cmds.append(build)
     # base 差分: worktree 跑同命令取基线
-    run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
-    # vet/test 差分 base+cand 与 property 并行 (共享 build cache, 4vCPU runner)
-    with ThreadPoolExecutor(max_workers=5) as ex:
+    # cand-first: vet/test/property 并行跑 cand, 有发现才补 base 差分
+    with ThreadPoolExecutor(max_workers=3) as ex:
         f = {k: ex.submit(run, *a) for k, a in {
-            "base_vet": ("go vet ./...", "/tmp/base-wt", 600, "vet-base"),
             "cand_vet": ("go vet ./...", ".", 600, "vet-cand"),
-            "base_test": ("go test ./...", "/tmp/base-wt", 600, "test-base"),
             "cand_test": ("go test ./...", ".", 600, "test-cand"),
-            # 属性测: rapid/gopter 命名约定, 无匹配不假绿也不判红(记 skipped)
             "prop": ("go test -run 'Property|Rapid|Gopter' -count=1 ./...", ".", 600, "property"),
         }.items()}
-        base_vet, cand_vet = f["base_vet"].result(), f["cand_vet"].result()
-        base_test, cand_test, prop = f["base_test"].result(), f["cand_test"].result(), f["prop"].result()
+        cand_vet, cand_test, prop = f["cand_vet"].result(), f["cand_test"].result(), f["prop"].result()
+    empty = {"out": "", "rc": 0, "cmd": "skipped-cand-clean", "dur_s": 0}
+    base_vet = base_test = empty
+    if needs_base(vet_findings(cand_vet["out"])) or needs_base(test_fails(cand_test["out"])):
+        run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fv = ex.submit(run, "go vet ./...", "/tmp/base-wt", 600, "vet-base")
+            ft = ex.submit(run, "go test ./...", "/tmp/base-wt", 600, "test-base")
+            base_vet, base_test = fv.result(), ft.result()
     cmds += [cand_vet, cand_test]
     vet_new = [f for f in vet_findings(cand_vet["out"]) if f not in vet_findings(base_vet["out"])]
     test_new = [f for f in test_fails(cand_test["out"]) if f not in test_fails(base_test["out"])]

@@ -63,6 +63,10 @@ class WorkflowStructure(unittest.TestCase):
             self.assertIn(f"GATE_STAGE: {stage}", self.wf)
         self.assertIn("green-gate-fast-summary:", self.wf)
         self.assertIn("needs: [green-gate-fast-build, green-gate-fast-vet, green-gate-fast-test, green-gate-fast-property]", self.wf)
+class CandFirst(unittest.TestCase):
+    def test_needs_base_only_on_findings(self):
+        self.assertFalse(gg.needs_base([]))
+        self.assertTrue(gg.needs_base(["x"]))
 class GateStage(unittest.TestCase):
     def test_stage_valid(self):
         for s in ("build", "vet", "test", "property", ""):
