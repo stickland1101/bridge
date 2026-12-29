@@ -29,6 +29,8 @@ def db(p):
     c=sqlite3.connect(p); c.row_factory=sqlite3.Row; c.executescript(SCHEMA); return c
 def _now(now=None):
     return now or int(time.time())
+def _one(c,sql,*a):
+    return c.execute(sql,a).fetchone()[0]
 def _event(c,name,from_state,to_state,evidence,now):
     c.execute("INSERT INTO flag_events(name,from_state,to_state,evidence,ts) VALUES (?,?,?,?,?)",
       (name,from_state,to_state,evidence,now))
@@ -42,7 +44,7 @@ def register(c,r,now=None):
     _require_evidence(st,r.get("evidence"))
     if c.execute("SELECT 1 FROM flag_registry WHERE name=?", (r["name"],)).fetchone():
         raise SystemExit(f"flag {r['name']} already registered: use transition, register never overwrites")
-    active=c.execute("SELECT COUNT(*) FROM flag_registry WHERE state!='cleaned'").fetchone()[0]
+    active=_one(c,"SELECT COUNT(*) FROM flag_registry WHERE state!='cleaned'")
     if active>=CAP: raise SystemExit(f"inventory cap {CAP}: clean old flags first")
     c.execute("INSERT INTO flag_registry VALUES (?,?,?,?,?,?,?,?,?,?,?)",
       (r["name"],r["owner"],st,r.get("default"),r.get("target"),r.get("canary"),
@@ -71,7 +73,7 @@ def expire_scan(c,now=None,record=True):
 def export_evidence(c,unregistered_flags=None):
     """Fields consumed by red-tests/trunk-gate-4.py via FLAG_REGISTRY_EVIDENCE_JSON.
     Placeholder owners counted honestly; unregistered=None stays null (unknown)."""
-    q=lambda s,*a: c.execute(s,a).fetchone()[0]
+    q=lambda s,*a: _one(c,s,*a)
     probe=db(":memory:")
     try:
         register(probe,{"name":"probe","owner":"probe","state":"enforce"},now=1); rejects=False
