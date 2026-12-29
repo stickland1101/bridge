@@ -1,3 +1,4 @@
+// Owner five-table true-row judge.
 package ownerfive
 var Tables=[]string{"task","claim","deploy","enable","evidence"}
 type Row struct{Owner string;DeadlineUnix,UpdatedUnix int64;Handle string}
