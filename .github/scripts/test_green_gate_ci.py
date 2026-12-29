@@ -81,5 +81,18 @@ class GateStage(unittest.TestCase):
         for s in ("build", "vet", "test", "property", ""):
             self.assertTrue(gg.stage_valid(s))
         self.assertFalse(gg.stage_valid("mutation"))
+class ExtraGates(unittest.TestCase):
+    # trunk-gate-11/tdd-rigor-3: full ci-envelope must carry trunk/skip/python fields
+    def test_gate_functions_exist(self):
+        for name in ("changed_py_tests","skip_cover_gate","trunk_drills_gate","_wiring"):
+            self.assertTrue(hasattr(gg,name),name)
+    def test_envelope_fields_wired(self):
+        src=Path(__file__).with_name("green_gate_ci.py").read_text()
+        for field in ('"python_tests"','"skip_cover"','"trunk_gate_11"','"wiring"'):
+            self.assertIn(field,src)
+    def test_workflow_enforce_env(self):
+        wf=WorkflowStructure.wf
+        self.assertIn("SKIP_COVER_ENFORCE",wf)
+        self.assertIn("SKIP_COVER_BUDGET",wf)
 if __name__ == "__main__":
     unittest.main()
