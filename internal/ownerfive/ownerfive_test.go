@@ -1,6 +1,6 @@
 package ownerfive
 import "testing"
-func good() Input{rows:=map[string]Row{};for _,t:=range Tables{rows[t]=Row{Owner:"alice",DeadlineUnix:2000,Handle:"h-"+t,UpdatedUnix:1900}};return Input{NowUnix:1000,Rows:rows}}
+func good() Input{rows:=map[string]Row{};for _,t:=range Tables{rows[t]=Row{Owner:"alice",DeadlineUnix:2000,Handle:"h-"+t,UpdatedUnix:900}};return Input{NowUnix:1000,Rows:rows}}
 func TestJudge(t *testing.T){
  if r:=Judge(good());!r.OK||len(r.Failures)!=0{t.Fatalf("good %+v",r)}
  cases:=[]struct{name string;mut func(*Input);want string}{
