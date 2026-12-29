@@ -240,16 +240,18 @@ type Snapshot struct {
 	TS int64 `json:"ts"`
 	// Rev 是结构性状态指纹的递增号（event_push.go）。客户端把上一轮的 rev
 	// 带在 ?rev= 里，服务端据此决定推全量还是增量。
-	Rev        int64                `json:"rev"`
-	Version    string               `json:"version"`
-	Backends   []Backend            `json:"backends"`
-	Queue      QueueState           `json:"queue"`
-	HistoryErr string               `json:"history_err"`
-	Sessions   []sessionlog.Session `json:"sessions"`            // 会话生命周期（最近 N 个）
-	Failures   []sessionlog.Event   `json:"failures"`            // 失败事件（最近 N 条）
-	EventsErr  string               `json:"events_err"`          // 事件文件读取错误
-	TasksErr   string               `json:"tasks_err,omitempty"` // 任务历史读取错误
-	Me         Viewer               `json:"me,omitempty"`        // 当前访问者身份（Handler 注入，不落采集缓存）
+	Rev      int64      `json:"rev"`
+	Version  string     `json:"version"`
+	Backends []Backend  `json:"backends"`
+	Queue    QueueState `json:"queue"`
+	// Backpressure 是 DB 中各队列当前背压样本（trunk-gate-12）；无样本为空。
+	Backpressure []bridgedb.BackpressureSample `json:"backpressure,omitempty"`
+	HistoryErr   string                        `json:"history_err"`
+	Sessions     []sessionlog.Session          `json:"sessions"`            // 会话生命周期（最近 N 个）
+	Failures     []sessionlog.Event            `json:"failures"`            // 失败事件（最近 N 条）
+	EventsErr    string                        `json:"events_err"`          // 事件文件读取错误
+	TasksErr     string                        `json:"tasks_err,omitempty"` // 任务历史读取错误
+	Me           Viewer                        `json:"me,omitempty"`        // 当前访问者身份（Handler 注入，不落采集缓存）
 	// Pins 是会话放置规则（key → 目标后端）。面板据此在会话卡片上显示
 	// "将在哪运行"，并支持拖拽修改。
 	Pins map[string]placement.Pin `json:"pins,omitempty"`
@@ -416,6 +418,12 @@ type Config struct {
 	// memory telemetry into the unified DB. Empty preserves legacy behavior;
 	// JSON/health remains authoritative and write failures never break probes.
 	ExecutorTelemetryDBPath string
+	// BackpressureDBPath enables best-effort persistence of heavy-queue
+	// backpressure samples into the unified DB on every Refresh
+	// (trunk-gate-12 writer). Empty falls back to BridgeDBPath; both empty
+	// disables writing (never implicitly creates DefaultPath). Queue state
+	// file stays authoritative; write failures never break collection.
+	BackpressureDBPath string
 	// LaneLedgerPath is the unified DB read by /api/lane-ledger* (default:
 	// BridgeDBPath, then bridgedb.DefaultPath()). Missing file => empty state.
 	LaneLedgerPath string
@@ -750,6 +758,7 @@ func (c *Collector) Snapshot() Snapshot {
 		Backends:           make([]Backend, len(c.snap.Backends)),
 		RelayAgents:        relayAgentsSnap,
 		DashSnapshots:      dashSnapshotsSnap,
+		Backpressure:       readBackpressure(supplyPath),
 	}
 	if relayAgentsErr != nil {
 		out.RelayAgents = supplyread.RelayAgentsSummary{Status: supplyread.StatusError}
@@ -1161,6 +1170,7 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 
 	out.TS = time.Now().Unix()
 	out.Queue = readQueue(c.cfg.QueuePath)
+	c.recordQueueBackpressure(out.Queue, time.Now())
 	out.Sched = schedState
 	out.Relay = relayState
 	out.Registry = registry
