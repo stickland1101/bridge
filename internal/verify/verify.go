@@ -16,20 +16,18 @@ const (
 
 type Registry struct {
 	mu   sync.Mutex
-	seen map[string]string
+	seen map[string]struct{}
 }
 
-func NewRegistry() *Registry { return &Registry{seen: map[string]string{}} }
+func NewRegistry() *Registry { return &Registry{seen: map[string]struct{}{}} }
 func (r *Registry) Register(content string) (string, bool) {
 	h := sha256.Sum256([]byte(content))
 	id := hex.EncodeToString(h[:])
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.seen[id]; ok {
-		return id, true
-	}
-	r.seen[id] = content
-	return id, false
+	_, dup := r.seen[id]
+	r.seen[id] = struct{}{}
+	return id, dup
 }
 
 type Evidence struct {
@@ -41,10 +39,7 @@ func Judge(e Evidence) State {
 	if e.ExplicitFail {
 		return Blocked
 	}
-	if !(e.RunSuccess && e.Manifest200 && e.DigestMatch && e.L2 != "" && e.L3 != "") {
-		return Unverified
-	}
-	if e.Warn {
+	if e.Warn || !(e.RunSuccess && e.Manifest200 && e.DigestMatch && e.L2 != "" && e.L3 != "") {
 		return Unverified
 	}
 	return Deliverable
