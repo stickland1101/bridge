@@ -88,6 +88,26 @@ CREATE TRIGGER tasks_intent_at_immutable BEFORE UPDATE OF intent_at ON tasks
 WHEN OLD.intent_at IS NOT NULL AND NEW.intent_at IS NOT OLD.intent_at
 BEGIN
   SELECT RAISE(ABORT, 'intent_at is immutable');
+END;
+CREATE TRIGGER tasks_running_requires_claim_ins BEFORE INSERT ON tasks
+WHEN NEW.state = 'running' AND NEW.claim_token_hash = ''
+BEGIN
+  SELECT RAISE(ABORT, 'running requires claim');
+END;
+CREATE TRIGGER tasks_running_requires_claim_upd BEFORE UPDATE ON tasks
+WHEN NEW.state = 'running' AND NEW.claim_token_hash = ''
+BEGIN
+  SELECT RAISE(ABORT, 'running requires claim');
+END;
+CREATE TRIGGER tasks_claimed_requires_claim_ins BEFORE INSERT ON tasks
+WHEN NEW.state = 'claimed' AND NEW.claim_token_hash = ''
+BEGIN
+  SELECT RAISE(ABORT, 'claimed requires claim');
+END;
+CREATE TRIGGER tasks_claimed_requires_claim_upd BEFORE UPDATE ON tasks
+WHEN NEW.state = 'claimed' AND NEW.claim_token_hash = ''
+BEGIN
+  SELECT RAISE(ABORT, 'claimed requires claim');
 END;`,
 	)
 }
