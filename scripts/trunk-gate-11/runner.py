@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """trunk-gate-11 三演练一键包：假根冒烟真路径，--prod 只打印生产窗命令清单（dry）。"""
-import pathlib, subprocess, sys, tempfile
+import json, pathlib, subprocess, sys, tempfile
 
 def sh(cwd, *a):
     return subprocess.run(a, cwd=cwd, capture_output=True, text=True)
@@ -46,7 +46,9 @@ PROD_PLAN = ("dry-run plan for successor ssh session on 8.221.108.244:",
              "1 bad-image: pin bad digest -> health red -> rollback pin -> health green, record rows",
              "2 bad-combination: land conflicting candidate via land_beta.py, expect exit3 kicked",
              "3 revert: revert last commit on beta, verify content restored, re-land",
-             "budget: traffic 10G/day + disk hard limits, check before pull")
+             "budget: traffic 10G/day + disk hard limits, check before pull",
+             "rollback checklist: record evidence.json {host,budget,drills{marker,rc,rollback}}",
+             "verify: runner.py --prod-check evidence.json must overall=PASS before close")
 
 def run_one(name):
     fn, marker = DRILLS[name]
@@ -55,8 +57,24 @@ def run_one(name):
     print(f"{name} rc={0 if ok else 1} {marker if ok else 'FAIL'}")
     return ok
 
+CRITERIA = (("host", lambda ev: ev.get("host") == "8.221.108.244"),
+            ("budget", lambda ev: ev.get("budget", {}).get("traffic_gb", 99) <= 10
+             and ev.get("budget", {}).get("disk_pct", 99) <= 70))
+def _drill_ok(ev, name, marker):
+    d = ev.get("drills", {}).get(name, {})
+    return d.get("marker") == marker and d.get("rc") == 0 and d.get("rollback") is True
+def prod_check(path):
+    ev = json.loads(pathlib.Path(path).read_text())
+    bad = [n for n, ok in CRITERIA if not ok(ev)]
+    bad += [n for n, (_, m) in DRILLS.items() if not _drill_ok(ev, n, m)]
+    print("prod-check " + ("FAIL " + ",".join(bad) if bad else "ok"))
+    print("overall=" + ("FAIL" if bad else "PASS"))
+    return 1 if bad else 0
+
 def main():
     arg = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if arg == "--prod-check":
+        return prod_check(sys.argv[2])
     if arg == "--prod":
         print("\n".join(PROD_PLAN)); return 0
     if arg == "all":
