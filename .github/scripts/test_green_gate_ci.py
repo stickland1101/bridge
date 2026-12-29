@@ -35,5 +35,38 @@ class MutationCmd(unittest.TestCase):
         self.assertEqual(gg.mutation_status(0), "pass")
         self.assertEqual(gg.mutation_status(124), "timeout")
         self.assertEqual(gg.mutation_status(1), "fail")
+class GateMode(unittest.TestCase):
+    def test_fast_skips_mutation(self):
+        self.assertFalse(gg.mutation_enabled("fast"))
+        self.assertTrue(gg.mutation_enabled("full"))
+        self.assertTrue(gg.mutation_enabled(""))
+class WorkflowStructure(unittest.TestCase):
+    wf = (Path(__file__).parent.parent / "workflows" / "green-gate.yml").read_text()
+    def test_fast_job_no_mutation(self):
+        fast = self.wf.split("green-gate-full:")[0]
+        self.assertIn("green-gate-fast-summary:", fast)
+        self.assertIn("GATE_MODE: fast", fast)
+        self.assertNotIn("GATE_MODE: full", fast)
+    def test_full_job_has_mutation(self):
+        full = self.wf.split("green-gate-full:")[1]
+        self.assertIn("GATE_MODE: full", full)
+        self.assertIn("pull_request", self.wf)
+    def test_cache_on(self):
+        self.assertIn("cache: true", self.wf)
+        self.assertIn("actions/cache@", self.wf)
+        self.assertIn("go-build", self.wf)
+        self.assertIn("go/pkg/mod", self.wf)
+        self.assertIn("go/bin/gremlins", self.wf)
+    def test_fast_parallel_jobs_summary(self):
+        for stage in ("build", "vet", "test", "property"):
+            self.assertIn(f"green-gate-fast-{stage}:", self.wf)
+            self.assertIn(f"GATE_STAGE: {stage}", self.wf)
+        self.assertIn("green-gate-fast-summary:", self.wf)
+        self.assertIn("needs: [green-gate-fast-build, green-gate-fast-vet, green-gate-fast-test, green-gate-fast-property]", self.wf)
+class GateStage(unittest.TestCase):
+    def test_stage_valid(self):
+        for s in ("build", "vet", "test", "property", ""):
+            self.assertTrue(gg.stage_valid(s))
+        self.assertFalse(gg.stage_valid("mutation"))
 if __name__ == "__main__":
     unittest.main()
