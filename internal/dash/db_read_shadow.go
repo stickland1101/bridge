@@ -43,9 +43,9 @@ const (
 type DBReadShadowMetric struct {
 	Legacy *int64 `json:"legacy"`
 	DB     *int64 `json:"db"`
-	Delta  *int64 `json:"delta,omitempty"`
+	Delta  *int64 `json:"delta"`
 	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
+	Detail string `json:"detail"`
 }
 
 // DBReadShadowSourceFreshness is the per-source freshness envelope derived from
@@ -53,15 +53,16 @@ type DBReadShadowMetric struct {
 type DBReadShadowSourceFreshness struct {
 	Source       string `json:"source"`
 	Status       string `json:"status"`
-	ObservedAtMS *int64 `json:"observed_at_ms,omitempty"`
-	AgeS         *int64 `json:"age_s,omitempty"`
-	RowCount     *int64 `json:"row_count,omitempty"`
-	Revision     *int64 `json:"revision,omitempty"`
+	ObservedAtMS *int64 `json:"observed_at_ms"`
+	AgeS         *int64 `json:"age_s"`
+	RowCount     *int64 `json:"row_count"`
+	Revision     *int64 `json:"revision"`
+	Reason       string `json:"reason"`
 }
 
 type DBReadShadowFreshness struct {
 	Status  string                        `json:"status"`
-	MaxAgeS *int64                        `json:"max_age_s,omitempty"`
+	MaxAgeS *int64                        `json:"max_age_s"`
 	Sources []DBReadShadowSourceFreshness `json:"sources"`
 }
 
@@ -79,10 +80,10 @@ type DBReadShadowReport struct {
 	Status             string                 `json:"status"`
 	GeneratedAtMS      int64                  `json:"generated_at_ms"`
 	LegacySource       string                 `json:"legacy_source"`
-	CompareMode        string                 `json:"compare_mode,omitempty"`
-	EvidenceReason     string                 `json:"evidence_reason,omitempty"`
+	CompareMode        string                 `json:"compare_mode"`
+	EvidenceReason     string                 `json:"evidence_reason"`
 	DBSource           string                 `json:"db_source"`
-	DBPath             string                 `json:"db_path,omitempty"`
+	DBPath             string                 `json:"db_path"`
 	ObservationStart   string                 `json:"observation_start"`
 	MinObservationDays int                    `json:"min_observation_days"`
 	ReviewDate         string                 `json:"review_date"`
@@ -90,8 +91,8 @@ type DBReadShadowReport struct {
 	ExitCriteria       []string               `json:"exit_criteria"`
 	Pools              []DBReadShadowPool     `json:"pools"`
 	Freshness          DBReadShadowFreshness  `json:"freshness"`
-	Residuals          []DBReadShadowResidual `json:"residuals,omitempty"`
-	Error              string                 `json:"error,omitempty"`
+	Residuals          []DBReadShadowResidual `json:"residuals"`
+	Error              string                 `json:"error"`
 }
 
 func dbReadShadowExitCriteria() []string {
@@ -132,7 +133,7 @@ func observedWatermark(obs bridgedb.SourceObservation) bool {
 }
 
 func shadowSourceFreshness(source string, obs bridgedb.SourceObservation, observed bool, nowMS int64) DBReadShadowSourceFreshness {
-	out := DBReadShadowSourceFreshness{Source: source, Status: DBReadShadowStatusUnknown}
+	out := DBReadShadowSourceFreshness{Source: source, Status: DBReadShadowStatusUnknown, Reason: "source unobserved"}
 	if !observed {
 		return out
 	}
@@ -216,6 +217,9 @@ func makeShadowMetric(legacy, db *int64, detail string) DBReadShadowMetric {
 // the comparison itself UNKNOWN (scope/health not comparable). Values are
 // never coerced: a fabricated online count must not read as a real diff.
 func unknownShadowMetric(legacy, db *int64, detail string) DBReadShadowMetric {
+	if strings.TrimSpace(detail) == "" {
+		detail = "metric not comparable: source unobserved"
+	}
 	return DBReadShadowMetric{
 		Legacy: copyInt64Ptr(legacy), DB: copyInt64Ptr(db),
 		Status: DBReadShadowStatusUnknown, Detail: detail,
@@ -261,6 +265,9 @@ func dbReadShadowBaseReport(dbPath string, nowMS int64) DBReadShadowReport {
 		MinObservationDays: DBReadShadowMinObservationDays,
 		ReviewDate:         DBReadShadowReviewDate,
 		LegacyRetireDate:   DBReadShadowLegacyRetireDate,
+		CompareMode:        DBReadCompareLegacyVsDB,
+		EvidenceReason:     "not_applied",
+		Residuals:          []DBReadShadowResidual{},
 		ExitCriteria:       dbReadShadowExitCriteria(),
 	}
 }
@@ -271,7 +278,7 @@ func unknownPoolsReport(dbPath string, legacy *OverviewSummary, nowMS int64, err
 	sources := []string{bridgedb.SourceDashComponents, bridgedb.SourceDashLeases, bridgedb.SourceDashSessions, bridgedb.SourceDashEvents}
 	freshSources := make([]DBReadShadowSourceFreshness, 0, len(sources))
 	for _, source := range sources {
-		freshSources = append(freshSources, DBReadShadowSourceFreshness{Source: source, Status: DBReadShadowStatusUnknown})
+		freshSources = append(freshSources, DBReadShadowSourceFreshness{Source: source, Status: DBReadShadowStatusUnknown, Reason: "source unobserved"})
 	}
 	fresh := shadowFreshness(freshSources)
 	rep.Freshness = fresh
