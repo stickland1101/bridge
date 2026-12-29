@@ -4,6 +4,8 @@ package deadpkgguard
 // in the beta tree, verified 2026-12-29). They must not return.
 var Deleted = []string{
 	"bootstraprelease",
+	"branchmgmt",
+	"mountguard",
 	"publicrelease",
 	"releasebootstrap",
 	"sandboxgate",
