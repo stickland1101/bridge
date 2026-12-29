@@ -36,20 +36,19 @@ func digestPinned(ref string) bool {
 }
 
 func ValidateDeclarativeSpec(s DeclarativeSpec) error {
-	if s.Method != "compose" {
-		return errors.New("deploy_method must be compose")
-	}
-	if strings.TrimSpace(s.ComposeFile) == "" {
-		return errors.New("compose_file required")
-	}
-	if !digestPinned(s.Image) {
-		return errors.New("image must be digest pinned (repo@sha256:<64hex>)")
-	}
-	if !digestPinned(s.PreviousImage) {
-		return errors.New("previous_image must be digest pinned for layer-1 rollback")
-	}
-	if s.Image == s.PreviousImage {
-		return errors.New("previous_image must differ from image")
+	for _, c := range []struct {
+		ok  bool
+		msg string
+	}{
+		{s.Method == "compose", "deploy_method must be compose"},
+		{strings.TrimSpace(s.ComposeFile) != "", "compose_file required"},
+		{digestPinned(s.Image), "image must be digest pinned (repo@sha256:<64hex>)"},
+		{digestPinned(s.PreviousImage), "previous_image must be digest pinned for layer-1 rollback"},
+		{s.Image != s.PreviousImage, "previous_image must differ from image"},
+	} {
+		if !c.ok {
+			return errors.New(c.msg)
+		}
 	}
 	return nil
 }
