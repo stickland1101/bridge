@@ -54,7 +54,12 @@ def run_stage(stage, base):
         print(f"[green-gate] stage={stage} cand clean, base skipped", flush=True)
         print("\n".join(l for l in c["out"].splitlines() if l.startswith(("ok", "FAIL", "?")))[-3000:], flush=True)
         return 0
-    run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+    run(f"git fetch -q origin {base} || true", timeout=300, stage="base-fetch")
+    run("git worktree remove --force /tmp/base-wt || true", timeout=120, stage="base-wt-clean")
+    w = run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+    if w["rc"] != 0 or not os.path.isdir("/tmp/base-wt"):
+        print(f"[green-gate] base worktree failed rc={w['rc']} out={w['out'][-500:]}", flush=True)
+        return 1
     b = run(cmd, "/tmp/base-wt", 600, f"{stage}-base")
     new = [x for x in parse(c["out"]) if x not in parse(b["out"])]
     print(f"[green-gate] stage={stage} new={new}", flush=True)
@@ -171,7 +176,12 @@ def main_inner():
     empty = {"out": "", "rc": 0, "cmd": "skipped-cand-clean", "dur_s": 0}
     base_vet = base_test = empty
     if needs_base(vet_findings(cand_vet["out"])) or needs_base(test_fails(cand_test["out"])):
-        run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+        run(f"git fetch -q origin {base} || true", timeout=300, stage="base-fetch")
+    run("git worktree remove --force /tmp/base-wt || true", timeout=120, stage="base-wt-clean")
+    w = run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+    if w["rc"] != 0 or not os.path.isdir("/tmp/base-wt"):
+        print(f"[green-gate] base worktree failed rc={w['rc']} out={w['out'][-500:]}", flush=True)
+        return 1
         with ThreadPoolExecutor(max_workers=2) as ex:
             fv = ex.submit(run, "go vet ./...", "/tmp/base-wt", 600, "vet-base")
             ft = ex.submit(run, "go test ./...", "/tmp/base-wt", 600, "test-base")
