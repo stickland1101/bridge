@@ -1,3 +1,4 @@
+// Package mutationscore scores mutation runs and gates enforce rollout.
 package mutationscore
 
 // Score is killed/total; an empty mutant set scores 1 (nothing survived).
