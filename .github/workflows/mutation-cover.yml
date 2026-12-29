@@ -1,3 +1,4 @@
+# 静默CI (2026-12-29): job恒success不发fail邮件, 成败看VERDICT行/verdict artifact, ci_probe判读打回.
 # caller: this workflow is the scheduled mutation/coverage entry (ci-5); green-gate validates it on feat/** push.
 name: mutation-cover
 on:
@@ -7,6 +8,7 @@ concurrency: {group: mutation-cover, cancel-in-progress: false}
 jobs:
   mutation-cover:
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -20,3 +22,17 @@ jobs:
           gremlins unleash --threshold-efficacy 90 ./... || echo "mutation below threshold (shadow)"
       - uses: actions/upload-artifact@v4
         with: {name: ci-envelope, path: cover.out}
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=mutation-cover job=mutation-cover status=$JOB_STATUS" | tee verdict-mutation-cover-mutation-cover.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-mutation-cover-mutation-cover
+          path: verdict-mutation-cover-mutation-cover.txt
+          if-no-files-found: warn
