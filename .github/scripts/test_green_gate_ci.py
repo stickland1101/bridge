@@ -83,3 +83,12 @@ class GateStage(unittest.TestCase):
         self.assertFalse(gg.stage_valid("mutation"))
 if __name__ == "__main__":
     unittest.main()
+
+class MutationAsync(unittest.TestCase):
+    def test_mutation_fail_not_gate(self):
+        self.assertEqual(gg.gate_failures(0, [], [], "pass",
+                         {"status": "fail", "score": 43.75}), [])
+        self.assertTrue(gg.gate_failures(0, [], ["x"], "pass",
+                        {"status": "fail", "score": None}))
+        self.assertEqual(gg.gate_failures(0, [], [], "base_fail",
+                         {"status": "pass", "score": 95}), [])
