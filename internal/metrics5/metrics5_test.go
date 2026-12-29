@@ -200,3 +200,49 @@ func TestMetrics5IntegrationJSONRoundTrip(t *testing.T) {
 		t.Fatalf("round trip mismatch %+v vs %+v", back, rep)
 	}
 }
+
+func TestMetrics5ValidateBoundaries(t *testing.T) {
+	base, err := Compute(goodInput())
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	valid := []struct {
+		name   string
+		mutate func(*Report)
+	}{
+		{"df-0", func(r *Report) { r.DfPct = f64(0) }},
+		{"df-max", func(r *Report) { r.DfPct = f64(MaxDfPct) }},
+		{"rate-0", func(r *Report) { r.NewHandleRate = 0; r.FalseBlockedRate = 0 }},
+		{"rate-1", func(r *Report) { r.NewHandleRate = 1; r.FalseBlockedRate = 1 }},
+		{"age-minus-1h", func(r *Report) { r.CollectedAt = testNow.Add(time.Hour) }},
+		{"age-max", func(r *Report) { r.CollectedAt = testNow.Add(-MaxEvidenceAge) }},
+		{"denominator-1", func(r *Report) { r.HandleRateDenominator = 1 }},
+	}
+	for _, tc := range valid {
+		rep := base
+		tc.mutate(&rep)
+		if err := rep.Validate(testNow); err != nil {
+			t.Fatalf("%s boundary must pass: %v", tc.name, err)
+		}
+	}
+	invalid := []struct {
+		name   string
+		mutate func(*Report)
+	}{
+		{"df-neg", func(r *Report) { r.DfPct = f64(-0.1) }},
+		{"df-over", func(r *Report) { r.DfPct = f64(MaxDfPct + 0.1) }},
+		{"rate-neg", func(r *Report) { r.NewHandleRate = -0.1 }},
+		{"false-rate-over", func(r *Report) { r.FalseBlockedRate = 1.1 }},
+		{"age-future-over-1h", func(r *Report) { r.CollectedAt = testNow.Add(time.Hour + time.Second) }},
+		{"age-over-max", func(r *Report) { r.CollectedAt = testNow.Add(-MaxEvidenceAge - time.Second) }},
+		{"denominator-neg", func(r *Report) { r.HandleRateDenominator = -1 }},
+		{"report-ref-blank", func(r *Report) { r.ReportRef = "  " }},
+	}
+	for _, tc := range invalid {
+		rep := base
+		tc.mutate(&rep)
+		if err := rep.Validate(testNow); err == nil {
+			t.Fatalf("%s must fail Validate", tc.name)
+		}
+	}
+}
