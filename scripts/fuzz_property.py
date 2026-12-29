@@ -77,10 +77,13 @@ def _candidates(case):
         yield 1
 
 
+def _size(case):
+    return len(json.dumps(case, default=str, sort_keys=True))
+
+
 def shrink(case, fails):
     """Greedy: accept any strictly-smaller candidate that still fails."""
-    def size(c):
-        return len(json.dumps(c, default=str, sort_keys=True))
+    size = _size
     improved = True
     while improved:
         improved = False
