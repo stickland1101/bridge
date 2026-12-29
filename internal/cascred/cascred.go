@@ -11,22 +11,23 @@ import (
 
 var ErrInvalidOwner = errors.New("invalid owner")
 
+var ownerPrefixes = []string{"session:", "person:"}
+var placeholderMarks = []string{"placeholder", "main-session", "tbd", "unknown", "todo"}
+
 // ValidOwner reports whether s is a named owner: session:<id> or person:<name>.
 // Placeholders are rejected.
 func ValidOwner(s string) bool {
-	rest := ""
-	if strings.HasPrefix(s, "session:") {
-		rest = strings.TrimPrefix(s, "session:")
-	} else if strings.HasPrefix(s, "person:") {
-		rest = strings.TrimPrefix(s, "person:")
-	} else {
-		return false
+	rest, ok := "", false
+	for _, p := range ownerPrefixes {
+		if strings.HasPrefix(s, p) {
+			rest, ok = strings.TrimPrefix(s, p), true
+		}
 	}
-	if strings.TrimSpace(rest) == "" {
+	if !ok || strings.TrimSpace(rest) == "" {
 		return false
 	}
 	low := strings.ToLower(rest)
-	for _, bad := range []string{"placeholder", "main-session", "tbd", "unknown", "todo"} {
+	for _, bad := range placeholderMarks {
 		if strings.Contains(low, bad) {
 			return false
 		}
