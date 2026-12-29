@@ -36,6 +36,7 @@ def run_stage(stage, base):
     if stage == "property":
         p = run("go test -run 'Property|Rapid|Gopter' -count=1 ./...", timeout=600, stage="property")
         print(p["out"][-2000:], flush=True)
+        print(f"[green-gate] property fail_lines={fail_lines(p['out'])}", flush=True)
         return 0 if p["rc"] == 0 else 1
     if stage == "vet":
         cmd = "go vet ./..."
@@ -65,6 +66,7 @@ def run_stage(stage, base):
     print(f"[green-gate] stage={stage} new={new}", flush=True)
     if new:
         print(c["out"][-3000:], flush=True)
+        print(f"[green-gate] stage={stage} fail_lines={fail_lines(c['out'])}", flush=True)
     return 1 if new else 0
 
 def run(cmd, cwd=".", timeout=None, stage=None):
@@ -97,6 +99,10 @@ def vet_findings(out):
 def test_fails(out):
     return sorted({l.split()[1] for l in out.splitlines()
                    if l.startswith(("FAIL\t", "FAIL ")) and len(l.split()) > 1})
+
+
+def fail_lines(out):
+    return [l.strip() for l in out.splitlines() if l.strip().startswith("--- FAIL")][:40]
 
 def changed_pkgs(base):
     r = run(f"git diff --name-only {base}...HEAD -- '*.go'", timeout=120, stage="changed-pkgs")
@@ -234,6 +240,9 @@ def main_inner():
             fv = ex.submit(run, "go vet ./...", "/tmp/base-wt", 600, "vet-base")
             ft = ex.submit(run, "go test ./...", "/tmp/base-wt", 600, "test-base")
             base_vet, base_test = fv.result(), ft.result()
+    for _n,_c in (("cand_test",cand_test),("base_test",base_test),("property",prop)):
+        _fl=fail_lines(_c["out"])
+        if _fl: print(f"[green-gate] {_n} fail_lines={_fl}", flush=True)
     cmds += [cand_vet, cand_test]
     vet_new = [f for f in vet_findings(cand_vet["out"]) if f not in vet_findings(base_vet["out"])]
     test_new = [f for f in test_fails(cand_test["out"]) if f not in test_fails(base_test["out"])]
