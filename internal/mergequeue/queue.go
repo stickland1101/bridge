@@ -22,12 +22,29 @@ type Queue struct {
 
 func New() *Queue { return &Queue{} }
 
+// headIndex is the single scan behind Head/CanWrite/Advance.
+func (q *Queue) headIndex() int {
+	for i, e := range q.entries {
+		if !e.Parked {
+			return i
+		}
+	}
+	return -1
+}
+
+func (q *Queue) find(branch string) int {
+	for i, e := range q.entries {
+		if e.Branch == branch {
+			return i
+		}
+	}
+	return -1
+}
+
 // Enqueue appends branch at the tail; duplicate branch is rejected.
 func (q *Queue) Enqueue(branch, headSHA string) bool {
-	for _, e := range q.entries {
-		if e.Branch == branch {
-			return false
-		}
+	if q.find(branch) >= 0 {
+		return false
 	}
 	q.entries = append(q.entries, Entry{Branch: branch, HeadSHA: headSHA})
 	return true
@@ -35,10 +52,8 @@ func (q *Queue) Enqueue(branch, headSHA string) bool {
 
 // Head returns the first non-parked entry: the only verifiable one.
 func (q *Queue) Head() (Entry, bool) {
-	for _, e := range q.entries {
-		if !e.Parked {
-			return e, true
-		}
+	if i := q.headIndex(); i >= 0 {
+		return q.entries[i], true
 	}
 	return Entry{}, false
 }
@@ -52,15 +67,14 @@ func (q *Queue) CanWrite(branch string) bool {
 // Advance settles the head: success dequeues it, failure ejects it;
 // either way the outcome is recorded and the next entry becomes head.
 func (q *Queue) Advance(success bool) (Entry, bool) {
-	for i, e := range q.entries {
-		if e.Parked {
-			continue
-		}
-		q.entries = append(q.entries[:i], q.entries[i+1:]...)
-		q.done = append(q.done, Result{Branch: e.Branch, HeadSHA: e.HeadSHA, Success: success})
-		return e, true
+	i := q.headIndex()
+	if i < 0 {
+		return Entry{}, false
 	}
-	return Entry{}, false
+	e := q.entries[i]
+	q.entries = append(q.entries[:i], q.entries[i+1:]...)
+	q.done = append(q.done, Result{Branch: e.Branch, HeadSHA: e.HeadSHA, Success: success})
+	return e, true
 }
 
 // Park moves branch to the beta lot: it keeps its place but is skipped.
@@ -70,11 +84,9 @@ func (q *Queue) Park(branch string) bool { return q.setParked(branch, true) }
 func (q *Queue) Unpark(branch string) bool { return q.setParked(branch, false) }
 
 func (q *Queue) setParked(branch string, parked bool) bool {
-	for i := range q.entries {
-		if q.entries[i].Branch == branch {
-			q.entries[i].Parked = parked
-			return true
-		}
+	if i := q.find(branch); i >= 0 {
+		q.entries[i].Parked = parked
+		return true
 	}
 	return false
 }
