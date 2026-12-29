@@ -29,5 +29,9 @@ type RollbackPlan struct {
 // RollbackPlan returns the declarative rollback steps for a train.
 func (s Spec) RollbackPlan(trainID string) RollbackPlan {
 	return RollbackPlan{Layer: s.RollbackLayer, TrainID: trainID,
-		Steps: []string{"freeze-land", "revert-train:" + trainID, "re-gate", "unfreeze"}}
+		Steps: layer1Steps(trainID)}
+}
+
+func layer1Steps(trainID string) []string {
+	return []string{"freeze-land", "revert-train:" + trainID, "re-gate", "unfreeze"}
 }
