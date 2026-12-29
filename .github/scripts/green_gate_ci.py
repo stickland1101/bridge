@@ -101,7 +101,7 @@ def test_fails(out):
 def changed_pkgs(base):
     r = run(f"git diff --name-only {base}...HEAD -- '*.go'", timeout=120, stage="changed-pkgs")
     pkgs = sorted({"./" + str(Path(f).parent) for f in r["out"].splitlines() if f.endswith(".go")})
-    return [p for p in pkgs if p != "./."]
+    return [p for p in pkgs if p != "./." and Path(p[2:]).is_dir()]  # 已删包目录不存在, gremlins 会 setup fail
 
 def mutation_cmd(base, threshold, explicit_pkgs, changed_pkgs_list=None):
     # 默认 --diff 只变异 diff 触及行 (整包 gremlins PR#148 timeout900); 显式 MUTATION_PKGS 按包整包跑
