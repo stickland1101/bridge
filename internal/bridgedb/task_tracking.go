@@ -21,6 +21,15 @@ const (
 	TaskStateDeployed = "deployed"
 	TaskStateCanary   = "canary"
 	TaskStateDone     = "done"
+	// Side states (防丢弃): off the main chain, not in TaskStates order.
+	TaskStateBlocked      = "blocked"
+	TaskStateWaitingHuman = "waiting_human"
+	TaskStateException    = "exception"
+	TaskStateDeadLetter   = "dead_letter"
+
+	TaskActionLane   = "lane"
+	TaskActionHuman  = "human"
+	TaskActionConfig = "config"
 
 	TaskSourceOwner = "reconciler-owner"
 
@@ -76,6 +85,13 @@ type Task struct {
 	PromptRef         string `json:"prompt_ref,omitempty"`
 	PromptSHA256      string `json:"prompt_sha256,omitempty"`
 	MetadataJSON      string `json:"metadata_json,omitempty"`
+	ParentTaskID           string `json:"parent_task_id,omitempty"`
+	ActionKind             string `json:"action_kind,omitempty"`
+	Priority               string `json:"priority,omitempty"`
+	GateExecutorCapability string `json:"gate_executor_capability,omitempty"`
+	FrozenReason           string `json:"frozen_reason,omitempty"`
+	GateTTLAt              int64  `json:"gate_ttl_at,omitempty"`
+	GateEvidenceSource     string `json:"gate_evidence_source,omitempty"`
 }
 
 type TaskCreate struct {
@@ -105,6 +121,13 @@ type TaskCreate struct {
 	PromptRef      string
 	PromptSHA256   string
 	MetadataJSON   string
+	ParentTaskID           string
+	ActionKind             string
+	Priority               string
+	GateExecutorCapability string
+	FrozenReason           string
+	GateTTLAt              int64
+	GateEvidenceSource     string
 }
 
 type TaskClaim struct {
@@ -202,7 +225,16 @@ type TaskPlanItem struct {
 	Done          bool   `json:"done"`
 }
 
-func IsTaskState(s string) bool { return TaskStateIndex(s) >= 0 }
+func IsTaskState(s string) bool {
+	if TaskStateIndex(s) >= 0 {
+		return true
+	}
+	switch s {
+	case TaskStateBlocked, TaskStateWaitingHuman, TaskStateException, TaskStateDeadLetter:
+		return true
+	}
+	return false
+}
 
 func TaskStateIndex(s string) int {
 	for i, v := range TaskStates {
@@ -245,13 +277,15 @@ func TaskStateFromLane(laneState string) string {
 const taskSelectCols = `task_id, trace_id, source, lane_id, session_id, instance_id, state,
 claim_token_hash, claim_owner, claim_expires_at, epoch, sla_deadline_at,
 executor_role, executor_demoted_to, title, repo, branch, marker, head_sha,
-started_at, ended_at, updated_at, created_at, exit_code, error, prompt_ref, prompt_sha256, metadata_json`
+started_at, ended_at, updated_at, created_at, exit_code, error, prompt_ref, prompt_sha256, metadata_json,
+parent_task_id, action_kind, priority, gate_executor_capability, frozen_reason, gate_ttl_at, gate_evidence_source`
 
 const taskSelectExpr = `COALESCE(task_id,''), COALESCE(trace_id,''), COALESCE(source,''), COALESCE(lane_id,''),
 COALESCE(session_id,''), COALESCE(instance_id,''), COALESCE(state,''),
 COALESCE(claim_token_hash,''), COALESCE(claim_owner,''), COALESCE(claim_expires_at,0), COALESCE(epoch,0), COALESCE(sla_deadline_at,0),
 COALESCE(executor_role,'authority'), COALESCE(executor_demoted_to,''), COALESCE(title,''), COALESCE(repo,''), COALESCE(branch,''), COALESCE(marker,''), COALESCE(head_sha,''),
-COALESCE(started_at,0), COALESCE(ended_at,0), COALESCE(updated_at,0), COALESCE(created_at,0), COALESCE(exit_code,0), COALESCE(error,''), COALESCE(prompt_ref,''), COALESCE(prompt_sha256,''), COALESCE(metadata_json,'{}')`
+COALESCE(started_at,0), COALESCE(ended_at,0), COALESCE(updated_at,0), COALESCE(created_at,0), COALESCE(exit_code,0), COALESCE(error,''), COALESCE(prompt_ref,''), COALESCE(prompt_sha256,''), COALESCE(metadata_json,'{}'),
+COALESCE(parent_task_id,''), COALESCE(action_kind,'lane'), COALESCE(priority,''), COALESCE(gate_executor_capability,''), COALESCE(frozen_reason,''), COALESCE(gate_ttl_at,0), COALESCE(gate_evidence_source,'')`
 
 func scanTaskRow(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
@@ -260,6 +294,7 @@ func scanTaskRow(sc interface{ Scan(...any) error }) (Task, error) {
 		&t.ClaimTokenHash, &t.ClaimOwner, &t.ClaimExpiresAt, &t.Epoch, &t.SLADeadlineAt,
 		&t.ExecutorRole, &t.ExecutorDemotedTo, &t.Title, &t.Repo, &t.Branch, &t.Marker, &t.HeadSHA,
 		&t.StartedAt, &t.EndedAt, &t.UpdatedAt, &t.CreatedAt, &t.ExitCode, &t.Error, &t.PromptRef, &t.PromptSHA256, &t.MetadataJSON,
+		&t.ParentTaskID, &t.ActionKind, &t.Priority, &t.GateExecutorCapability, &t.FrozenReason, &t.GateTTLAt, &t.GateEvidenceSource,
 	)
 	return t, err
 }
@@ -316,6 +351,14 @@ func normalizeTaskCreate(in TaskCreate) (TaskCreate, error) {
 			return in, fmt.Errorf("%w: active task requires claim token/owner/expiry/epoch", ErrInvalid)
 		}
 	}
+	in.ParentTaskID = clipTaskText(in.ParentTaskID, 256)
+	if in.ActionKind = clipTaskText(in.ActionKind, 64); in.ActionKind == "" {
+		in.ActionKind = TaskActionLane
+	}
+	in.Priority = clipTaskText(in.Priority, 16)
+	in.GateExecutorCapability = clipTaskText(in.GateExecutorCapability, 256)
+	in.FrozenReason = clipTaskText(in.FrozenReason, 512)
+	in.GateEvidenceSource = clipTaskText(in.GateEvidenceSource, 128)
 	in.Title = clipTaskText(in.Title, 512)
 	in.Repo = clipTaskText(in.Repo, 256)
 	in.Branch = clipTaskText(in.Branch, 256)
@@ -526,12 +569,14 @@ func (s *Store) CreateTask(ctx context.Context, in TaskCreate) (Task, error) {
 			task_id, trace_id, source, lane_id, session_id, instance_id, state,
 			claim_token_hash, claim_owner, claim_expires_at, epoch, sla_deadline_at,
 			executor_role, executor_demoted_to, title, repo, branch, marker, head_sha,
-			started_at, ended_at, updated_at, created_at, exit_code, error, prompt_ref, prompt_sha256, metadata_json
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			started_at, ended_at, updated_at, created_at, exit_code, error, prompt_ref, prompt_sha256, metadata_json,
+			parent_task_id, action_kind, priority, gate_executor_capability, frozen_reason, gate_ttl_at, gate_evidence_source
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.TaskID, in.TraceID, in.Source, in.LaneID, in.SessionID, in.InstanceID, in.State,
 			in.ClaimTokenHash, in.ClaimOwner, in.ClaimExpiresAt, in.Epoch, in.SLADeadlineAt,
 			TaskExecutorAuthority, "", in.Title, in.Repo, in.Branch, in.Marker, in.HeadSHA,
-			in.StartedAt, in.EndedAt, in.UpdatedAt, in.CreatedAt, in.ExitCode, in.Error, in.PromptRef, in.PromptSHA256, in.MetadataJSON)
+			in.StartedAt, in.EndedAt, in.UpdatedAt, in.CreatedAt, in.ExitCode, in.Error, in.PromptRef, in.PromptSHA256, in.MetadataJSON,
+			in.ParentTaskID, in.ActionKind, in.Priority, in.GateExecutorCapability, in.FrozenReason, in.GateTTLAt, in.GateEvidenceSource)
 		if err != nil {
 			return err
 		}
