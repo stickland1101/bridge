@@ -113,6 +113,8 @@ func main() {
 		cmdContextMeter(os.Args[2:])
 	case "docs":
 		cmdDocs(os.Args[2:])
+	case "flag-audit":
+		cmdFlagAudit(os.Args[2:])
 	case "tasks":
 		cmdTasks(os.Args[2:])
 	case "task":
