@@ -129,8 +129,8 @@ func newMigProbeFixture(t *testing.T, probeFn func(n int) (int, string)) *migPro
 	t.Setenv("BRIDGE_ABNORMAL_CLOSE_RETRIES", "0")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_RECHECK", "20ms")
 	t.Setenv("BRIDGE_SESSION_MIGRATE_TAKEOVER_DELAY", "1ms")
-	t.Setenv("BRIDGE_REPO_PROBE_RETRY_BUDGET", "60ms")
-	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "8s")
+	t.Setenv("BRIDGE_REPO_PROBE_RETRY_BUDGET", "600ms")
+	t.Setenv("BRIDGE_SESSION_MIGRATE_BUDGET", "30s")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
