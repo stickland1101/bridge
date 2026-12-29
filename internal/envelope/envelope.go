@@ -271,10 +271,7 @@ func (e Envelope) Hash() string {
 	c.F2P, c.P2P = sorted(c.F2P), sorted(c.P2P)
 	c.Reasons, c.Warnings = sorted(c.Reasons), sorted(c.Warnings)
 	c.RequiredEscapeIDs = sorted(c.RequiredEscapeIDs)
-	c.TestTypes = slices.Clone(c.TestTypes)
-	for i := range c.TestTypes {
-		c.TestTypes[i].ScenarioIDs = sorted(c.TestTypes[i].ScenarioIDs)
-	}
+	c.TestTypes = sortedBindings(c.TestTypes)
 	c.Handles = slices.Clone(c.Handles)
 	slices.SortFunc(c.Handles, func(a, b Handle) int {
 		if a.Layer != b.Layer {
@@ -291,5 +288,18 @@ func (e Envelope) Hash() string {
 func sorted(in []string) []string {
 	out := slices.Clone(in)
 	slices.Sort(out)
+	return out
+}
+
+// sortedBindings canonicalizes test-type bindings for Hash without
+// mutating the receiver: bindings sorted by type, scenario ids sorted.
+func sortedBindings(in []TestTypeBinding) []TestTypeBinding {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].ScenarioIDs = sorted(out[i].ScenarioIDs)
+	}
+	slices.SortFunc(out, func(a, b TestTypeBinding) int {
+		return strings.Compare(a.Type, b.Type)
+	})
 	return out
 }
