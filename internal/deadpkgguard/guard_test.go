@@ -3,12 +3,12 @@ package deadpkgguard
 import (
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"testing"
 )
 
 func TestDeletedAbsent(t *testing.T) {
-	if !sort.StringsIsSorted(Deleted) {
+	if !slices.IsSorted(Deleted) {
 		t.Fatal("Deleted not sorted")
 	}
 	seen := map[string]bool{}
