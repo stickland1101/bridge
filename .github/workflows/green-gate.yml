@@ -218,6 +218,8 @@ jobs:
           GATE_MODE: full
           MUTATION_PKGS: ${{ inputs.mutation_pkgs || '' }}
           MUTATION_THRESHOLD: ${{ inputs.mutation_threshold || '90' }}
+          SKIP_COVER_ENFORCE: "1"
+          SKIP_COVER_BUDGET: "3"
         continue-on-error: true
         run: python3 .github/scripts/green_gate_ci.py
       - name: upload ci-envelope
