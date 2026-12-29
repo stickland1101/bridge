@@ -1,0 +1,67 @@
+[
+ {
+  "canary": "single session read-end, dual snapshot blob rows",
+  "default": "no-flag wiring",
+  "name": "blob-cas",
+  "owner": "main-session",
+  "rollback": "close write-end, keep ExpandLine",
+  "state": "off",
+  "target": "4-piece wiring"
+ },
+ {
+  "canary": "traffic gate + applied_target==slot_desired dual snapshot",
+  "default": "applied=false",
+  "name": "dynconc",
+  "owner": "main-session",
+  "rollback": "applied=false",
+  "state": "shadow",
+  "target": "applied=true"
+ },
+ {
+  "canary": "A/B/C/D gates PASS first",
+  "default": "PIPELINE_ENABLED=0",
+  "name": "auto-claim",
+  "owner": "main-session",
+  "rollback": "PIPELINE_ENABLED=0",
+  "state": "off",
+  "target": "auto-claim one train"
+ },
+ {
+  "canary": "shadow row non-HOLD + 12 gates",
+  "default": "MODE=shadow",
+  "name": "trunk-caller",
+  "owner": "main-session",
+  "rollback": "delete trunk-caller.env",
+  "state": "shadow",
+  "target": "REAL land"
+ },
+ {
+  "canary": "verify rc0 dual snapshot + deny true row",
+  "default": "mode=shadow",
+  "name": "channel-health",
+  "owner": "main-session",
+  "rollback": "rollback.py --apply",
+  "state": "shadow",
+  "target": "enforce"
+ },
+ {
+  "canary": "canary PASS 2026-12-23",
+  "default": "on",
+  "name": "cred-direct",
+  "owner": "main-session",
+  "rollback": "flag off",
+  "state": "enforce",
+  "target": "cleaned",
+  "evidence": "seed-import:canary PASS 2026-12-23"
+ },
+ {
+  "canary": "PASS 2026-12-23",
+  "default": "on",
+  "name": "retention",
+  "owner": "main-session",
+  "rollback": "flag off",
+  "state": "enforce",
+  "target": "cleaned",
+  "evidence": "seed-import:PASS 2026-12-23"
+ }
+]
