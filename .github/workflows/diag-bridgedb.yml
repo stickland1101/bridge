@@ -9,4 +9,4 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with: {go-version-file: go.mod, cache: true}
-      - run: go test -count=1 ./internal/bridgedb/ 2>&1 | grep -E -- '--- FAIL|FAIL|panic|Error' | head -40; true
+      - run: go test -count=1 -v -run 'TestTaskStateMachineClaimFencingAndEvents|TestTaskGateFieldsRoundtrip|TestGateReachability' ./internal/bridgedb/ 2>&1 | tail -30; true
