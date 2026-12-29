@@ -25,8 +25,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -220,6 +222,49 @@ func newMigProbeFixture(t *testing.T, probeFn func(n int) (int, string)) *migPro
 	return fx
 }
 
+// killLeaseAUnreachable kills lease-a so that its executor HTTP API is
+// unreachable BEFORE the session death can start migration. fakeLease.kill
+// destroys sessions first (srv.Close only kills sessions, the HTTP handler
+// keeps serving /v1/exec) and closes the httptest listener second, so the
+// migration harvest races the listener close: when the runner wins, harvest
+// succeeds against the still-listening source and no
+// MIGRATE-PRESERVE-ISO-UNREACHABLE / harvest_unreachable=true is ever logged
+// (the flake this fixture used to hit). Closing the listener first and
+// waiting until dials are refused makes the unreachable harvest ledger
+// deterministic; only then is the session destroyed to trigger migration.
+func (fx *migProbeFixture) killLeaseAUnreachable(t *testing.T) {
+	t.Helper()
+	l := fx.leaseA
+	u, err := url.Parse(l.ts.URL)
+	if err != nil {
+		t.Fatalf("parse lease-a url: %v", err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		l.ts.CloseClientConnections()
+		l.ts.Close()
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		conn, derr := net.DialTimeout("tcp", u.Host, 200*time.Millisecond)
+		if derr != nil {
+			break
+		}
+		_ = conn.Close()
+		if time.Now().After(deadline) {
+			t.Fatalf("lease-a listener still accepting after Close: %s", u.Host)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	l.srv.Close()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Logf("lease-a httptest Close still draining after session destroy")
+	}
+}
+
 func (fx *migProbeFixture) write(t *testing.T, line string) {
 	t.Helper()
 	if _, err := io.WriteString(fx.inW, line+"\n"); err != nil {
@@ -278,7 +323,7 @@ func (fx *migProbeFixture) runMigration(t *testing.T) migRunResult {
 	if fx.preKill != nil {
 		fx.preKill()
 	}
-	fx.leaseA.kill()
+	fx.killLeaseAUnreachable(t)
 	if !fx.logs.waitFor(t, "MIGRATE-START", 20*time.Second) {
 		t.Fatalf("transport death did not start migration: %v", fx.logs.snapshot())
 	}
@@ -482,7 +527,7 @@ func (fx *migProbeFixture) runMigrationExpectingTerminal(t *testing.T) migRunRes
 	if !fx.out.waitFor(t, "from-home-lease-a", 30*time.Second) {
 		t.Fatalf("lease-a produced no output: %s", fx.out.String())
 	}
-	fx.leaseA.kill()
+	fx.killLeaseAUnreachable(t)
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
