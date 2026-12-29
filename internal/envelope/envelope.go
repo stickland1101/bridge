@@ -83,10 +83,7 @@ func isSHA256(s string) bool {
 }
 
 
-var scenarioKinds = map[string]bool{
-	"normal": true, "boundary": true, "compat": true,
-	"regression": true, "escape": true,
-}
+var scenarioKinds = []string{"normal", "boundary", "compat", "regression", "escape"}
 
 var changeKinds = map[string]bool{
 	"code": true, "ui": true, "api": true, "infra": true,
@@ -130,7 +127,7 @@ func (e Envelope) scenarioGate() (blocked, missing []string) {
 			blocked = append(blocked, "scenario_duplicate_id:"+s.ID)
 		}
 		present[s.ID] = true
-		if !scenarioKinds[s.Kind] {
+		if !slices.Contains(scenarioKinds, s.Kind) {
 			blocked = append(blocked, "scenario_kind_unknown:"+s.ID)
 		}
 		if s.Then == "" {
