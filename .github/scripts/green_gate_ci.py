@@ -50,6 +50,7 @@ def run_stage(stage, base):
     c = run(cmd, ".", 600, f"{stage}-cand")
     if not needs_base(parse(c["out"])):
         print(f"[green-gate] stage={stage} cand clean, base skipped", flush=True)
+        print("\n".join(l for l in c["out"].splitlines() if l.startswith(("ok", "FAIL", "?")))[-3000:], flush=True)
         return 0
     run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
     b = run(cmd, "/tmp/base-wt", 600, f"{stage}-base")

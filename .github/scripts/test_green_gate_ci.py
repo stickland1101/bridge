@@ -70,7 +70,7 @@ class Shard(unittest.TestCase):
         self.assertEqual(sorted(sum(parts, [])), sorted(pkgs))
         self.assertEqual(gg.shard_pkgs(pkgs, ""), pkgs)
     def test_workflow_test_matrix(self):
-        self.assertIn("shard: [0, 1, 2, 3]", WorkflowStructure.wf)
+        self.assertIn("shard: [0, 1, 2, 3, 4, 5, 6, 7]", WorkflowStructure.wf)
         self.assertIn("TEST_SHARD:", WorkflowStructure.wf)
 class CandFirst(unittest.TestCase):
     def test_needs_base_only_on_findings(self):
