@@ -151,14 +151,17 @@ def _wiring():
         ".github/scripts/green_gate_ci.py trunk_drills_gate() in main, ci-envelope trunk_gate_11",
         ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all"]}
 
+def _cmd_entry(name, rc):
+    return {"cmd": name, "rc": rc, "dur_s": 0}
+
 def extra_gates(base, cmds, td=None):
     """full道附加门: python测+skip-cover+trunk三演练, 返回(py,sc,td)."""
     py = []
     for f in changed_py_tests(base):
         r = run(f"python3 {f}", timeout=300, stage="py-test"); cmds.append(r)
         py.append({"file": f, "rc": r["rc"]})
-    sc = skip_cover_gate(base); cmds.append({"cmd": "skip_cover_gate", "rc": sc["rc"], "dur_s": 0})
-    td = td if td is not None else trunk_drills_gate(); cmds.append({"cmd": "trunk_drills_gate", "rc": td["rc"], "dur_s": 0})
+    sc = skip_cover_gate(base); cmds.append(_cmd_entry("skip_cover_gate", sc["rc"]))
+    td = td if td is not None else trunk_drills_gate(); cmds.append(_cmd_entry("trunk_drills_gate", td["rc"]))
     return py, sc, td
 
 def emit(verdict, failures, extra=None):
