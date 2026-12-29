@@ -14,6 +14,7 @@ set -- dash -listen 127.0.0.1:8767 -interval "${BRIDGE_DASH_INTERVAL:-10}" -proc
   -events-file "$STATE/sessions.jsonl" \
   -relay-control "$STATE/relay-control.json" \
   -relay-status "$STATE/relay-status.json" \
+  -creds-broker-socket "${BRIDGE_CREDS_BROKER_SOCKET:-$STATE/cred-broker/admin.sock}" \
   -config "$CONFIG"
 
 if [ -s "$auth_file" ]; then

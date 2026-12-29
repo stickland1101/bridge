@@ -516,6 +516,15 @@ func dbReadFrameEvidence(rep *DBReadShadowReport) (bool, string) {
 		if status == "" {
 			status = DBReadShadowStatusUnknown
 		}
+		var bad []string
+		for _, s := range rep.Freshness.Sources {
+			if s.Status != "ok" && s.Source != "" {
+				bad = append(bad, s.Source)
+			}
+		}
+		if len(bad) > 0 {
+			return false, "timer_" + status + ":" + strings.Join(bad, ",")
+		}
 		return false, "timer_" + status
 	}
 	if rep.Error != "" {

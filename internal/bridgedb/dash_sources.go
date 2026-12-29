@@ -306,7 +306,36 @@ func (s *Store) prepareDashComponents(rows []DashComponent) (dashComponentBatch,
 }
 
 func (s *Store) writeDashComponentsTx(ctx context.Context, tx *sql.Tx, b dashComponentBatch, observedAtMS int64) (SourceObservation, error) {
-	if err := pruneImportedTx(ctx, tx, "backends", "backend_id", b.keep); err != nil {
+	// The dash importer is the only writer of backends, so a non-empty
+	// complete snapshot also prunes pre-marker legacy rows (e.g. removed
+	// kaggle cards) that pruneImportedTx would keep forever.
+	if len(b.items) > 0 {
+		rows, err := tx.QueryContext(ctx, `SELECT backend_id FROM backends`)
+		if err != nil {
+			return SourceObservation{}, err
+		}
+		var drop []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return SourceObservation{}, err
+			}
+			if !b.keep[id] {
+				drop = append(drop, id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return SourceObservation{}, err
+		}
+		rows.Close()
+		for _, id := range drop {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM backends WHERE backend_id=?`, id); err != nil {
+				return SourceObservation{}, err
+			}
+		}
+	} else if err := pruneImportedTx(ctx, tx, "backends", "backend_id", b.keep); err != nil {
 		return SourceObservation{}, err
 	}
 	for _, r := range b.items {
