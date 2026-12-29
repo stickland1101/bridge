@@ -10,7 +10,8 @@ func Score(killed, total int) float64 {
 
 // Gate blocks only in enforce mode when score is below threshold or mutants survived.
 func Gate(score, threshold float64, survived int, enforce bool) bool {
-	return !enforce || (score >= threshold && survived == 0)
+	bad := score < threshold || survived > 0
+	return !(bad && enforce)
 }
 
 // Window is enforce-ready after >=20 shadow samples with no false block.
