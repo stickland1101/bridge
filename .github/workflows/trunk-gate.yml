@@ -1,3 +1,4 @@
+# 静默CI (2026-12-29): job恒success不发fail邮件, 成败看VERDICT行/verdict artifact, ci_probe判读打回.
 # trunk-gate: 自研 speculative prefix batch 组合门 (trunk 替换 beta)
 #
 # 背景: GitHub 原生 merge queue 个人号不可用, 故自研:
@@ -66,12 +67,14 @@ jobs:
   plan:
     name: plan (validate + matrix)
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
       candidates: ${{ steps.plan.outputs.candidates }}
       base_sha: ${{ steps.plan.outputs.base_sha }}
+      ok: ${{ steps.verdict.outputs.ok }}
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -247,11 +250,29 @@ jobs:
           path: ${{ runner.temp }}/schema-verdict.json
           if-no-files-found: warn
           retention-days: 14
+      - name: verdict (silent CI)
+        if: always()
+        id: verdict
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=trunk-gate job=plan status=$JOB_STATUS" | tee verdict-trunk-gate-plan.txt
+          echo "ok=$([ "$v" = pass ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-trunk-gate-plan
+          path: verdict-trunk-gate-plan.txt
+          if-no-files-found: warn
 
   gate:
     name: "gate P${{ matrix.k }} (${{ matrix.id }})"
     needs: plan
+    if: needs.plan.outputs.ok == 'true'
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -430,14 +451,29 @@ jobs:
             ${{ runner.temp }}/gate.log
           if-no-files-found: warn
           retention-days: 14
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=trunk-gate job=gate status=$JOB_STATUS" | tee verdict-trunk-gate-gate.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-trunk-gate-gate-${{ strategy.job-index }}
+          path: verdict-trunk-gate-gate.txt
+          if-no-files-found: warn
 
   land:
     name: land (FF main + dispatch docker)
     needs: [plan, gate]
     # gate 红也要收 verdict 做踢出判定; plan 红则无从 land.
     # !cancelled(): always() 在 run 被取消时仍执行, 取消本意停班绝不能 land.
-    if: ${{ !cancelled() && always() && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && always() && needs.plan.outputs.ok == 'true' }}
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     timeout-minutes: 15
     # 全局串行 land. 注意: GitHub 同 group 只保留一个 pending, 第三个 land
     # 到达会取消已排队者 (该班无 verdict 静默消失). keeper 必须单飞 dispatch:
@@ -663,3 +699,17 @@ jobs:
               echo "::error::未知 action: $ACTION"
               exit 1 ;;
           esac
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=trunk-gate job=land status=$JOB_STATUS" | tee verdict-trunk-gate-land.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-trunk-gate-land
+          path: verdict-trunk-gate-land.txt
+          if-no-files-found: warn

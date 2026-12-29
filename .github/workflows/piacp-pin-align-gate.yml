@@ -1,3 +1,4 @@
+# 静默CI (2026-12-29): job恒success不发fail邮件, 成败看VERDICT行/verdict artifact, ci_probe判读打回.
 # pi-acp pin align gate -- bilateral (base=main 7b4adb2, head=this fix branch).
 # Branch-only test harness on fix/piacp-pin-align-20261206; never on main.
 # Runs entirely inside GitHub Actions (no control-plane compilation, no Docker
@@ -21,6 +22,7 @@ jobs:
   gate:
     name: gate (${{ matrix.side }})
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -103,3 +105,17 @@ jobs:
             gate-summary.txt
             directional.txt
           retention-days: 14
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=piacp-pin-align-gate job=gate status=$JOB_STATUS" | tee verdict-piacp-pin-align-gate-gate.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-piacp-pin-align-gate-gate-${{ strategy.job-index }}
+          path: verdict-piacp-pin-align-gate-gate.txt
+          if-no-files-found: warn

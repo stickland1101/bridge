@@ -1,3 +1,4 @@
+# 静默CI (2026-12-29): job恒success不发fail邮件, 成败看VERDICT行/verdict artifact, ci_probe判读打回.
 name: Content hash (shadow)
 # Shadow only: computes hashes, never skips/retags. Enable skip after
 # two shadow runs with digest consistency (see report 04/06).
@@ -13,6 +14,7 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -30,3 +32,17 @@ jobs:
           name: content-hash-${{ github.sha }}
           path: content-hash.json
           retention-days: 7
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=content-hash-shadow job=plan status=$JOB_STATUS" | tee verdict-content-hash-shadow-plan.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-content-hash-shadow-plan
+          path: verdict-content-hash-shadow-plan.txt
+          if-no-files-found: warn

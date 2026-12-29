@@ -1,3 +1,4 @@
+# 静默CI (2026-12-29): job恒success不发fail邮件, 成败看VERDICT行/verdict artifact, ci_probe判读打回.
 # Lightweight gate for feature branches.
 #
 # The control plane must not be built on the control-plane host; verification
@@ -32,6 +33,7 @@ jobs:
   test:
     name: build + executorlink test
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     steps:
       - name: Check out
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -47,3 +49,17 @@ jobs:
 
       - name: go test executorlink
         run: go test ./internal/executorlink/...
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=go-test job=test status=$JOB_STATUS" | tee verdict-go-test-test.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-go-test-test
+          path: verdict-go-test-test.txt
+          if-no-files-found: warn

@@ -1,3 +1,4 @@
+# 静默CI (2026-12-29): job恒success不发fail邮件, 成败看VERDICT行/verdict artifact, ci_probe判读打回.
 # bridge Docker images -> GHCR
 #
 # Builds the targets of deploy/docker/Dockerfile (relay, executor, lane, control)
@@ -78,6 +79,7 @@ jobs:
   compile:
     name: compile (single)
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -130,11 +132,26 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=docker job=compile status=$JOB_STATUS" | tee verdict-docker-compile.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-docker-compile
+          path: verdict-docker-compile.txt
+          if-no-files-found: warn
 
   build:
     name: ${{ matrix.target }}
     needs: compile
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -235,3 +252,17 @@ jobs:
           cache-to: type=gha,mode=max,scope=bridge-${{ matrix.target }},ignore-error=true
           provenance: false
           sbom: false
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=docker job=build status=$JOB_STATUS" | tee verdict-docker-build.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-docker-build-${{ strategy.job-index }}
+          path: verdict-docker-build.txt
+          if-no-files-found: warn

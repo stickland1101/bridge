@@ -1,3 +1,4 @@
+# 静默CI (2026-12-29): job恒success不发fail邮件, 成败看VERDICT行/verdict artifact, ci_probe判读打回.
 # 手动兜底：构建 Windows executor 并同步到公开仓的 GitHub Release。
 #
 # 自动主链路是 CNB（.cnb.yml 的 windows-release-tag-push，v* / windows-v*
@@ -38,6 +39,7 @@ permissions:
 jobs:
   publish-windows:
     runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
     steps:
       - name: Require BRIDGE_RELEASE_PAT secret (fail-closed)
         env:
@@ -77,3 +79,17 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
           BRIDGE_RELEASE_PAT: ${{ secrets.BRIDGE_RELEASE_PAT }}
         run: bash scripts/sync-bridge-release.sh
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=release-publish job=publish-windows status=$JOB_STATUS" | tee verdict-release-publish-publish-windows.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-release-publish-publish-windows
+          path: verdict-release-publish-publish-windows.txt
+          if-no-files-found: warn
