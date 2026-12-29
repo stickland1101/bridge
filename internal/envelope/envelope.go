@@ -26,6 +26,26 @@ type Handle struct {
 	Ref   string `json:"ref"`
 }
 
+
+// Scenario is one frozen BDD scenario (Given/When/Then). Field order is
+// alphabetical by JSON key so canonical marshaling matches
+// sha256(canonical_json(scenarios)) with sorted keys, compact, UTF-8.
+type Scenario struct {
+	EvidenceLayer string `json:"evidence_layer"`
+	Given         string `json:"given"`
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	Source        string `json:"source"`
+	Then          string `json:"then"`
+	When          string `json:"when"`
+}
+
+// TestTypeBinding binds one executed test type to the scenarios it covers.
+type TestTypeBinding struct {
+	Type        string   `json:"type"`
+	ScenarioIDs []string `json:"scenario_ids"`
+}
+
 type Envelope struct {
 	TaskID       string   `json:"task_id"`
 	Owner        string   `json:"owner"`
@@ -42,6 +62,16 @@ type Envelope struct {
 	Handles      []Handle `json:"handles"`
 	TS           string   `json:"ts,omitempty"`
 	RunID        string   `json:"run_id,omitempty"`
+	// BDD scenario binding (bdd-1). Absent on legacy envelopes: shadow
+	// compat, no cap. RequiresScenarios marks a new row where the
+	// structured scenarios + strong then_hash anchor are mandatory.
+	ChangeKind         string            `json:"change_kind,omitempty"`
+	Scenarios          []Scenario        `json:"scenarios,omitempty"`
+	TestTypes          []TestTypeBinding `json:"test_types,omitempty"`
+	RequiresScenarios  bool              `json:"requires_scenarios,omitempty"`
+	RedKind            string            `json:"red_kind,omitempty"`
+	FrozenTestPatchSHA string            `json:"frozen_test_patch_sha,omitempty"`
+	RequiredEscapeIDs  []string          `json:"required_escape_ids,omitempty"`
 }
 
 func isSHA256(s string) bool {
@@ -50,6 +80,112 @@ func isSHA256(s string) bool {
 	}
 	_, err := hex.DecodeString(s)
 	return err == nil && s == strings.ToLower(s)
+}
+
+
+var scenarioKinds = map[string]bool{
+	"normal": true, "boundary": true, "compat": true,
+	"regression": true, "escape": true,
+}
+
+var changeKinds = map[string]bool{
+	"code": true, "ui": true, "api": true, "infra": true,
+	"parser": true, "perf": true, "resilience": true,
+}
+
+// scenarioGate is the single-pass BDD gate. Blocked = the frozen
+// criterion was tampered with or is malformed (judged red); missing =
+// evidence absent (caps unverified). Legacy envelopes without scenarios
+// and without RequiresScenarios pass both lists empty (shadow compat).
+func (e Envelope) scenarioGate() (blocked, missing []string) {
+	if e.ChangeKind != "" && !changeKinds[e.ChangeKind] {
+		blocked = append(blocked, "change_kind_unknown")
+	}
+	switch e.RedKind {
+	case "", "assertion":
+	case "compile":
+		missing = append(missing, "red_compile_only")
+	default:
+		blocked = append(blocked, "red_kind_unknown")
+	}
+	if e.FrozenTestPatchSHA != "" && e.FrozenTestPatchSHA != e.TestPatchSHA {
+		blocked = append(blocked, "test_blob_changed")
+	}
+	if e.RequiresScenarios && len(e.Scenarios) == 0 {
+		missing = append(missing, "scenario_missing")
+	}
+	present, covered := map[string]bool{}, map[string]bool{}
+	for _, tt := range e.TestTypes {
+		for _, id := range tt.ScenarioIDs {
+			covered[id] = true
+		}
+	}
+	var uncovered []string
+	for _, s := range e.Scenarios {
+		if s.ID == "" {
+			blocked = append(blocked, "scenario_id_missing")
+			continue
+		}
+		if present[s.ID] {
+			blocked = append(blocked, "scenario_duplicate_id:"+s.ID)
+		}
+		present[s.ID] = true
+		if !scenarioKinds[s.Kind] {
+			blocked = append(blocked, "scenario_kind_unknown:"+s.ID)
+		}
+		if s.Then == "" {
+			blocked = append(blocked, "scenario_then_missing:"+s.ID)
+		}
+		if !covered[s.ID] {
+			uncovered = append(uncovered, "scenario_uncovered:"+s.ID)
+		}
+	}
+	if len(e.Scenarios) > 0 {
+		if ComputeThenHash(e.Scenarios) != e.ThenHash {
+			blocked = append(blocked, "then_hash_mismatch")
+		}
+		for _, tt := range e.TestTypes {
+			for _, id := range tt.ScenarioIDs {
+				if !present[id] {
+					blocked = append(blocked, "scenario_binding_unknown:"+id)
+				}
+			}
+		}
+	}
+	missing = append(missing, uncovered...)
+	for _, id := range e.RequiredEscapeIDs {
+		if !present[id] {
+			missing = append(missing, "escape_scenario_missing:"+id)
+		}
+	}
+	return blocked, missing
+}
+
+// ComputeThenHash is the strong anchor: sha256 of the canonical JSON of
+// the scenarios (sorted keys via field order, compact, no HTML escaping,
+// UTF-8). Nil and empty hash alike; scenario order is significant.
+func ComputeThenHash(scenarios []Scenario) string {
+	if scenarios == nil {
+		scenarios = []Scenario{}
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(scenarios)
+	b := bytes.TrimRight(buf.Bytes(), "\n")
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+// ParseScenarios is strict: unknown scenario fields reject.
+func ParseScenarios(b []byte) ([]Scenario, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var sc []Scenario
+	if err := dec.Decode(&sc); err != nil {
+		return nil, fmt.Errorf("scenarios parse: %w", err)
+	}
+	return sc, nil
 }
 
 // Validate signs the tri-state. Blocked (explicit contradiction) beats
@@ -73,6 +209,8 @@ func (e Envelope) Validate() (State, []string) {
 	default:
 		blocked = append(blocked, "verdict_not_tristate")
 	}
+	scenarioBlocked, scenarioMissing := e.scenarioGate()
+	blocked = append(blocked, scenarioBlocked...)
 	if len(blocked) > 0 {
 		return Blocked, blocked
 	}
@@ -102,6 +240,7 @@ func (e Envelope) Validate() (State, []string) {
 			missing = append(missing, m.reason)
 		}
 	}
+	missing = append(missing, scenarioMissing...)
 	if len(missing) > 0 {
 		return Unverified, missing
 	}
@@ -131,6 +270,8 @@ func (e Envelope) Hash() string {
 	c.TS, c.RunID = "", ""
 	c.F2P, c.P2P = sorted(c.F2P), sorted(c.P2P)
 	c.Reasons, c.Warnings = sorted(c.Reasons), sorted(c.Warnings)
+	c.RequiredEscapeIDs = sorted(c.RequiredEscapeIDs)
+	c.TestTypes = sortedBindings(c.TestTypes)
 	c.Handles = slices.Clone(c.Handles)
 	slices.SortFunc(c.Handles, func(a, b Handle) int {
 		if a.Layer != b.Layer {
@@ -147,5 +288,18 @@ func (e Envelope) Hash() string {
 func sorted(in []string) []string {
 	out := slices.Clone(in)
 	slices.Sort(out)
+	return out
+}
+
+// sortedBindings canonicalizes test-type bindings for Hash without
+// mutating the receiver: bindings sorted by type, scenario ids sorted.
+func sortedBindings(in []TestTypeBinding) []TestTypeBinding {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].ScenarioIDs = sorted(out[i].ScenarioIDs)
+	}
+	slices.SortFunc(out, func(a, b TestTypeBinding) int {
+		return strings.Compare(a.Type, b.Type)
+	})
 	return out
 }
