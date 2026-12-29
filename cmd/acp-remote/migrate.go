@@ -1341,7 +1341,8 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		// 进恢复 prompt；失败/降级发 preserve-isolation-* 事件，绝不静默。
 		var isoRes isoRestoreResult
 		var isoErr error
-		if snap, snapPath := r.recoveryGitSnapshot(); isoHarvest.Unreachable && snap != nil {
+		snap, snapPath := r.recoveryGitSnapshot()
+		if isoHarvest.Unreachable && snap != nil {
 			r.logf("MIGRATE-PRESERVE-GIT-SNAPSHOT trace=%s to=%s path=%s repos=%d at=%d",
 				r.cfg.trace, tgtName, snapPath, len(snap.Repos), snap.At)
 			isoRes, isoErr = restoreGitSnapshotIsolation(r.ctx, c, snap, r.cfg.trace, snapPath)
@@ -1357,7 +1358,7 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			// 快照更新、优先于 checkpoint，见上面分支口径）补走远端
 			// checkpoint ref 恢复 dirty 态；checkpoint 脚本自带干净工作区
 			// +HEAD 一致守卫，已现捞恢复的目录不会被覆盖。
-			if snap, _ := r.recoveryGitSnapshot(); snap == nil &&
+			if snap == nil &&
 				(len(isoHarvest.warnings()) > 0 || len(isoHarvest.Dropped) > 0) {
 				ckRes, ckErr := r.restoreCheckpointOnRecovery(r.ctx, c)
 				r.logf("MIGRATE-PRESERVE-CHECKPOINT trace=%s to=%s restored=%d err=%v",
