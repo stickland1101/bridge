@@ -134,12 +134,27 @@ jobs:
         run: python3 .github/scripts/green_gate_ci.py
   green-gate-fast-summary:
     name: fast summary
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'fast')
+    # always(): 任一分片红汇总也跑, 输出聚合结论再exit1 (2026-12-29 CI红run可见性)
+    if: always() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'fast'))
     needs: [green-gate-fast-build, green-gate-fast-vet, green-gate-fast-test, green-gate-fast-property]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: echo "fast lane green (build/vet/test/property parallel)"
+      - name: aggregate fast lane results
+        env:
+          BUILD: ${{ needs.green-gate-fast-build.result }}
+          VET: ${{ needs.green-gate-fast-vet.result }}
+          TEST: ${{ needs.green-gate-fast-test.result }}
+          PROPERTY: ${{ needs.green-gate-fast-property.result }}
+        run: |
+          echo "fast lane aggregate: build=$BUILD vet=$VET test=$TEST property=$PROPERTY"
+          for r in "$BUILD" "$VET" "$TEST" "$PROPERTY"; do
+            if [ "$r" != "success" ]; then
+              echo "fast lane RED: see failed job logs above / keeper red-run scan"
+              exit 1
+            fi
+          done
+          echo "fast lane green (build/vet/test/property parallel)"
   green-gate-full:
     name: full build/vet/test-diff/property/mutation
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode != 'fast')
