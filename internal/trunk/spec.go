@@ -11,6 +11,7 @@ type Spec struct {
 	RollbackLayer int      `json:"rollback_layer"`
 }
 
+// Validate rejects empty/incomplete specs (declarative gate #7).
 // Validate rejects empty/incomplete specs.
 func (s Spec) Validate() error {
 	if s.Name == "" || s.Version <= 0 || len(s.Gates) == 0 || s.RollbackLayer < 1 {
