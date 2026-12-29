@@ -18,6 +18,10 @@ def recompute():
                       ACCEPT.read_text(), re.S).group(1)
     return hashlib.sha256(block.strip().encode()).hexdigest()
 
+def load_anchors(path):
+    m = json.load(open(path))
+    return sorted(set(m.get("then_hashes") or [m["then_hash"]]))
+
 def main():
     if recompute() != CANONICAL:
         print("FAIL: canonical anchor no longer matches frozen THEN text")
@@ -25,9 +29,7 @@ def main():
     if len(sys.argv) < 2:
         print("UNKNOWN: no anchor manifest"); return 2
     try:
-        m = json.load(open(sys.argv[1]))
-        anchors = m.get("then_hashes") or [m["then_hash"]]
-        anchors = sorted(set(anchors))
+        anchors = load_anchors(sys.argv[1])
     except Exception as e:
         print(f"UNKNOWN: unparseable manifest {e}"); return 2
     if len(anchors) != 1:
