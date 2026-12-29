@@ -1,3 +1,4 @@
+# caller: this workflow is the scheduled mutation/coverage entry (ci-5); green-gate validates it on feat/** push.
 name: mutation-cover
 on:
   schedule: [{cron: "17 3 * * *"}]
