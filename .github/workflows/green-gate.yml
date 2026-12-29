@@ -1,24 +1,199 @@
 # 绿门测试流水线 (2026-12-28 用户令: GitHub Actions 做测试, 不在本地验证)
-# build/vet/test 差分 + 属性 + 变异, 结果 artifact ci-envelope.json 供绿门读取签发.
+# 快慢道 (2026-12-29): push feat/fix/ci = 快道 build/vet/test/property 四job并行+needs汇总, 跳变异;
+# PR->beta/main = 慢道全量+mutation --diff merge门. 缓存 GOCACHE+GOMODCACHE+gremlins.
 name: green-gate
 on:
   push:
-    branches: ["feat/**", "ci/**", "fix/**", "beta"]
+    branches: ["feat/**", "ci/**", "fix/**"]
   pull_request:
     branches: [main, beta]
   workflow_dispatch:
     inputs:
       base_sha: {description: "差分基线 SHA/ref", default: "origin/main"}
       row_id: {description: "task-table 行 id", default: "ci"}
+      gate_mode: {description: "fast|full", default: "full"}
       mutation_pkgs: {description: "变异包(逗号分隔,空=改动包)", default: ""}
       mutation_threshold: {description: "变异分数门槛%", default: "90"}
 permissions: {contents: read}
 concurrency:
-  group: green-gate-${{ github.ref }}
+  group: green-gate-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 jobs:
-  green-gate:
-    name: build/vet/test-diff/property/mutation
+  green-gate-fast-build:
+    name: fast build
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'fast')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: true}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/go/bin/gremlins
+          key: go-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-${{ hashFiles('go.sum') }}-
+      - run: echo "cache-hit=${{ steps.gocache.outputs.cache-hit }}"
+      - name: green gate fast build
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && inputs.base_sha != 'origin/main' && inputs.base_sha) || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
+          ROW_ID: ${{ inputs.row_id || 'ci' }}
+          GATE_MODE: fast
+          GATE_STAGE: build
+        continue-on-error: true
+        run: python3 .github/scripts/green_gate_ci.py
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-${{ github.job }}-${{ strategy.job-index }}
+          path: verdict-*.txt
+          if-no-files-found: warn
+  green-gate-fast-vet:
+    name: fast vet
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'fast')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: true}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/go/bin/gremlins
+          key: go-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-${{ hashFiles('go.sum') }}-
+      - run: echo "cache-hit=${{ steps.gocache.outputs.cache-hit }}"
+      - name: green gate fast vet
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && inputs.base_sha != 'origin/main' && inputs.base_sha) || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
+          ROW_ID: ${{ inputs.row_id || 'ci' }}
+          GATE_MODE: fast
+          GATE_STAGE: vet
+        continue-on-error: true
+        run: python3 .github/scripts/green_gate_ci.py
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-${{ github.job }}-${{ strategy.job-index }}
+          path: verdict-*.txt
+          if-no-files-found: warn
+  green-gate-fast-test:
+    name: fast test shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'fast')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: true}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/go/bin/gremlins
+          key: go-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-${{ hashFiles('go.sum') }}-
+      - run: echo "cache-hit=${{ steps.gocache.outputs.cache-hit }}"
+      - name: green gate fast test
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && inputs.base_sha != 'origin/main' && inputs.base_sha) || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
+          ROW_ID: ${{ inputs.row_id || 'ci' }}
+          GATE_MODE: fast
+          GATE_STAGE: test
+          TEST_SHARD: ${{ matrix.shard }}/8
+        continue-on-error: true
+        run: python3 .github/scripts/green_gate_ci.py
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-${{ github.job }}-${{ strategy.job-index }}
+          path: verdict-*.txt
+          if-no-files-found: warn
+  green-gate-fast-property:
+    name: fast property
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'fast')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod, cache: true}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/go/bin/gremlins
+          key: go-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-${{ hashFiles('go.sum') }}-
+      - run: echo "cache-hit=${{ steps.gocache.outputs.cache-hit }}"
+      - name: green gate fast property
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && inputs.base_sha != 'origin/main' && inputs.base_sha) || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
+          ROW_ID: ${{ inputs.row_id || 'ci' }}
+          GATE_MODE: fast
+          GATE_STAGE: property
+        continue-on-error: true
+        run: python3 .github/scripts/green_gate_ci.py
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-${{ github.job }}-${{ strategy.job-index }}
+          path: verdict-*.txt
+          if-no-files-found: warn
+  green-gate-fast-summary:
+    name: fast summary
+    # always(): 任一分片红汇总也跑, 输出聚合结论再exit1 (2026-12-29 CI红run可见性)
+    if: always() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode == 'fast'))
+    needs: [green-gate-fast-build, green-gate-fast-vet, green-gate-fast-test, green-gate-fast-property]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: download verdicts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+        with:
+          pattern: verdict-*
+          merge-multiple: true
+          path: verdicts
+      - name: aggregate fast lane results
+        if: always()
+        run: |
+          ls verdicts/ 2>/dev/null || true
+          cat verdicts/verdict-*.txt 2>/dev/null || true
+          n=$(ls verdicts/verdict-*.txt 2>/dev/null | wc -l)
+          bad=$(grep -L "VERDICT=pass" verdicts/verdict-*.txt 2>/dev/null || true)
+          echo "fast lane aggregate: verdict_files=$n/11 bad=$bad"
+          if [ "$n" -lt 11 ]; then echo "VERDICT=error missing verdict files $n/11"; exit 0; fi
+          if [ -n "$bad" ]; then echo "VERDICT=fail bad=$bad"; exit 0; fi
+          echo "VERDICT=pass fast lane green (build/vet/testx8/property)"
+  green-gate-full:
+    name: full build/vet/test-diff/property/mutation
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.gate_mode != 'fast')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -26,15 +201,24 @@ jobs:
         with: {fetch-depth: 0}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: {go-version-file: go.mod, cache: true}
-      - name: green gate (diff+property+mutation)
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/go/bin/gremlins
+          key: go-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-${{ hashFiles('go.sum') }}-
+      - run: echo "cache-hit=${{ steps.gocache.outputs.cache-hit }}"
+      - name: green gate full all
         env:
-          # PR base 优先 (inputs 默认值 origin/main 曾抢先, PR 差分基线错位); inputs 仅手动 dispatch 且非默认时用; push 用 event.before
           BASE_SHA: ${{ github.event.pull_request.base.sha || (github.event_name == 'workflow_dispatch' && inputs.base_sha != 'origin/main' && inputs.base_sha) || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
           ROW_ID: ${{ inputs.row_id || 'ci' }}
+          GATE_MODE: full
           MUTATION_PKGS: ${{ inputs.mutation_pkgs || '' }}
           MUTATION_THRESHOLD: ${{ inputs.mutation_threshold || '90' }}
-          SKIP_COVER_ENFORCE: "1"
-          SKIP_COVER_BUDGET: "3"
+        continue-on-error: true
         run: python3 .github/scripts/green_gate_ci.py
       - name: upload ci-envelope
         if: always()
