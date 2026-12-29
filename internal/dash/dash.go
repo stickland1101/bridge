@@ -418,6 +418,12 @@ type Config struct {
 	// memory telemetry into the unified DB. Empty preserves legacy behavior;
 	// JSON/health remains authoritative and write failures never break probes.
 	ExecutorTelemetryDBPath string
+	// BackpressureDBPath enables best-effort persistence of heavy-queue
+	// backpressure samples into the unified DB on every Refresh
+	// (trunk-gate-12 writer). Empty falls back to BridgeDBPath; both empty
+	// disables writing (never implicitly creates DefaultPath). Queue state
+	// file stays authoritative; write failures never break collection.
+	BackpressureDBPath string
 	// LaneLedgerPath is the unified DB read by /api/lane-ledger* (default:
 	// BridgeDBPath, then bridgedb.DefaultPath()). Missing file => empty state.
 	LaneLedgerPath string
@@ -1164,6 +1170,7 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 
 	out.TS = time.Now().Unix()
 	out.Queue = readQueue(c.cfg.QueuePath)
+	c.recordQueueBackpressure(out.Queue, time.Now())
 	out.Sched = schedState
 	out.Relay = relayState
 	out.Registry = registry
