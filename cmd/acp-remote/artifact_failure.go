@@ -169,6 +169,11 @@ func (r *acpRunner) handleArtifactSpawnFailure(target preflight.Target, err erro
 		}
 		return kept, r.transientRetryExhausted("spawn", "artifact_failed", backend, err)
 	}
+	// The measured backoff above is the retry pacing: the next ensure must
+	// re-probe the endpoint, not be refused by the shared-cache fetch
+	// backoff (permanent failures park it for 3600s) and counted as a
+	// second, classless failure without ever hitting the endpoint.
+	r.artifactBypassBackoff = true
 	return kept, stepResult{action: stepRetry}
 }
 
