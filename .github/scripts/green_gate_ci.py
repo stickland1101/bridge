@@ -89,8 +89,11 @@ def run(cmd, cwd=".", timeout=None, stage=None):
         rc = 124
         err = (err or "") + f"\nTIMEOUT after {timeout}s stage={stage or cmd} (killed process group)"
         print(f"[green-gate] TIMEOUT stage={stage or cmd} after {timeout}s", flush=True)
+    full = (out or "") + (err or "")
+    fl = [l.strip() for l in full.splitlines() if l.strip().startswith("--- FAIL")][:40]
+    if fl: print(f"[green-gate] stage={stage} fail_lines={fl}", flush=True)
     return {"cmd": cmd, "rc": rc, "dur_s": round(time.time()-t0, 2),
-            "out": ((out or "") + (err or ""))[-200000:]}
+            "out": full[-200000:], "fail_lines": fl}
 
 def vet_findings(out):
     return sorted({re.sub(r":\d+:\d+:", ":", l.strip()) for l in out.splitlines()
