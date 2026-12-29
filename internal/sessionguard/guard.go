@@ -2,7 +2,7 @@ package sessionguard
 
 import "regexp"
 
-var secretRe = regexp.MustCompile(`(?i)(api[_-]?key|token|password|secret|authorization|cookie|bearer)(\s*[:=]\s*|\s+)([^\s"',}]+)`)
+var secretRe = regexp.MustCompile(`(?i)(api[_-]?key|token|password|secret|authorization|cookie|bearer)(\s*[:=]\s*|\s+)((?:Bearer\s+)?[^\s"',}]+)`)
 
 func Redact(s string) string {
 	return secretRe.ReplaceAllString(s, "$1$2[REDACTED]")
