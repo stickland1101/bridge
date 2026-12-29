@@ -2,6 +2,8 @@
 """CI 绿门 (GitHub Actions 内运行, 替代本地验证):
 候选树 go build + vet/test 与 base 差分(新增失败=红) + 属性测 + 变异(改动包).
 产出 ci-envelope.json artifact, 本地绿门只读它签发, 不再本地 build.
+静默口径(2026-12-29用户裁决): 永不exit非0不发fail邮件, 结论走envelope ok/verdict
+(pass/fail/error)+日志尾VERDICT行+verdict文件artifact; run success alone不算绿.
 env: BASE_SHA, ROW_ID, MUTATION_THRESHOLD(默认90), MUTATION_PKGS(逗号分隔,空=改动包)
 GATE_MODE=fast(push快道: build/vet/test差分+property, 跳变异<3m) | full(PR慢道merge门: +mutation)
 """
@@ -111,11 +113,49 @@ def mutation_status(rc):
     # gremlins exit20 = 无可变异目标 (diff 无 Go 变更行), 记 skipped 不 fail
     return {0: "pass", 20: "skipped", 124: "timeout"}.get(rc, "fail")
 
+def emit(verdict, failures, extra=None):
+    """静默结论出口: envelope ok/verdict+失败明细, VERDICT行, verdict文件, 恒rc0."""
+    env = {"ok": verdict == "pass", "verdict": verdict, "failures": failures,
+           "row_id": os.environ.get("ROW_ID", "ci"),
+           "gate_mode": os.environ.get("GATE_MODE") or "full",
+           "gate_stage": os.environ.get("GATE_STAGE") or "",
+           "ci": {"provider": "github-actions", "run_id": os.environ.get("GITHUB_RUN_ID"),
+                  "repo": os.environ.get("GITHUB_REPOSITORY"),
+                  "head_sha": os.environ.get("GITHUB_SHA")}}
+    if extra:
+        env.update(extra)
+    try:
+        Path("ci-envelope.json").write_text(json.dumps(env, ensure_ascii=False, indent=1))
+        shard = (os.environ.get("TEST_SHARD") or "").replace("/", "-")
+        name = f"verdict-{env['gate_stage'] or 'full'}{'-' + shard if shard else ''}.txt"
+        Path(name).write_text(f"VERDICT={verdict} stage={env['gate_stage']} failures={failures}\n")
+        out = os.environ.get("GITHUB_OUTPUT")
+        if out:
+            with open(out, "a") as f:
+                f.write(f"verdict={verdict}\n")
+    except Exception as e:
+        print(f"[green-gate] emit error: {e}", flush=True)
+    print(json.dumps(env, ensure_ascii=False, indent=1), flush=True)
+    print(f"VERDICT={verdict} failures={failures}", flush=True)
+    return 0
+
 def main():
+    # try/if式静默: 任何异常记error字段出VERDICT=error, 永不exit非0
+    try:
+        return main_inner()
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return emit("error", [f"exception: {e!r}"])
+
+def main_inner():
     base = os.environ.get("BASE_SHA") or "origin/main"
     stage = os.environ.get("GATE_STAGE") or ""
     if stage:
-        return run_stage(stage, base) if stage_valid(stage) else 2
+        if not stage_valid(stage):
+            return emit("error", [f"invalid GATE_STAGE={stage}"])
+        rc = run_stage(stage, base)
+        return emit("pass" if rc == 0 else "fail",
+                    [] if rc == 0 else [f"stage {stage} rc={rc} (见日志FAIL/new行)"])
     head = run("git rev-parse HEAD", timeout=120, stage="head")["out"].strip()
     cmds = []
     build = run("go build ./...", timeout=600, stage="build"); cmds.append(build)
@@ -172,11 +212,12 @@ def main():
            "commands": [{k: c[k] for k in ("cmd", "rc", "dur_s")} for c in cmds],
            "ci": {"provider": "github-actions", "run_id": os.environ.get("GITHUB_RUN_ID"),
                   "repo": os.environ.get("GITHUB_REPOSITORY"), "head_sha": head}}
-    Path("ci-envelope.json").write_text(json.dumps(env, ensure_ascii=False, indent=1))
-    print(json.dumps(env, ensure_ascii=False, indent=1))
-    ok = build["rc"] == 0 and not vet_new and not test_new \
-        and prop_status != "fail" and mut["status"] not in ("fail", "timeout")
-    return 0 if ok else 1
+    failures = ([f"build rc={build['rc']}"] if build["rc"] else []) \
+        + [f"vet new: {vet_new}"] * bool(vet_new) \
+        + [f"test new_fail: {test_new}"] * bool(test_new) \
+        + [f"property {prop_status}"] * (prop_status == "fail") \
+        + [f"mutation {mut['status']} score={mut['score']}"] * (mut["status"] in ("fail", "timeout"))
+    return emit("pass" if not failures else "fail", failures, extra=env)
 
 if __name__ == "__main__":
     sys.exit(main())
