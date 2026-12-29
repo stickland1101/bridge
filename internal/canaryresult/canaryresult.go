@@ -36,14 +36,7 @@ func ParseTS(raw json.RawMessage) (float64, bool) {
 	}
 	var num float64
 	if err := json.Unmarshal(raw, &num); err == nil {
-		t := num
-		if t > 1e11 {
-			t /= 1000
-		}
-		if math.IsNaN(t) || math.IsInf(t, 0) || t <= 0 {
-			return 0, false
-		}
-		return t, true
+		return epochSeconds(num)
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
@@ -58,6 +51,18 @@ func ParseTS(raw json.RawMessage) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// epochSeconds normalizes a numeric epoch (ms when >1e11) and rejects
+// non-finite/non-positive values: the single validity gate for ParseTS.
+func epochSeconds(t float64) (float64, bool) {
+	if t > 1e11 {
+		t /= 1000
+	}
+	if math.IsNaN(t) || math.IsInf(t, 0) || t <= 0 {
+		return 0, false
+	}
+	return t, true
 }
 
 // ReadFramesOut reads relay frames_out; group pins the nested key.
