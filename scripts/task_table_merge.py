@@ -1,10 +1,14 @@
 """队列/ledger 多源 -> task-table 单真相合并 (候选, C2接线+真行后置)。
-首源=task-table真相; 后源只补缺字段不覆盖; 冲突全记录不静默。"""
-STATES = {"ready", "红", "绿", "蓝", "blocked", "done"}
+蓝: 单表驱动字段填充+冲突构造合并, 删重复分支。首源=真相, 后源只补缺。"""
+STATES = frozenset({"ready", "红", "绿", "蓝", "blocked", "done"})
 FIELDS = ("state", "owner", "deadline", "handle", "next", "lock")
+_present = lambda v: v not in (None, "")
 
 def merge_sources(sources):
     rows, conflicts, rejected, duplicates, total = {}, [], 0, 0, 0
+    def conflict(rid, reason, kept, seen, src):
+        conflicts.append({"id": rid, "field": "state", "reason": reason,
+                          "kept": kept, "seen": seen, "source": src})
     for name, items in sources:
         for item in items or []:
             total += 1
@@ -12,29 +16,21 @@ def merge_sources(sources):
             if not rid:
                 rejected += 1; continue
             state = item.get("state")
+            known = state in STATES
             if rid not in rows:
-                row = {"id": rid, "_source": name}
-                for f in FIELDS:
-                    if item.get(f) not in (None, ""):
-                        row[f] = item[f]
-                if state and state not in STATES:
-                    conflicts.append({"id": rid, "field": "state", "reason": "unknown_state",
-                                      "kept": None, "seen": state, "source": name})
-                    row.pop("state", None)
+                row = {"id": rid, "_source": name,
+                       **{f: item[f] for f in FIELDS if _present(item.get(f)) and (f != "state" or known)}}
+                if _present(state) and not known:
+                    conflict(rid, "unknown_state", None, state, name)
                 rows[rid] = row; continue
             duplicates += 1
             row = rows[rid]
-            if state and state not in STATES:
-                conflicts.append({"id": rid, "field": "state", "reason": "unknown_state",
-                                  "kept": row.get("state"), "seen": state, "source": name})
-            elif state and row.get("state") and state != row["state"]:
-                conflicts.append({"id": rid, "field": "state", "reason": "state_conflict",
-                                  "kept": row["state"], "seen": state, "source": name})
-            for f in FIELDS:
-                if f == "state" and state not in STATES:
-                    continue
-                if row.get(f) in (None, "") and item.get(f) not in (None, ""):
-                    row[f] = item[f]
+            if _present(state) and not known:
+                conflict(rid, "unknown_state", row.get("state"), state, name)
+            elif known and _present(row.get("state")) and state != row["state"]:
+                conflict(rid, "state_conflict", row["state"], state, name)
+            row.update({f: item[f] for f in FIELDS
+                        if not _present(row.get(f)) and _present(item.get(f)) and (f != "state" or known)})
     out = [rows[k] for k in sorted(rows)]
     by_state = {}
     for r in out:
