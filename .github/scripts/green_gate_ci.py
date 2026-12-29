@@ -240,6 +240,11 @@ def main_inner():
     cmds.append(prop)
     prop_status = "pass" if prop["rc"] == 0 and "no tests to run" not in prop["out"] else \
                   ("skipped" if prop["rc"] == 0 else "fail")
+    if test_new:
+        lines = cand_test["out"].splitlines()
+        for i, l in enumerate(lines):
+            if l.startswith("--- FAIL") or "FAIL:" in l:
+                print("\n".join(lines[max(0,i-2):i+15]), flush=True)
     py, sc, td = extra_gates(base, cmds)
     # 变异: gremlins 对改动包, 阈值门
     threshold = float(os.environ.get("MUTATION_THRESHOLD", "90"))
