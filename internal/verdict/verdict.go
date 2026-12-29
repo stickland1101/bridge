@@ -98,6 +98,10 @@ func Sign(c Claim) Verdict {
 	return v
 }
 
+// Fingerprint is the single evidence-set identity: same set, same
+// fingerprint, judged once. Sign stamps it on every verdict.
+func Fingerprint(c Claim) string { return fingerprint(c) }
+
 func fingerprint(c Claim) string {
 	parts := make([]string, 0, len(c.Handles)+2)
 	for _, h := range c.Handles {
