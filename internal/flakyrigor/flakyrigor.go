@@ -12,14 +12,13 @@ func Verdict(results []bool) string {
 	if len(results) < 3 {
 		return "unknown"
 	}
-	pass, fail := 0, 0
+	pass := 0
 	for _, r := range results {
 		if r {
 			pass++
-		} else {
-			fail++
 		}
 	}
+	fail := len(results) - pass
 	if pass > 0 && fail > 0 {
 		return "flaky"
 	}
