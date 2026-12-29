@@ -54,7 +54,12 @@ def run_stage(stage, base):
         print(f"[green-gate] stage={stage} cand clean, base skipped", flush=True)
         print("\n".join(l for l in c["out"].splitlines() if l.startswith(("ok", "FAIL", "?")))[-3000:], flush=True)
         return 0
-    run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+    run(f"git fetch -q origin {base} || true", timeout=300, stage="base-fetch")
+    run("git worktree remove --force /tmp/base-wt || true", timeout=120, stage="base-wt-clean")
+    w = run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+    if w["rc"] != 0 or not os.path.isdir("/tmp/base-wt"):
+        print(f"[green-gate] base worktree failed rc={w['rc']} out={w['out'][-500:]}", flush=True)
+        return 1
     b = run(cmd, "/tmp/base-wt", 600, f"{stage}-base")
     new = [x for x in parse(c["out"]) if x not in parse(b["out"])]
     print(f"[green-gate] stage={stage} new={new}", flush=True)
@@ -112,6 +117,54 @@ def mutation_cmd(base, threshold, explicit_pkgs, changed_pkgs_list=None):
 def mutation_status(rc):
     # gremlins exit20 = 无可变异目标 (diff 无 Go 变更行), 记 skipped 不 fail
     return {0: "pass", 20: "skipped", 124: "timeout"}.get(rc, "fail")
+
+def changed_py_tests(base):
+    r = run(f"git diff --name-only {base}...HEAD -- ':(glob)**/test_*.py' ':(glob)**/*_test.py'")
+    return [f for f in r["out"].splitlines() if f.endswith(".py")]
+
+def _gate(status, r):
+    return {"status": status, "rc": r["rc"], "out": r["out"][-2000:]}
+
+def _skip_cover_cmd(script, enforce):
+    """skip-cover cmd: budget from SKIP_COVER_BUDGET (default 3, shadow window skips=0)."""
+    try: budget = int(os.environ.get("SKIP_COVER_BUDGET", "3"))
+    except ValueError: budget = 3
+    return (f"python3 {script} --diff /tmp/skip-cover.diff --skip-budget {budget}"
+            + (" --enforce" if enforce else ""))
+
+def skip_cover_gate(base):
+    """tdd-rigor-3 caller: skip budget+diff cover on candidate diff. Shadow default; SKIP_COVER_ENFORCE=1 blocks."""
+    script = Path("scripts/tdd-rigor-3-skip-cover/skip_cover.py")
+    if not script.exists():
+        return _gate("absent", {"rc": 0, "out": ""})
+    diff = run(f"git diff {base}...HEAD")
+    Path("/tmp/skip-cover.diff").write_text(diff["out"])
+    enforce = os.environ.get("SKIP_COVER_ENFORCE") == "1"
+    r = run(_skip_cover_cmd(script, enforce))
+    return _gate("enforce" if enforce else "shadow", r)
+
+def trunk_drills_gate():
+    """trunk-gate-11 caller: three drills (bad-image/bad-combination/revert) acceptance in gate."""
+    script = Path("scripts/trunk-gate-11/runner.py")
+    if not script.exists():
+        return _gate("absent", {"rc": 0, "out": ""})
+    return _gate("drills", run(f"python3 {script} all"))
+
+def _wiring():
+    """caller 接线声明 (validator R5 口径 env.wiring.caller_refs), 单一真相."""
+    return {"caller_refs": [
+        ".github/scripts/green_gate_ci.py trunk_drills_gate() in main, ci-envelope trunk_gate_11",
+        ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all"]}
+
+def extra_gates(base, cmds):
+    """full道附加门: python测+skip-cover+trunk三演练, 返回(py,sc,td)."""
+    py = []
+    for f in changed_py_tests(base):
+        r = run(f"python3 {f}", timeout=300, stage="py-test"); cmds.append(r)
+        py.append({"file": f, "rc": r["rc"]})
+    sc = skip_cover_gate(base); cmds.append({"cmd": "skip_cover_gate", "rc": sc["rc"], "dur_s": 0})
+    td = trunk_drills_gate(); cmds.append({"cmd": "trunk_drills_gate", "rc": td["rc"], "dur_s": 0})
+    return py, sc, td
 
 def emit(verdict, failures, extra=None):
     """静默结论出口: envelope ok/verdict+失败明细, VERDICT行, verdict文件, 恒rc0."""
@@ -171,7 +224,12 @@ def main_inner():
     empty = {"out": "", "rc": 0, "cmd": "skipped-cand-clean", "dur_s": 0}
     base_vet = base_test = empty
     if needs_base(vet_findings(cand_vet["out"])) or needs_base(test_fails(cand_test["out"])):
-        run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+        run(f"git fetch -q origin {base} || true", timeout=300, stage="base-fetch")
+    run("git worktree remove --force /tmp/base-wt || true", timeout=120, stage="base-wt-clean")
+    w = run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+    if w["rc"] != 0 or not os.path.isdir("/tmp/base-wt"):
+        print(f"[green-gate] base worktree failed rc={w['rc']} out={w['out'][-500:]}", flush=True)
+        return 1
         with ThreadPoolExecutor(max_workers=2) as ex:
             fv = ex.submit(run, "go vet ./...", "/tmp/base-wt", 600, "vet-base")
             ft = ex.submit(run, "go test ./...", "/tmp/base-wt", 600, "test-base")
@@ -182,6 +240,7 @@ def main_inner():
     cmds.append(prop)
     prop_status = "pass" if prop["rc"] == 0 and "no tests to run" not in prop["out"] else \
                   ("skipped" if prop["rc"] == 0 else "fail")
+    py, sc, td = extra_gates(base, cmds)
     # 变异: gremlins 对改动包, 阈值门
     threshold = float(os.environ.get("MUTATION_THRESHOLD", "90"))
     explicit = [p for p in os.environ.get("MUTATION_PKGS", "").split(",") if p]
@@ -208,7 +267,8 @@ def main_inner():
            "test_delta": {"base_fail": test_fails(base_test["out"]),
                           "cand_fail": test_fails(cand_test["out"]), "new_fail": test_new},
            "property": {"status": prop_status, "rc": prop["rc"]},
-           "mutation": mut,
+           "mutation": mut, "python_tests": py, "skip_cover": sc,
+           "trunk_gate_11": td, "wiring": _wiring(),
            "commands": [{k: c[k] for k in ("cmd", "rc", "dur_s")} for c in cmds],
            "ci": {"provider": "github-actions", "run_id": os.environ.get("GITHUB_RUN_ID"),
                   "repo": os.environ.get("GITHUB_REPOSITORY"), "head_sha": head}}
@@ -216,7 +276,10 @@ def main_inner():
         + [f"vet new: {vet_new}"] * bool(vet_new) \
         + [f"test new_fail: {test_new}"] * bool(test_new) \
         + [f"property {prop_status}"] * (prop_status == "fail") \
-        + [f"mutation {mut['status']} score={mut['score']}"] * (mut["status"] in ("fail", "timeout"))
+        + [f"mutation {mut['status']} score={mut['score']}"] * (mut["status"] in ("fail", "timeout")) \
+        + [f"python_tests {[t for t in py if t['rc']]}"] * any(t["rc"] for t in py) \
+        + [f"skip_cover rc={sc['rc']}"] * bool(sc["rc"]) \
+        + [f"trunk_gate_11 rc={td['rc']}"] * bool(td["rc"])
     return emit("pass" if not failures else "fail", failures, extra=env)
 
 if __name__ == "__main__":
