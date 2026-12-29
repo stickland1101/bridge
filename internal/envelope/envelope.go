@@ -93,79 +93,72 @@ var changeKinds = map[string]bool{
 	"parser": true, "perf": true, "resilience": true,
 }
 
-// scenarioBlocked returns contradiction reasons (judged red): the frozen
-// criterion itself was tampered with or is malformed.
-func (e Envelope) scenarioBlocked() []string {
-	var blocked []string
+// scenarioGate is the single-pass BDD gate. Blocked = the frozen
+// criterion was tampered with or is malformed (judged red); missing =
+// evidence absent (caps unverified). Legacy envelopes without scenarios
+// and without RequiresScenarios pass both lists empty (shadow compat).
+func (e Envelope) scenarioGate() (blocked, missing []string) {
 	if e.ChangeKind != "" && !changeKinds[e.ChangeKind] {
 		blocked = append(blocked, "change_kind_unknown")
 	}
 	switch e.RedKind {
-	case "", "assertion", "compile":
+	case "", "assertion":
+	case "compile":
+		missing = append(missing, "red_compile_only")
 	default:
 		blocked = append(blocked, "red_kind_unknown")
 	}
 	if e.FrozenTestPatchSHA != "" && e.FrozenTestPatchSHA != e.TestPatchSHA {
 		blocked = append(blocked, "test_blob_changed")
 	}
-	seen := map[string]bool{}
+	if e.RequiresScenarios && len(e.Scenarios) == 0 {
+		missing = append(missing, "scenario_missing")
+	}
+	present, covered := map[string]bool{}, map[string]bool{}
+	for _, tt := range e.TestTypes {
+		for _, id := range tt.ScenarioIDs {
+			covered[id] = true
+		}
+	}
+	var uncovered []string
 	for _, s := range e.Scenarios {
 		if s.ID == "" {
 			blocked = append(blocked, "scenario_id_missing")
 			continue
 		}
-		if seen[s.ID] {
+		if present[s.ID] {
 			blocked = append(blocked, "scenario_duplicate_id:"+s.ID)
 		}
-		seen[s.ID] = true
+		present[s.ID] = true
 		if !scenarioKinds[s.Kind] {
 			blocked = append(blocked, "scenario_kind_unknown:"+s.ID)
 		}
 		if s.Then == "" {
 			blocked = append(blocked, "scenario_then_missing:"+s.ID)
 		}
+		if !covered[s.ID] {
+			uncovered = append(uncovered, "scenario_uncovered:"+s.ID)
+		}
 	}
-	if len(e.Scenarios) > 0 && ComputeThenHash(e.Scenarios) != e.ThenHash {
-		blocked = append(blocked, "then_hash_mismatch")
-	}
-	for _, tt := range e.TestTypes {
-		for _, id := range tt.ScenarioIDs {
-			if len(e.Scenarios) > 0 && !seen[id] {
-				blocked = append(blocked, "scenario_binding_unknown:"+id)
+	if len(e.Scenarios) > 0 {
+		if ComputeThenHash(e.Scenarios) != e.ThenHash {
+			blocked = append(blocked, "then_hash_mismatch")
+		}
+		for _, tt := range e.TestTypes {
+			for _, id := range tt.ScenarioIDs {
+				if !present[id] {
+					blocked = append(blocked, "scenario_binding_unknown:"+id)
+				}
 			}
 		}
 	}
-	return blocked
-}
-
-// scenarioMissing returns unverified caps: evidence absent, not tampered.
-func (e Envelope) scenarioMissing() []string {
-	var missing []string
-	if e.RequiresScenarios && len(e.Scenarios) == 0 {
-		missing = append(missing, "scenario_missing")
-	}
-	if e.RedKind == "compile" {
-		missing = append(missing, "red_compile_only")
-	}
-	covered := map[string]bool{}
-	for _, tt := range e.TestTypes {
-		for _, id := range tt.ScenarioIDs {
-			covered[id] = true
-		}
-	}
-	present := map[string]bool{}
-	for _, s := range e.Scenarios {
-		present[s.ID] = true
-		if !covered[s.ID] {
-			missing = append(missing, "scenario_uncovered:"+s.ID)
-		}
-	}
+	missing = append(missing, uncovered...)
 	for _, id := range e.RequiredEscapeIDs {
 		if !present[id] {
 			missing = append(missing, "escape_scenario_missing:"+id)
 		}
 	}
-	return missing
+	return blocked, missing
 }
 
 // ComputeThenHash is the strong anchor: sha256 of the canonical JSON of
@@ -216,7 +209,8 @@ func (e Envelope) Validate() (State, []string) {
 	default:
 		blocked = append(blocked, "verdict_not_tristate")
 	}
-	blocked = append(blocked, e.scenarioBlocked()...)
+	scenarioBlocked, scenarioMissing := e.scenarioGate()
+	blocked = append(blocked, scenarioBlocked...)
 	if len(blocked) > 0 {
 		return Blocked, blocked
 	}
@@ -246,7 +240,7 @@ func (e Envelope) Validate() (State, []string) {
 			missing = append(missing, m.reason)
 		}
 	}
-	missing = append(missing, e.scenarioMissing()...)
+	missing = append(missing, scenarioMissing...)
 	if len(missing) > 0 {
 		return Unverified, missing
 	}
