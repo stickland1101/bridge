@@ -8,17 +8,10 @@ type Entry struct {
 	ExpiresAt time.Time
 }
 
-// Ledger decides CI verdicts for retried tests.
+// Ledger decides CI verdicts: unregistered or expired retry-green is red.
 type Ledger struct{ Entries map[string]Entry }
 
-// Verdict: unregistered retry-green is red; registered unexpired quarantine is green; expired is red.
 func (l Ledger) Verdict(name string, firstPass, retryPass bool, now time.Time) bool {
-	if firstPass {
-		return true
-	}
-	if !retryPass {
-		return false
-	}
 	e, ok := l.Entries[name]
-	return ok && now.Before(e.ExpiresAt)
+	return firstPass || (retryPass && ok && now.Before(e.ExpiresAt))
 }
