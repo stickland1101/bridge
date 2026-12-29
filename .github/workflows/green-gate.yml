@@ -11,6 +11,7 @@ on:
     inputs:
       base_sha: {description: "差分基线 SHA/ref", default: "origin/main"}
       row_id: {description: "task-table 行 id", default: "ci"}
+      target_ref: {description: "待测 ref/sha(空=派发ref; 老feat分支无本文件时从main/beta派发测它)", default: ""}
       gate_mode: {description: "fast|full", default: "full"}
       mutation_pkgs: {description: "变异包(逗号分隔,空=改动包)", default: ""}
       mutation_threshold: {description: "变异分数门槛%", default: "90"}
@@ -26,7 +27,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 0, ref: "${{ inputs.target_ref }}"}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: {go-version-file: go.mod, cache: true}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -61,7 +62,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 0, ref: "${{ inputs.target_ref }}"}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: {go-version-file: go.mod, cache: true}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -100,7 +101,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 0, ref: "${{ inputs.target_ref }}"}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: {go-version-file: go.mod, cache: true}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -136,7 +137,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 0, ref: "${{ inputs.target_ref }}"}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: {go-version-file: go.mod, cache: true}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -198,7 +199,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 0, ref: "${{ inputs.target_ref }}"}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: {go-version-file: go.mod, cache: true}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -218,6 +219,8 @@ jobs:
           GATE_MODE: full
           MUTATION_PKGS: ${{ inputs.mutation_pkgs || '' }}
           MUTATION_THRESHOLD: ${{ inputs.mutation_threshold || '90' }}
+          SKIP_COVER_ENFORCE: "1"
+          SKIP_COVER_BUDGET: "3"
         continue-on-error: true
         run: python3 .github/scripts/green_gate_ci.py
       - name: upload ci-envelope
