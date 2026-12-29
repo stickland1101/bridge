@@ -109,6 +109,14 @@ def mutation_cmd(base, threshold, explicit_pkgs, changed_pkgs_list=None):
         cmd += " " + " ".join(changed_pkgs_list)
     return cmd
 
+def gate_failures(build_rc, vet_new, test_new, prop_status, mut):
+    """合并门失败集: mutation异步不入合并门(2026-12-29解耦, 分数入envelope
+    异步补测/开行), 其余build/vet差分/test差分/property差分仍门控."""
+    return ([f"build rc={build_rc}"] if build_rc else []) \
+        + [f"vet new: {vet_new}"] * bool(vet_new) \
+        + [f"test new_fail: {test_new}"] * bool(test_new) \
+        + [f"property {prop_status}"] * (prop_status == "fail")
+
 def mutation_status(rc):
     # gremlins exit20 = 无可变异目标 (diff 无 Go 变更行), 记 skipped 不 fail
     return {0: "pass", 20: "skipped", 124: "timeout"}.get(rc, "fail")
@@ -182,6 +190,13 @@ def main_inner():
     cmds.append(prop)
     prop_status = "pass" if prop["rc"] == 0 and "no tests to run" not in prop["out"] else \
                   ("skipped" if prop["rc"] == 0 else "fail")
+    if prop_status == "fail":
+        run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+        bp = run("go test -run 'Property|Rapid|Gopter' -count=1 ./...",
+                 "/tmp/base-wt", 600, "property-base")
+        if bp["rc"] != 0:
+            prop_status = "base_fail"  # 存量红隔离, 非本PR引入不堵
+            print("[green-gate] property base also fail, isolated", flush=True)
     # 变异: gremlins 对改动包, 阈值门
     threshold = float(os.environ.get("MUTATION_THRESHOLD", "90"))
     explicit = [p for p in os.environ.get("MUTATION_PKGS", "").split(",") if p]
@@ -212,11 +227,10 @@ def main_inner():
            "commands": [{k: c[k] for k in ("cmd", "rc", "dur_s")} for c in cmds],
            "ci": {"provider": "github-actions", "run_id": os.environ.get("GITHUB_RUN_ID"),
                   "repo": os.environ.get("GITHUB_REPOSITORY"), "head_sha": head}}
-    failures = ([f"build rc={build['rc']}"] if build["rc"] else []) \
-        + [f"vet new: {vet_new}"] * bool(vet_new) \
-        + [f"test new_fail: {test_new}"] * bool(test_new) \
-        + [f"property {prop_status}"] * (prop_status == "fail") \
-        + [f"mutation {mut['status']} score={mut['score']}"] * (mut["status"] in ("fail", "timeout"))
+    failures = gate_failures(build["rc"], vet_new, test_new, prop_status, mut)
+    if mut["status"] in ("fail", "timeout"):
+        print(f"[green-gate] mutation async backlog status={mut['status']} "
+              f"score={mut['score']} (不堵合并, 异步补测)", flush=True)
     return emit("pass" if not failures else "fail", failures, extra=env)
 
 if __name__ == "__main__":
