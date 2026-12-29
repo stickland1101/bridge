@@ -127,6 +127,7 @@ func cmdDash(args []string) {
 	dashDBReadMarker := fs.String("dash-db-read-marker", strings.TrimSpace(os.Getenv(dash.DashDBReadMarkerEnv)), "dash DB 读切流 applied 持久 marker 路径（默认 env BRIDGE_DASH_DB_READ_MARKER 或 ~/.local/state/bridge/dash-db-read-applied.json）")
 	dashDBReadShadowLedger := fs.String("dash-db-read-shadow-ledger", strings.TrimSpace(os.Getenv(dash.DashDBReadShadowLedgerEnv)), "dash db_read_shadow 追加式 JSONL 账本路径（空=关闭；env BRIDGE_DASH_DB_READ_SHADOW_LEDGER）")
 	executorTelemetryDB := fs.String("executor-telemetry-db", bridgedb.WriteConfiguredPath("executor_telemetry"), "执行端内存遥测统一 DB 写入路径（空=关闭；health/JSON 始终权威，写失败不影响探活）")
+	backpressureDB := fs.String("backpressure-db", bridgedb.WriteConfiguredPath("backpressure"), "heavy-queue 背压样本统一 DB 写入路径（空=回退 bridge-db，两者皆空关闭；queue 状态文件始终权威，写失败不影响采集）")
 	laneLedgerFile := fs.String("lane-ledger-db", "", "lane 账本统一 DB 路径（/api/lane-ledger*；空=>bridge-db 或默认统一 DB）")
 	bridgeDBSocket := fs.String("bridge-db-socket", os.Getenv(stateowner.SocketEnv), "relay 状态单写者 Unix socket（空则读 legacy JSON）")
 	collectInterval := fs.Duration("collect-interval", envDuration("BRIDGE_DASH_COLLECT_INTERVAL", 0), "dash 进程内 collect-dash 间隔（默认 0=关闭；生产调度走 deploy-ensure 外部命令，不得同时启用；仅手动诊断用；env BRIDGE_DASH_COLLECT_INTERVAL）")
@@ -300,6 +301,7 @@ func cmdDash(args []string) {
 		DBReadShadowLedgerPath:  *dashDBReadShadowLedger,
 		LaneLedgerPath:          *laneLedgerFile,
 		ExecutorTelemetryDBPath: *executorTelemetryDB,
+		BackpressureDBPath:      *backpressureDB,
 		BridgeDBSocket:          *bridgeDBSocket,
 		LegacySQLiteReads:       *legacySQLiteReads,
 		ProbeTiers:              probeTierPolicyOf(*probeTiers),
