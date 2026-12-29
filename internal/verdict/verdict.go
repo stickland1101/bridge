@@ -64,7 +64,7 @@ var requiredKinds = []struct {
 }
 
 func (b *Blocker) named() bool {
-	return b != nil && !slices.Contains([]string{b.Reason, b.Owner, b.Deadline}, "")
+	return b != nil && b.Reason != "" && b.Owner != "" && b.Deadline != ""
 }
 
 func Sign(c Claim) Verdict {
