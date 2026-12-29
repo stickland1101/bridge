@@ -151,6 +151,16 @@ def _wiring():
         ".github/scripts/green_gate_ci.py trunk_drills_gate() in main, ci-envelope trunk_gate_11",
         ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all"]}
 
+def extra_gates(base, cmds):
+    """full道附加门: python测+skip-cover+trunk三演练, 返回(py,sc,td)."""
+    py = []
+    for f in changed_py_tests(base):
+        r = run(f"python3 {f}", timeout=300, stage="py-test"); cmds.append(r)
+        py.append({"file": f, "rc": r["rc"]})
+    sc = skip_cover_gate(base); cmds.append({"cmd": "skip_cover_gate", "rc": sc["rc"], "dur_s": 0})
+    td = trunk_drills_gate(); cmds.append({"cmd": "trunk_drills_gate", "rc": td["rc"], "dur_s": 0})
+    return py, sc, td
+
 def emit(verdict, failures, extra=None):
     """静默结论出口: envelope ok/verdict+失败明细, VERDICT行, verdict文件, 恒rc0."""
     env = {"ok": verdict == "pass", "verdict": verdict, "failures": failures,
@@ -220,13 +230,7 @@ def main_inner():
     cmds.append(prop)
     prop_status = "pass" if prop["rc"] == 0 and "no tests to run" not in prop["out"] else \
                   ("skipped" if prop["rc"] == 0 else "fail")
-    # Python测+skip-cover+trunk三演练 (快慢道重写时丢失, 2026-12-29恢复接线)
-    py = []
-    for f in changed_py_tests(base):
-        r = run(f"python3 {f}", timeout=300, stage="py-test"); cmds.append(r)
-        py.append({"file": f, "rc": r["rc"]})
-    sc = skip_cover_gate(base); cmds.append({"cmd": "skip_cover_gate", "rc": sc["rc"], "dur_s": 0})
-    td = trunk_drills_gate(); cmds.append({"cmd": "trunk_drills_gate", "rc": td["rc"], "dur_s": 0})
+    py, sc, td = extra_gates(base, cmds)
     # 变异: gremlins 对改动包, 阈值门
     threshold = float(os.environ.get("MUTATION_THRESHOLD", "90"))
     explicit = [p for p in os.environ.get("MUTATION_PKGS", "").split(",") if p]
