@@ -40,15 +40,7 @@ func classifyArtifactFailure(err error) artifactFailureInfo {
 		info.Exit, _ = strconv.Atoi(m[1])
 	}
 	info.Detail = artifactFailureDetail(msg)
-	// needles are lowercase literals matched against the lowered message.
-	has := func(needles ...string) bool {
-		for _, n := range needles {
-			if strings.Contains(lower, n) {
-				return true
-			}
-		}
-		return false
-	}
+	has := func(needles ...string) bool { return hasNeedle(lower, needles...) }
 	// Global config/manifest errors are deterministic and must keep an
 	// explicit, named fatal so operations can fix the manifest once instead
 	// of silently probing every backend forever. Exit codes are the
@@ -88,6 +80,16 @@ func classifyArtifactFailure(err error) artifactFailureInfo {
 		}
 	}
 	return info
+}
+
+// hasNeedle reports whether lower contains any lowercase needle.
+func hasNeedle(lower string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
 }
 
 // artifactFailureDetail extracts a short, URL-redacted detail for logs.
