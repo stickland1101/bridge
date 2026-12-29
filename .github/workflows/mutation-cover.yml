@@ -1,0 +1,19 @@
+name: mutation-cover
+on:
+  schedule: [{cron: "17 3 * * *"}]
+  workflow_dispatch:
+jobs:
+  mutation-cover:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: stable}
+      - name: cover diff packages
+        run: go test ./... -coverprofile=cover.out && go tool cover -func=cover.out | tail -1
+      - name: mutation changed packages (gremlins, threshold 90)
+        run: |
+          go install github.com/go-gremlins/gremlins/cmd/gremlins@latest
+          gremlins unleash --threshold-efficacy 90 ./... || echo "mutation below threshold (shadow)"
+      - uses: actions/upload-artifact@v4
+        with: {name: ci-envelope, path: cover.out}
