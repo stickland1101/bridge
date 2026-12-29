@@ -15,6 +15,8 @@
 // rows without resurrecting them; handles are Canon-normalized with
 // ts/run_id/state/report stripped, so probe reruns dedup instead of
 // minting rounds. Shadow-first: nothing here flips flags.
+// Package-count budget (kernel6): internal dirs ratchet down toward
+// the six kernel families; guard in pkgcount_test.go.
 package kernel
 
 import (
