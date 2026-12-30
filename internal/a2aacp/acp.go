@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/a2aserver"
+	"github.com/stickland1101/bridge/internal/kit"
 	"github.com/stickland1101/bridge/internal/tasklog"
 )
 
@@ -283,7 +284,7 @@ func (r *Runner) EnsureSession(ctx context.Context, req a2aserver.SessionRequest
 		if err != nil {
 			return "", err
 		}
-		params := map[string]any{"sessionId": req.ResumeSessionID, "cwd": firstNonEmpty(req.Cwd, r.cfg.Cwd), "mcpServers": []any{}}
+		params := map[string]any{"sessionId": req.ResumeSessionID, "cwd": kit.FirstNonEmpty(req.Cwd, r.cfg.Cwd), "mcpServers": []any{}}
 		if _, err := s.call(ctx, r.cfg.Timeout, "session/load", params); err != nil {
 			_ = s.close()
 			return "", s.annotate(fmt.Errorf("a2aacp: session/load: %w", err))
@@ -305,7 +306,7 @@ func (r *Runner) EnsureSession(ctx context.Context, req a2aserver.SessionRequest
 	if err != nil {
 		return "", err
 	}
-	params := map[string]any{"cwd": firstNonEmpty(req.Cwd, r.cfg.Cwd), "mcpServers": []any{}}
+	params := map[string]any{"cwd": kit.FirstNonEmpty(req.Cwd, r.cfg.Cwd), "mcpServers": []any{}}
 	raw, err := s.call(ctx, r.cfg.Timeout, "session/new", params)
 	if err != nil {
 		_ = s.close()
@@ -591,7 +592,7 @@ func parseUpdate(raw json.RawMessage) []a2aserver.TurnUpdate {
 			return []a2aserver.TurnUpdate{{Text: text}}
 		}
 	case "tool_call", "tool_call_update":
-		label := firstNonEmpty(u.Title, u.Kind, u.Name, "tool")
+		label := kit.FirstNonEmpty(u.Title, u.Kind, u.Name, "tool")
 		return []a2aserver.TurnUpdate{{ToolCall: label}}
 	case "agent_thought_chunk":
 		if text != "" {
@@ -648,13 +649,4 @@ func promptText(req a2aserver.TurnRequest) string {
 		}
 	}
 	return strings.Join(parts, "\n")
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

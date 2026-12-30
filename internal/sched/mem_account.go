@@ -1,6 +1,10 @@
 package sched
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/stickland1101/bridge/internal/kit"
+)
 
 // memAccount 是一次准入使用的内存口径。Known=false 表示 UNKNOWN：
 // 缺失、过期或既没有 cgroup 硬限也没有可信的 meminfo。调用方必须保守放行，
@@ -90,11 +94,11 @@ func mergeSameMachine(keep, dup Candidate) Candidate {
 		(candidateMemRank(dup) == candidateMemRank(keep) && dup.Name < keep.Name) {
 		keep, dup = dup, keep
 	}
-	if dup.Name != keep.Name && !containsString(keep.Aliases, dup.Name) {
+	if dup.Name != keep.Name && !kit.ContainsString(keep.Aliases, dup.Name) {
 		keep.Aliases = append(keep.Aliases, dup.Name)
 	}
 	for _, a := range dup.Aliases {
-		if a != keep.Name && !containsString(keep.Aliases, a) {
+		if a != keep.Name && !kit.ContainsString(keep.Aliases, a) {
 			keep.Aliases = append(keep.Aliases, a)
 		}
 	}
