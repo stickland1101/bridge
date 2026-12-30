@@ -159,8 +159,9 @@ def property_status(rc, out):
     # 任一包真跑 (ok 行无该标记) 即 pass; 全部无测才 skipped
     if rc != 0:
         return "fail"
-    ok = [l for l in (out or "").splitlines() if l.startswith("ok")]
-    return "pass" if any("[no tests to run]" not in l for l in ok) else "skipped"
+    ran = any(l.startswith("ok") and "[no tests to run]" not in l
+              for l in (out or "").splitlines())
+    return "pass" if ran else "skipped"
 
 def _gate(status, r):
     return {"status": status, "rc": r["rc"], "out": r["out"][-2000:]}
