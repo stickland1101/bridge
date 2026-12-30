@@ -1,6 +1,12 @@
 package trunk
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// ErrInvalidInput is returned when a declarative spec is incomplete.
+var ErrInvalidInput = errors.New("invalid input")
 
 // Spec is the declarative trunk specification (gate #7): name, version,
 // required gates and rollback layer are declared, not hard-coded.
