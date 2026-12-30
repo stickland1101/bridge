@@ -151,7 +151,16 @@ def mutation_status(rc):
 
 def changed_py_tests(base):
     r = run(f"git diff --name-only {base}...HEAD -- ':(glob)**/test_*.py' ':(glob)**/*_test.py'")
-    return [f for f in r["out"].splitlines() if f.endswith(".py")]
+    # diff 含已删文件: python3 不存在文件 rc2 误红 (run52799933838 trunk 5件), 只跑现存
+    return [f for f in r["out"].splitlines() if f.endswith(".py") and Path(f).is_file()]
+
+def property_status(rc, out):
+    # go test -run Property ./...: 多数包无匹配测输出 [no tests to run],
+    # 任一包真跑 (ok 行无该标记) 即 pass; 全部无测才 skipped
+    if rc != 0:
+        return "fail"
+    ok = [l for l in (out or "").splitlines() if l.startswith("ok")]
+    return "pass" if any("[no tests to run]" not in l for l in ok) else "skipped"
 
 def _gate(status, r):
     return {"status": status, "rc": r["rc"], "out": r["out"][-2000:]}
@@ -292,8 +301,7 @@ def main_inner():
     vet_new = [f for f in vet_findings(cand_vet["out"]) if f not in vet_findings(base_vet["out"])]
     test_new = [f for f in test_fails(cand_test["out"]) if f not in test_fails(base_test["out"])]
     cmds.append(prop)
-    prop_status = "pass" if prop["rc"] == 0 and "no tests to run" not in prop["out"] else \
-                  ("skipped" if prop["rc"] == 0 else "fail")
+    prop_status = property_status(prop["rc"], prop["out"])
     py, sc, td = extra_gates(base, cmds)
     # 变异: gremlins 对改动包, 阈值门
     threshold = float(os.environ.get("MUTATION_THRESHOLD", "90"))
