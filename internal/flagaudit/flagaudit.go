@@ -3,7 +3,11 @@
 // delete-candidates are only deletable at/after their gate date.
 package flagaudit
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+	"time"
+)
 
 type Verdict string
 
@@ -53,4 +57,44 @@ func (r Registry) Counts() map[Verdict]int {
 		c[k.Verdict]++
 	}
 	return c
+}
+
+// CleanupDue returns delete-candidates whose deadline <= date,
+// sorted by deadline then name. Invalid date returns nil.
+func (r Registry) CleanupDue(date string) []Knob {
+	if _, err := time.Parse("2006-01-02", date); err != nil {
+		return nil
+	}
+	var due []Knob
+	for _, k := range r.Knobs {
+		if k.DeletableOn(date) {
+			due = append(due, k)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		if due[i].Deadline != due[j].Deadline {
+			return due[i].Deadline < due[j].Deadline
+		}
+		return due[i].Name < due[j].Name
+	})
+	return due
+}
+
+// ValidateStrict extends Validate with verdict whitelist and
+// deadline format checks.
+func (r Registry) ValidateStrict() error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	for _, k := range r.Knobs {
+		switch k.Verdict {
+		case KeepConfig, KeepTuning, RegisterFlag, DeleteCandidate, Adjudicate:
+		default:
+			return fmt.Errorf("knob %q bad verdict %q", k.Name, k.Verdict)
+		}
+		if _, err := time.Parse("2006-01-02", k.Deadline); err != nil {
+			return fmt.Errorf("knob %q bad deadline %q", k.Name, k.Deadline)
+		}
+	}
+	return nil
 }
