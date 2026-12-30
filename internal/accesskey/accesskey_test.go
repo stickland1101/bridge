@@ -143,3 +143,111 @@ func TestRegressionDoubleReleaseAndExpiry(t *testing.T) {
 		t.Fatal("expired key accepted")
 	}
 }
+
+// Mutation killers (reuse-5, score 76.47 -> >=90): exact boundary values
+// for the surviving mutants -- mask threshold len==12 vs 13, CheckLimit
+// limit==0 boundary, and NewKeyPool empty-prefix default -- plus exact
+// release/validate/TTL return values. Smoke's INVERT_LOGICAL is equivalent
+// on the success path; killing the other three lived mutants gives 16/17.
+func TestMutationMaskBoundaryExact(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"https://example.invalid/v1?key=12345678901", "https://example.invalid/v1?key=12345678901"},
+		{"https://example.invalid/v1?key=123456789012", "https://example.invalid/v1?key=123456789012"},
+		{"https://example.invalid/v1?key=1234567890123", "https://example.invalid/v1?key=1234***0123"},
+		{"https://example.invalid/v1?key=12345678901234", "https://example.invalid/v1?key=1234***1234"},
+		{"https://example.invalid/123456789012/1234567890123", "https://example.invalid/123456789012/1234***0123"},
+		{"https://example.invalid/v1?key=1234567890123&a=xy", "https://example.invalid/v1?a=xy&key=1234***0123"},
+		{"https://example.invalid/v1?key=1234567890123&key=short", "https://example.invalid/v1?key=1234***0123&key=short"},
+		{"%zz", "***"},
+		{"", ""},
+	} {
+		if got := MaskLink(c.in); got != c.want {
+			t.Fatalf("MaskLink(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestMutationCheckLimitBoundary(t *testing.T) {
+	for _, c := range []struct {
+		a, w, l int
+		want    bool
+	}{
+		{0, 0, 1, true}, {1, 0, 2, true}, {2, -1, 2, true},
+		{1, 0, 1, false}, {0, 1, 1, false}, {1, 1, 2, false},
+		{2, 0, 2, false}, {0, 2, 2, false},
+		{0, 0, 0, false}, {-1, 0, 0, false}, {0, -1, 0, false},
+		{-1, -1, 0, false}, {0, 0, -1, false}, {-2, 0, -1, false},
+	} {
+		if got := CheckLimit(c.a, c.w, c.l); got != c.want {
+			t.Fatalf("CheckLimit(%d,%d,%d) = %v, want %v", c.a, c.w, c.l, got, c.want)
+		}
+	}
+	for _, limit := range []int{0, -1} {
+		if _, ok := NewKeyPool(limit, "sk-", 0, false).Acquire(0); ok {
+			t.Fatalf("limit %d pool issued a key", limit)
+		}
+	}
+}
+
+func TestMutationPoolPrefixAndDefaults(t *testing.T) {
+	custom := NewKeyPool(2, "custom-", 0, false)
+	if custom.prefix != "custom-" {
+		t.Fatalf("custom prefix overwritten: %q", custom.prefix)
+	}
+	k, ok := custom.Acquire(0)
+	if !ok || !strings.HasPrefix(k, "custom-") || len(k) != len("custom-")+43 {
+		t.Fatalf("custom-prefix key wrong: %q ok=%v", k, ok)
+	}
+	def := NewKeyPool(2, "", 0, false)
+	if def.prefix != "sk-" {
+		t.Fatalf("empty prefix not defaulted: %q", def.prefix)
+	}
+	k, ok = def.Acquire(0)
+	if !ok || !strings.HasPrefix(k, "sk-") || len(k) != len("sk-")+43 {
+		t.Fatalf("default-prefix key wrong: %q ok=%v", k, ok)
+	}
+	bare, err := GenerateKey("")
+	if err != nil || len(bare) != 43 {
+		t.Fatalf("GenerateKey(empty) len=%d err=%v, want 43", len(bare), err)
+	}
+}
+
+func TestMutationValidateReleaseExact(t *testing.T) {
+	pool := NewKeyPool(3, "sk-", 0, false)
+	if pool.Validate("unknown") || pool.Release("unknown") {
+		t.Fatal("unknown key validated/released")
+	}
+	k, ok := pool.Acquire(0)
+	if !ok || !pool.Validate(k) {
+		t.Fatal("fresh key rejected")
+	}
+	pool.Drain()
+	if !pool.Validate(k) {
+		t.Fatal("existing key invalid while draining")
+	}
+	if _, ok := pool.Acquire(0); ok {
+		t.Fatal("drain still issues")
+	}
+	if !pool.Release(k) || pool.Release(k) || pool.Validate(k) {
+		t.Fatal("release exactness violated")
+	}
+	ttl := NewKeyPool(4, "sk-", time.Hour, true)
+	live, ok := ttl.Acquire(0)
+	if !ok || !ttl.Validate(live) {
+		t.Fatal("TTL pool fresh key rejected")
+	}
+	zero := NewKeyPool(2, "sk-", 0, true)
+	dead, ok := zero.Acquire(0)
+	if !ok || zero.Validate(dead) {
+		t.Fatal("zero-TTL key accepted")
+	}
+	pool2 := NewKeyPool(4, "sk-", 0, false)
+	hour, ok := pool2.AcquireTTL(0, time.Hour)
+	if !ok || !pool2.Validate(hour) {
+		t.Fatal("AcquireTTL(hour) rejected")
+	}
+	instant, ok := pool2.AcquireTTL(0, 0)
+	if !ok || pool2.Validate(instant) {
+		t.Fatal("AcquireTTL(0) accepted")
+	}
+}

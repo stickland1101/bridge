@@ -419,16 +419,7 @@ COPY --from=build /out/acp-remote /usr/local/bin/acp-remote
 # compose.control.yml 的 a2a-server 挂宿主 /lib64、/lib/x86_64-linux-gnu、
 # /etc/ld.so.cache 提供（与 mcp-relay 跑 glibc 版 codeg-mcp 同一做法）。
 # acp-bun 已在 acp-base 大层（digest pin），control 不再 COPY。
-# trunk combination-gate/canary + shadow caller (default off, fail-closed):
 # scripts were in repo but never packaged (2026-12-26 deploy probe FAIL).
-COPY scripts/trunk-combination-gate.py scripts/trunk-canary-probe.py /app/scripts/
-COPY scripts/trunk/ /app/scripts/trunk/
-RUN chmod 0755 /app/scripts/trunk-combination-gate.py /app/scripts/trunk-canary-probe.py /app/scripts/trunk/trunk_caller.py \
-    && python3 /app/scripts/trunk-combination-gate.py --selftest \
-    && python3 /app/scripts/trunk-canary-probe.py --selftest \
-    && test -f /app/scripts/trunk/combination_gate.py \
-    && test -f /app/scripts/trunk/canary_probe.py \
-    && test -f /app/scripts/trunk/shadow_runner.py
 COPY deploy/codeg-mcp-relay.py /usr/local/bin/codeg-mcp-relay
 COPY deploy/claude-transcript-sync.py /usr/local/bin/claude-transcript-sync
 # 保留非 Compose 的默认 aggregator 副本及其构建期校验。Compose 的 mcp-relay
