@@ -118,6 +118,8 @@ func main() {
 		cmdFlagAudit(os.Args[2:])
 	case "smallfam-plan":
 		cmdSmallfamPlan(os.Args[2:])
+	case "canary-result":
+		cmdCanaryResult(os.Args[2:])
 	case "tasks":
 		cmdTasks(os.Args[2:])
 	case "task":
