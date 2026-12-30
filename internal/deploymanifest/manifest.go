@@ -44,6 +44,9 @@ type Manifest struct {
 	KnownGood  *string        `json:"known_good"`
 	Rollback   map[string]any `json:"rollback"`
 	Pins       *Pins          `json:"pins,omitempty"`
+	// Declarative is the optional gate-7 declarative deploy spec. When
+	// present it is validated on every read; absent keeps old manifests valid.
+	Declarative *DeclarativeSpec `json:"declarative,omitempty"`
 }
 
 type Components struct {
@@ -123,6 +126,11 @@ func Validate(m *Manifest) error {
 
 	if err := validatePins(m.Pins); err != nil {
 		return err
+	}
+	if m.Declarative != nil {
+		if err := ValidateDeclarativeSpec(*m.Declarative); err != nil {
+			return fmt.Errorf("declarative: %w", err)
+		}
 	}
 
 	if m.Config.Keys == nil {

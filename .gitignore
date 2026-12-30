@@ -38,9 +38,9 @@ __pycache__/
 # 本地产物：taste 学习目录由工具管理，不入库
 /.commandcode/
 
-# 高风险清除P2(2026-12-27): reports结算/证据出仓,禁再入库
-/reports/
-reports/**
+# 高风险清除P2(2026-12-27): reports结算/证据出仓,禁再入库; 仅留指针README
+/reports/*
+!/reports/README.md
 # 密钥通配: 任何层级
 **/*.pem
 **/*.key

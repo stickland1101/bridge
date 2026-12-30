@@ -49,3 +49,18 @@ func TestGate7EvidenceOnlyOnObservedMatch(t *testing.T) {
 		t.Fatalf("mismatch evidence=%+v", ev)
 	}
 }
+
+func TestRollbackTargetMustBeSameRepository(t *testing.T) {
+	s := g7Spec()
+	s.PreviousImage = "ghcr.io/stickland1101/other@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if err := ValidateDeclarativeSpec(s); err == nil {
+		t.Fatalf("want error for cross-repository previous_image %+v", s)
+	}
+	if _, err := RollbackPlan(s); err == nil {
+		t.Fatal("want RollbackPlan error for cross-repository previous_image")
+	}
+	ev := Gate7Evidence(s, g7Img, s.PreviousImage)
+	if ev.ComposePinUsed || ev.ImageDigestPinned || ev.RollbackDrillRow != "" {
+		t.Fatalf("cross-repository evidence must not be green: %+v", ev)
+	}
+}

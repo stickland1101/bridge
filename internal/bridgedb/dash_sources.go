@@ -885,7 +885,17 @@ func (s *Store) SyncDashSnapshot(ctx context.Context, snap DashSnapshot) (DashSy
 			res.SupplyAlerts = alerts
 		}
 	}
+	s.checkpointWALBestEffort(ctx)
 	return res, nil
+}
+
+// checkpointWALBestEffort makes the just-synced dash round visible to
+// passive immutable readers (dash DB-read shadow): immutable=1 ignores
+// the WAL, so without a checkpoint freshness ages until autocheckpoint
+// (~8min in prod) and cycles stale past the 300s window, breaking the
+// evidence streak. Best-effort: a busy checkpoint retries next round.
+func (s *Store) checkpointWALBestEffort(ctx context.Context) {
+	_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
 }
 
 // American spelling alias used by callers that prefer the dominant package style.

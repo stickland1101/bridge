@@ -315,6 +315,11 @@ func stateSignature(s Snapshot) uint64 {
 		cp.Relay = &rl
 	}
 	cp.Queue.Running, cp.Queue.Queued = nil, nil
+	if cp.FirstFrame != nil {
+		ff := *cp.FirstFrame
+		ff.Updated = 0 // 心跳时间不进指纹，与 relay Updated 同口径
+		cp.FirstFrame = &ff
+	}
 
 	raw, err := json.Marshal(cp)
 	if err != nil {

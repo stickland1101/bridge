@@ -26,6 +26,19 @@ var (
 	artifactURLRe  = regexp.MustCompile(`https?://[^\s"']+`)
 )
 
+// artifactConfigNeedles are the only exit=0 texts classified global config
+// fatal. No bare "manifest": local config errors are always wrapped
+// "artifact config invalid" by ensureArtifacts (or exit 2 from the ensure
+// script), while an exit=0 transport error mentioning a manifest fetch
+// must fail over/back off, never fatal (plan-adaa14a9).
+var artifactConfigNeedles = []string{
+	"artifact config invalid",
+	"没有提供",
+	"未声明",
+	"清单中没有工件",
+	"清单里没有",
+}
+
 // classifyArtifactFailure maps the artifact ensure error text (including the
 // exit code appended by internal/artifact.Ensure) to a stable class and
 // dispatch-decision error_code.
@@ -58,14 +71,7 @@ func classifyArtifactFailure(err error) artifactFailureInfo {
 	// classifying it global would fatal-cancel the spawn with no candidate
 	// switch, breaker, or backoff (plan-adaa14a9). Text needles therefore
 	// only apply when no exit code was reported (local config load).
-	if info.Exit == 2 || (info.Exit == 0 && has(
-		"artifact config invalid",
-		"没有提供",
-		"未声明",
-		"清单中没有工件",
-		"清单里没有",
-		"manifest",
-	)) {
+	if info.Exit == 2 || (info.Exit == 0 && has(artifactConfigNeedles...)) {
 		info.Class = "config"
 		info.Global = true
 		info.Code = "artifact_config_invalid"

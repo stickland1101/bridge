@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"sync"
+
+	"github.com/stickland1101/bridge/internal/fsutil"
 )
 
 // Store 是注册表的持久化接口。内存存储与文件存储都实现它；
@@ -128,32 +129,8 @@ func (s *FileStore) Save(records []Record) error {
 	}
 	buf.WriteString("]\n")
 
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create dir %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, ".mcpregistry-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file in %s: %w", dir, err)
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		// rename 成功后 tmpName 已不存在，Remove 会返回 ENOENT，可忽略。
-		_ = os.Remove(tmpName)
-	}()
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Rename(tmpName, s.path); err != nil {
-		return fmt.Errorf("rename temp file to %s: %w", s.path, err)
+	if err := fsutil.WriteFileAtomic(s.path, buf.Bytes(), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", s.path, err)
 	}
 	return nil
 }

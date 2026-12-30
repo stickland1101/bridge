@@ -92,10 +92,7 @@ func harnessProbe(prompt string) (string, []harnessadapter.Event, error) {
 func cmdFlagAudit(args []string) {
 	// Least privilege: read only the knob this caller needs through
 	// the policy table; never copy the whole environment (cred names).
-	env := map[string]string{}
-	if v, ok := os.LookupEnv("BRIDGE_PIN_MODE"); ok {
-		env["BRIDGE_PIN_MODE"] = v
-	}
+	env := policy.EnvSnapshot("BRIDGE_PIN_MODE")
 	out, err := flagAuditReport(env, time.Now().Format("2006-01-02"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "flag-audit:", err)

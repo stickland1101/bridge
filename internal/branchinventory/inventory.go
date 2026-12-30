@@ -27,7 +27,7 @@ import (
 	"strings"
 
 	"github.com/stickland1101/bridge/internal/branchcleanup"
-	"github.com/stickland1101/bridge/internal/branchpolicy"
+	branchpolicy "github.com/stickland1101/bridge/internal/branch"
 )
 
 const (

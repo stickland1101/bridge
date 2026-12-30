@@ -1073,8 +1073,11 @@ func (r *Router) CandidatesFor(ctx context.Context, req Request) []client.Backen
 		}
 		out = append(out, routingCandidate{b: b, h: h, score: r.score(b, h, req), key: r.BalanceKey(b, h, req)})
 	}
+	var bs []client.Backend
 	if dynamic {
-		return r.dynamicOrder(out, rp, req)
+		bs = r.dynamicOrder(out, rp, req)
+		logManifestShadow(out, bs, req)
+		return bs
 	}
 	switch {
 	case balance:
@@ -1093,10 +1096,11 @@ func (r *Router) CandidatesFor(ctx context.Context, req Request) []client.Backen
 	case req.EstMB > 0:
 		sort.SliceStable(out, func(i, j int) bool { return out[i].score > out[j].score })
 	}
-	bs := make([]client.Backend, 0, len(out))
+	bs = make([]client.Backend, 0, len(out))
 	for _, x := range out {
 		bs = append(bs, x.b)
 	}
+	logManifestShadow(out, bs, req)
 	return bs
 }
 

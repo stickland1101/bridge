@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -27,12 +29,14 @@ type Gate7EvidenceRow struct {
 	RollbackDrillRow  string `json:"rollback_drill_row"`
 }
 
-func digestPinned(ref string) bool {
+// pinnedRepo splits a digest-pinned ref into its repository, reporting
+// false for tag refs, bare digests, and malformed digests alike.
+func pinnedRepo(ref string) (string, bool) {
 	i := strings.LastIndex(ref, "@sha256:")
 	if i <= 0 {
-		return false
+		return "", false
 	}
-	return sha256Re.MatchString(ref[i+len("@sha256:"):])
+	return ref[:i], sha256Re.MatchString(ref[i+len("@sha256:"):])
 }
 
 func ValidateDeclarativeSpec(s DeclarativeSpec) error {
@@ -42,14 +46,19 @@ func ValidateDeclarativeSpec(s DeclarativeSpec) error {
 	if strings.TrimSpace(s.ComposeFile) == "" {
 		return errors.New("compose_file required")
 	}
-	if !digestPinned(s.Image) {
+	imageRepo, imagePinned := pinnedRepo(s.Image)
+	if !imagePinned {
 		return errors.New("image must be digest pinned (repo@sha256:<64hex>)")
 	}
-	if !digestPinned(s.PreviousImage) {
+	prevRepo, prevPinned := pinnedRepo(s.PreviousImage)
+	if !prevPinned {
 		return errors.New("previous_image must be digest pinned for layer-1 rollback")
 	}
 	if s.Image == s.PreviousImage {
 		return errors.New("previous_image must differ from image")
+	}
+	if imageRepo != prevRepo {
+		return errors.New("previous_image must be same repository as image (rollback swaps digest only)")
 	}
 	return nil
 }
@@ -77,4 +86,23 @@ func Gate7Evidence(s DeclarativeSpec, observedImage, observedRollbackImage strin
 		ev.RollbackDrillRow = "rollback-drill:" + hex.EncodeToString(sum[:8])
 	}
 	return ev
+}
+
+// gate7Check grades the declarative spec against the observed bridge image
+// (observeDir/bridge_image.version). PASS only on observed match; a missing
+// or mismatched observation is UNKNOWN, never PASS.
+func gate7Check(spec DeclarativeSpec, observeDir string) Check {
+	plan, _ := RollbackPlan(spec)
+	raw, _ := os.ReadFile(filepath.Join(observeDir, "bridge_image.version"))
+	observed := strings.TrimSpace(string(raw))
+	ev := Gate7Evidence(spec, observed, "")
+	check := Check{
+		Name: "gate7_declarative", Kind: "gate7", State: UNKNOWN,
+		Expected: spec.Image, Actual: observed,
+		Reason: "rollback_image=" + plan.Image,
+	}
+	if ev.ComposePinUsed {
+		check.State = PASS
+	}
+	return check
 }

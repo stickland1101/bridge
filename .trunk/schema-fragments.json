@@ -1,0 +1,47 @@
+{
+ "entries": [
+  {
+   "fields": {
+    "ci_ok": false,
+    "row_id": "trunk-gate-8",
+    "verdict": "unverified"
+   },
+   "schema": "envelope",
+   "schema_version": 1
+  },
+  {
+   "fields": {
+    "id": "trunk-gate-8",
+    "owner": "1e2d4922",
+    "state": "ready"
+   },
+   "schema": "task_row",
+   "schema_version": 1
+  }
+ ],
+ "schemas": [
+  {
+   "fields": {
+    "ci_ok": "bool",
+    "row_id": "string",
+    "then_hash": "string",
+    "verdict": "string"
+   },
+   "name": "envelope",
+   "owner": "trunk-gate-8",
+   "schema_version": 1,
+   "unknown_fields": "reject"
+  },
+  {
+   "fields": {
+    "id": "string",
+    "owner": "string",
+    "state": "string"
+   },
+   "name": "task_row",
+   "owner": "trunk-gate-8",
+   "schema_version": 1,
+   "unknown_fields": "reject"
+  }
+ ]
+}

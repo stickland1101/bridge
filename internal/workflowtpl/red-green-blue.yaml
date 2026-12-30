@@ -1,0 +1,17 @@
+format: 1
+name: red-green-blue
+max_rounds: 3
+steps:
+  - id: red
+    color: red
+    gate: assertion_red_then_hash_frozen
+    next: [green]
+  - id: green
+    color: green
+    gate: actions_green_envelope
+    next: [blue]
+  - id: blue
+    color: blue
+    gate: actions_blue_tests_unchanged
+    next: []
+outcomes: [deliverable, blocked, unverified]

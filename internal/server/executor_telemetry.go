@@ -160,6 +160,9 @@ func (s *Server) executorDescriptor(now time.Time) execmodel.Descriptor {
 func (s *Server) executorCapabilities() []string {
 	caps := append([]string{}, credtools.Features()...)
 	caps = append(caps, "exec", "fs")
+	if cap := pathStyleCapability(); cap != "" {
+		caps = append(caps, cap)
+	}
 	if s.cfg.AllowSession {
 		caps = append(caps, "session")
 	}
@@ -178,3 +181,12 @@ func (s *Server) executorCapabilities() []string {
 func intPtr(v int) *int { return &v }
 
 func i64ptr(v int64) *int64 { return &v }
+
+// pathStyleCapability 返回本端 path_style 能力声明（relay-multi-3：
+// 控制面按声明渲染逻辑路径，未知平台不声明、不猜）。
+func pathStyleCapability() string {
+	if ps := platform.CurrentManifest().PathStyle; ps != "" {
+		return "path_style:" + string(ps)
+	}
+	return ""
+}

@@ -30,6 +30,7 @@ import (
 	"github.com/stickland1101/bridge/internal/client"
 	"github.com/stickland1101/bridge/internal/credevents"
 	"github.com/stickland1101/bridge/internal/enroll"
+	"github.com/stickland1101/bridge/internal/httpx"
 	"github.com/stickland1101/bridge/internal/keepersnap"
 	"github.com/stickland1101/bridge/internal/laneinbox"
 	"github.com/stickland1101/bridge/internal/lanequeue"
@@ -37,7 +38,7 @@ import (
 	"github.com/stickland1101/bridge/internal/proto"
 	"github.com/stickland1101/bridge/internal/router"
 	"github.com/stickland1101/bridge/internal/sched"
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 	"github.com/stickland1101/bridge/internal/supplyread"
 	"github.com/stickland1101/bridge/internal/tasklog"
 	"github.com/stickland1101/bridge/internal/taskqueue"
@@ -308,6 +309,11 @@ type Snapshot struct {
 	// DashSnapshots 是 dash_snapshots 真实行的只读新鲜度视图；
 	// stale/no_data 为显式 UNKNOWN，不返回 last-known 计数。
 	DashSnapshots supplyread.DashSnapshotsSummary `json:"dash_snapshots"`
+	// CredsOn 表示凭据库已配置（broker socket 或旧 store+key）；五项真行
+	// 验收字段，恒输出不 omitempty，false 是诚实值不是缺失。
+	CredsOn bool `json:"creds_on"`
+	// FirstFrame 是 relay 首帧观测状态（observed/no_data），恒输出。
+	FirstFrame *FirstFrameState `json:"first_frame"`
 }
 
 // SchedState 是面板用的调度快照。
@@ -760,6 +766,7 @@ func (c *Collector) Snapshot() Snapshot {
 		DashSnapshots:      dashSnapshotsSnap,
 		Backpressure:       readBackpressure(supplyPath),
 	}
+	c.applySnapshotFields(&out, c.snap.Relay)
 	if relayAgentsErr != nil {
 		out.RelayAgents = supplyread.RelayAgentsSummary{Status: supplyread.StatusError}
 	}
@@ -1173,6 +1180,7 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 	c.recordQueueBackpressure(out.Queue, time.Now())
 	out.Sched = schedState
 	out.Relay = relayState
+	c.applySnapshotFields(&out, relayState)
 	out.Registry = registry
 	out.ThreePool = c.cachedThreePool()
 	if out.ThreePool != nil {
@@ -1751,18 +1759,11 @@ func NewFallbackStore(user, pass string) *AdminStore {
 }
 
 // writeJSON 输出 JSON。
-func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(v)
-}
+func writeJSON(w http.ResponseWriter, v any) { httpx.WriteJSON(w, v) }
 
 // writeJSONStatus 以指定状态码输出 JSON（先写状态码再写 body）。
 func writeJSONStatus(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	httpx.WriteJSONStatus(w, code, v)
 }
 
 // requireAdmin 校验管理员门禁（含 CSRF 头），失败返回 false 并记审计。

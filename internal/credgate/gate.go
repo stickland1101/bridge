@@ -35,6 +35,7 @@ import (
 
 	"github.com/stickland1101/bridge/internal/credbroker"
 	"github.com/stickland1101/bridge/internal/credtools"
+	"github.com/stickland1101/bridge/internal/gitexec"
 )
 
 const (
@@ -467,7 +468,7 @@ func rewriteGitConfigCapability(path string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "config", "--file", path, "--replace-all",
+	cmd := gitexec.Cmd(ctx, "", "config", "--file", path, "--replace-all",
 		"credential.helper", "!"+credtools.HelperName)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		// Never include command output: a malformed config could contain a

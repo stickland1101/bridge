@@ -69,3 +69,30 @@ func TestTypedInvalidAndMissing(t *testing.T) {
 		t.Fatal("unfrozen bool returns default true, never guesses")
 	}
 }
+
+// S1-S3 (decouple-6 read-point migration): snapshot reads only named
+// knobs through policy; unrelated env (cred names) never enters table.
+func TestEnvSnapshotFromNamedOnly(t *testing.T) {
+	lookup := func(name string) (string, bool) {
+		v, ok := map[string]string{
+			"BRIDGE_PIN_MODE": "shadow", "SECRET_TOKEN": "x", "BLANK": "",
+		}[name]
+		return v, ok
+	}
+	got := EnvSnapshotFrom(lookup, "BRIDGE_PIN_MODE", "BLANK", "MISSING", "BRIDGE_PIN_MODE")
+	if len(got) != 2 || got["BRIDGE_PIN_MODE"] != "shadow" {
+		t.Fatalf("named only: %v", got)
+	}
+	if v, ok := got["BLANK"]; !ok || v != "" {
+		t.Fatalf("present blank must be kept: %v", got)
+	}
+	if _, ok := got["SECRET_TOKEN"]; ok {
+		t.Fatal("unrelated env leaked into snapshot")
+	}
+	if got := EnvSnapshotFrom(nil, "A"); len(got) != 0 {
+		t.Fatalf("nil lookup must yield empty, not panic: %v", got)
+	}
+	if got := EnvSnapshotFrom(lookup); len(got) != 0 {
+		t.Fatalf("no names must yield empty: %v", got)
+	}
+}

@@ -21,16 +21,22 @@ import (
 //	bridge artifacts list                      # 显示清单（不联网）
 //	bridge artifacts ensure [-backend colab]   # 幂等安装/校验
 //	bridge artifacts gc     [-backend colab]   # 清理未引用缓存与过期临时文件
+//	bridge artifacts override-exit -source-sha256 HEX [-apply] [-json]  # override 退出判定（默认 dry-run，本地）
 //
 // 这是对 docs/acp-remote-pilot.md 里手工 curl/tar/ln 的产品化：清单带
 // sha256，缓存按内容寻址，重复执行只做 stat/hash，不会再拉一遍 215MB。
 func cmdArtifacts(args []string) {
-	const usage = "用法: bridge artifacts list|ensure|gc [-backend colab] [-manifest PATH] [-cwd DIR] [-timeout N] [-ttl 168h] [-json] [-v]"
+	const usage = "用法: bridge artifacts list|ensure|gc|override-exit [-backend colab] [-manifest PATH] [-cwd DIR] [-timeout N] [-ttl 168h] [-json] [-v]"
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 	sub := args[0]
+	if sub == "override-exit" {
+		// 本地判定，不选 backend、不联网，须在 chooseArtifactBackend 前分流。
+		cmdArtifactsOverrideExit(args[1:])
+		return
+	}
 	fs := flag.NewFlagSet("artifacts "+sub, flag.ExitOnError)
 	manifestPath := fs.String("manifest", "", "工件清单路径（默认 ~/.config/bridge/artifacts.json，缺省用内置清单）")
 	backend := fs.String("backend", "colab", "目标后端名（空=按预检选择）")

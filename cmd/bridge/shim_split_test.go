@@ -27,7 +27,7 @@ import (
 	"github.com/stickland1101/bridge/internal/sched"
 	"github.com/stickland1101/bridge/internal/sessionclient"
 	"github.com/stickland1101/bridge/internal/sessionfile"
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 func testLogger(t *testing.T) *logger {

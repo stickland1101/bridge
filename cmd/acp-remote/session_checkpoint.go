@@ -492,7 +492,10 @@ func restoreCheckpointIsolation(ctx context.Context, tgt isoTarget, trace, sid s
 			if reason != "" {
 				skipReasons = append(skipReasons, reason)
 			}
-			if reason == "apply_failed" || reason == "resolve_failed" || reason == "unchanged" {
+			// 所有 skip reason 都进 Warnings：restored=0 时迁移日志必须能
+			// 定位 dirty_target/fetch_failed/base_mismatch 等具体原因，
+			// 只报计数会让 flake/真丢工作都不可观测（run 52677581826）。
+			if reason != "" {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("checkpoint recovery %s skipped: %s", repoPath, reason))
 			}
 		}

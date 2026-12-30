@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/fslock"
+	"github.com/stickland1101/bridge/internal/fsutil"
 )
 
 // Lease 是一条“会话在哪里跑”的租约。
@@ -184,33 +185,7 @@ func (s *Store) read() (*leasesFile, error) {
 
 func (s *Store) save(lf *leasesFile) error {
 	lf.Version = 1
-	raw, err := json.MarshalIndent(lf, "", "  ")
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(s.path)
-	f, err := os.CreateTemp(dir, ".leases-*")
-	if err != nil {
-		return err
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(append(raw, '\n')); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, s.path)
+	return fsutil.WriteJSONAtomic(s.path, lf, 0o600)
 }
 
 // reap 删除已经不可能还活着的租约。

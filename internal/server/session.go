@@ -26,7 +26,7 @@ import (
 	"github.com/stickland1101/bridge/internal/procutil"
 	"github.com/stickland1101/bridge/internal/proto"
 	lifecycle "github.com/stickland1101/bridge/internal/session"
-	"github.com/stickland1101/bridge/internal/sessiontmp"
+	sessiontmp "github.com/stickland1101/bridge/internal/session"
 	"github.com/stickland1101/bridge/internal/sysprobe"
 )
 

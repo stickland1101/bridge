@@ -31,6 +31,7 @@ import (
 
 	"github.com/stickland1101/bridge/internal/evidence"
 	"github.com/stickland1101/bridge/internal/funnel/c3"
+	"github.com/stickland1101/bridge/internal/verdict"
 )
 
 //go:embed schema.sql
@@ -146,18 +147,22 @@ type Item struct {
 //     deliverable in the same round as a new handle;
 //   - same/absent handle consumes a round; MaxRounds expires blocked.
 func Advance(it Item, newHandle string, v c3.Verdict) Item {
+	return advanceState(it, newHandle, v.State, v.Reasons)
+}
+
+func advanceState(it Item, newHandle string, state State, reasons []string) Item {
 	if it.State == Deliverable || it.State == Blocked {
 		return it
 	}
-	if v.State == Blocked {
+	if state == Blocked {
 		it.State = Blocked
-		it.Reasons = v.Reasons
+		it.Reasons = reasons
 		if newHandle != "" {
 			it.LastHandle = newHandle
 		}
 		return it
 	}
-	if it.BlockedBy != "" && v.State != Deliverable {
+	if it.BlockedBy != "" && state != Deliverable {
 		it.State = Unverified
 		it.Reasons = []string{"dependency_wait:" + it.BlockedBy}
 		return it
@@ -165,8 +170,8 @@ func Advance(it Item, newHandle string, v c3.Verdict) Item {
 	if newHandle != "" && newHandle != it.LastHandle {
 		it.LastHandle = newHandle
 		it.Round = 0
-		it.Reasons = v.Reasons
-		if v.State == Deliverable {
+		it.Reasons = reasons
+		if state == Deliverable {
 			it.State = Deliverable
 			return it
 		}
@@ -174,7 +179,7 @@ func Advance(it Item, newHandle string, v c3.Verdict) Item {
 		return it
 	}
 	it.Round++
-	it.Reasons = v.Reasons
+	it.Reasons = reasons
 	if it.Round >= MaxRounds {
 		it.State = Blocked
 		if len(it.Reasons) == 0 {
@@ -255,4 +260,14 @@ func (k *Kernel) Issue(ctx context.Context, it Item, in c3.Input) (Item, c3.Verd
 		return it, c3.Verdict{}, fmt.Errorf("kernel item upsert: %w", err)
 	}
 	return it, v, nil
+}
+
+// JudgeClaim is the decouple-4 caller: verdict.Sign is the single
+// three-state judging entry and verdict.Fingerprint the evidence-set
+// identity. The fingerprint is the round handle, so identical
+// evidence is judged once and a repeat consumes a bounded round
+// instead of minting progress. Reports never sign deliverable.
+func JudgeClaim(it Item, c verdict.Claim) (Item, verdict.Verdict) {
+	v := verdict.Sign(c)
+	return advanceState(it, v.Fingerprint, State(v.State), v.Reasons), v
 }

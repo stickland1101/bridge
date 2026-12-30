@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/stickland1101/bridge/internal/bridgedb"
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 func TestEventInputsBoundsOversizedPayload(t *testing.T) {

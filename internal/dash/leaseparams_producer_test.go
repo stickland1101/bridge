@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/sched"
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 // 消费端联调：真实形状租约文件 + sessionlog → 生产者写文件 →

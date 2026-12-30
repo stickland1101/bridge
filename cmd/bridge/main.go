@@ -19,7 +19,9 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/stickland1101/bridge/internal/kit"
 	"github.com/stickland1101/bridge/internal/relayzstd"
+	"github.com/stickland1101/bridge/internal/session"
 )
 
 // Version 由构建参数注入。
@@ -47,10 +49,7 @@ func buildCommit() string {
 }
 
 func commitDisplay() string {
-	if c := buildCommit(); c != "" {
-		return c
-	}
-	return "unknown"
+	return kit.FirstNonEmpty(buildCommit(), "unknown")
 }
 
 // versionLine 是既有消费者依赖的兼容格式：最后一个字段必须是 Version。
@@ -97,6 +96,8 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "wiring-check":
+		runWiringCheck()
 	case "serve":
 		cmdServe(os.Args[2:])
 	case "relay":
@@ -115,6 +116,8 @@ func main() {
 		cmdDocs(os.Args[2:])
 	case "flag-audit":
 		cmdFlagAudit(os.Args[2:])
+	case "smallfam-plan":
+		cmdSmallfamPlan(os.Args[2:])
 	case "tasks":
 		cmdTasks(os.Args[2:])
 	case "task":
@@ -123,6 +126,12 @@ func main() {
 		cmdTaskRates(os.Args[2:])
 	case "dispatch":
 		cmdDispatch(os.Args[2:])
+	case "kernel6":
+		cmdKernel6(os.Args[2:])
+	case "sandboxgate":
+		cmdSandboxgate(os.Args[2:])
+	case "ssh-window":
+		cmdSSHWindow(os.Args[2:])
 	case "queue":
 		cmdQueue(os.Args[2:])
 	case "laneq":
@@ -137,8 +146,6 @@ func main() {
 		cmdBacktest(os.Args[2:])
 	case "branch":
 		cmdBranch(os.Args[2:])
-	case "trunk":
-		cmdTrunk(os.Args[2:])
 	case "mcp-bridge":
 		cmdMCPBridge(os.Args[2:])
 	case "ui-proxy":
@@ -194,7 +201,7 @@ func main() {
 	case "help", "-h", "--help":
 		usage()
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", session.Redact(os.Args[1]))
 		usage()
 		os.Exit(2)
 	}
@@ -223,8 +230,8 @@ commit: %s
   bridge reconciler-owner serve|status [-db PATH]            # 单写者 owner：lane 对账 + dynconc shadow tick（只记录，不派发）
   bridge backtest plan -config FILE [-changed a,b] [-requests] # 候选树与 digest（只读规划）
   bridge branch   cleanup -source BRANCH [-merged-into beta] [-json] # 合入后删源分支 + ls-remote 复核
-  bridge trunk    gate -repo DIR -main-ref REF -change ID=BRANCH ...      # 组合树门 + shadow land 判定（不推 main）
   bridge dispatch show <dispatch_id> [-json]              # 派发幂等：ledger 事件 + 完成收据（只读）
+  bridge kernel6  judge-envelope [FILE...]               # 内核6 shadow 只读判定结算 envelope（无文件读 stdin）
   bridge queue    list [-json]                           # exec/acp-remote 排队票据
   bridge mcp-bridge [-listen :18995] [-target 127.0.0.1:18990]  # Colab ↔ codeg-mcp WebSocket 桥
   bridge ui-proxy  [-listen 127.0.0.1:18771] [-target http://127.0.0.1:3080]  # 本地 codeg UI ACP 视图补丁代理

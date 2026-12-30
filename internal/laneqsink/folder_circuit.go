@@ -14,7 +14,7 @@ import (
 // {91,30}; 非法值 fail-closed 回默认, 永不因配置写错放行熔断 folder。
 const fallbackFolderID = 74
 
-var defaultOpenFolders = []int{91, 30}
+var defaultOpenFolders = [...]int{91, 30}
 
 // openCircuitList is the single parse of the circuit env; guard and the
 // exported view both derive from it so they can never disagree.
@@ -22,7 +22,7 @@ func openCircuitList() []int {
 	raw := strings.TrimSpace(os.Getenv("BRIDGE_FOLDER_CIRCUIT_OPEN"))
 	switch raw {
 	case "":
-		return defaultOpenFolders
+		return defaultOpenFolders[:]
 	case "off", "none":
 		return nil
 	}
@@ -30,7 +30,7 @@ func openCircuitList() []int {
 	for _, part := range strings.Split(raw, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(part))
 		if err != nil || n <= 0 {
-			return defaultOpenFolders
+			return defaultOpenFolders[:]
 		}
 		out = append(out, n)
 	}

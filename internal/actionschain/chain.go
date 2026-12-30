@@ -17,30 +17,31 @@ var Stages = []string{"session", "green-gate", "build-deploy"}
 // Judge: three runs green (ok=true) on same head + canary pass => PASS;
 // any ok=false => FAIL; missing/unknown => UNKNOWN.
 func Judge(runs []Run, canary Canary) string {
-	byStage := map[string]Run{}
-	for _, r := range runs {
-		byStage[r.Stage] = r
-	}
 	head := ""
-	for _, s := range Stages {
-		r, ok := byStage[s]
-		if !ok || r.RunID == 0 || r.HeadSHA == "" || r.OK == nil {
+	for _, stage := range Stages {
+		r, found := find(runs, stage)
+		if !found || r.RunID == 0 || r.HeadSHA == "" || r.OK == nil {
 			return "UNKNOWN"
 		}
-		if !*r.OK {
+		if !*r.OK || (head != "" && r.HeadSHA != head) {
 			return "FAIL"
 		}
-		if head == "" {
-			head = r.HeadSHA
-		} else if r.HeadSHA != head {
-			return "FAIL"
-		}
+		head = r.HeadSHA
 	}
-	if canary.Pass == nil {
+	switch {
+	case canary.Pass == nil:
 		return "UNKNOWN"
-	}
-	if !*canary.Pass {
+	case !*canary.Pass:
 		return "FAIL"
 	}
 	return "PASS"
+}
+
+func find(runs []Run, stage string) (Run, bool) {
+	for _, r := range runs {
+		if r.Stage == stage {
+			return r, true
+		}
+	}
+	return Run{}, false
 }

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/sched"
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 // lease-params.json 生产者接线（dash 侧）。

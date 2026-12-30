@@ -12,7 +12,7 @@ func goodChecks() []Check {
 	return c
 }
 func goodBudget() Budget {
-	return Budget{DailyCapBytes: ip(1000), UsedTodayBytes: ip(100), EstimateBytes: ip(800), DiskFreeBytes: ip(500), DiskNeedBytes: ip(500), SingleWriter: true, WriterID: "w1"}
+	return Budget{DailyCapBytes: ip(1000), UsedTodayBytes: ip(100), EstimateBytes: ip(800), DiskFreeBytes: ip(5000), DiskTotalBytes: ip(10000), DiskNeedBytes: ip(500), SingleWriter: true, WriterID: "w1"}
 }
 func TestJudge(t *testing.T) {
 	if r := Judge(goodChecks(), goodBudget()); !r.OK {

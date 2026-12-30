@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stickland1101/bridge/internal/branchpolicy"
+	branchpolicy "github.com/stickland1101/bridge/internal/branch"
 	"github.com/stickland1101/bridge/internal/branchsla"
 	"github.com/stickland1101/bridge/internal/bridgedb"
 )

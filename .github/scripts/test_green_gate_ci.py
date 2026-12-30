@@ -96,3 +96,11 @@ class ExtraGates(unittest.TestCase):
         self.assertIn("SKIP_COVER_BUDGET",wf)
 if __name__ == "__main__":
     unittest.main()
+
+
+class VetFindings(unittest.TestCase):
+    def test_vet_prefix_compile_error(self):
+        out = ("# github.com/x/internal/sessionguard\n"
+               "vet: internal/sessionguard/guard_test.go:9:9: undefined: Redact\n")
+        self.assertEqual(gg.vet_findings(out),
+            ["internal/sessionguard/guard_test.go: undefined: Redact"])

@@ -91,13 +91,16 @@ def run(cmd, cwd=".", timeout=None, stage=None):
         print(f"[green-gate] TIMEOUT stage={stage or cmd} after {timeout}s", flush=True)
     full = (out or "") + (err or "")
     fl = [l.strip() for l in full.splitlines() if l.strip().startswith("--- FAIL")][:40]
-    if fl: print(f"[green-gate] stage={stage} fail_lines={fl}", flush=True)
+    if fl: print(f"[green-gate] stage={stage} fail_lines={fl} fail_context={fail_context(full)}", flush=True)
     return {"cmd": cmd, "rc": rc, "dur_s": round(time.time()-t0, 2),
-            "out": full[-200000:], "fail_lines": fl}
+            "out": full[-200000:], "fail_lines": fl,
+            "fail_context": fail_context(full)}
 
 def vet_findings(out):
-    return sorted({re.sub(r":\d+:\d+:", ":", l.strip()) for l in out.splitlines()
-                   if re.match(r"^\S+\.go:\d+:\d+:", l.strip())})
+    # go vet编译错行带"vet: "前缀(run52501232684红测假绿根因), 剥前缀再匹配
+    lines = [re.sub(r"^vet:\s*", "", l.strip()) for l in out.splitlines()]
+    return sorted({re.sub(r":\d+:\d+:", ":", l) for l in lines
+                   if re.match(r"^\S+\.go:\d+:\d+:", l)})
 
 def test_fails(out):
     return sorted({l.split()[1] for l in out.splitlines()
@@ -106,6 +109,25 @@ def test_fails(out):
 
 def fail_lines(out):
     return [l.strip() for l in out.splitlines() if l.strip().startswith("--- FAIL")][:40]
+
+def fail_context(out):
+    """失败断言上下文: --- FAIL 行 + 其前最近的 _test.go 断言行。
+
+    只报 FAIL 行无法定位断言 (run 52677581826 两测 flake 无从判因);
+    有界 80 行, 无失败返回 []。"""
+    lines = out.splitlines()
+    ctx = []
+    for i, l in enumerate(lines):
+        if not l.strip().startswith("--- FAIL"):
+            continue
+        for prev in lines[max(0, i - 300):i]:
+            ps = prev.strip()
+            if "_test.go:" in ps and ps not in ctx:
+                ctx.append(ps[:500])
+        ctx.append(l.strip()[:500])
+        if len(ctx) >= 80:
+            break
+    return ctx[:80]
 
 def changed_pkgs(base):
     r = run(f"git diff --name-only {base}...HEAD -- '*.go'", timeout=120, stage="changed-pkgs")
@@ -277,7 +299,8 @@ def main_inner():
            "vet_delta": {"base_n": len(vet_findings(base_vet["out"])),
                          "cand_n": len(vet_findings(cand_vet["out"])), "new": vet_new},
            "test_delta": {"base_fail": test_fails(base_test["out"]),
-                          "cand_fail": test_fails(cand_test["out"]), "new_fail": test_new},
+                          "cand_fail": test_fails(cand_test["out"]), "new_fail": test_new,
+                          "fail_context": cand_test.get("fail_context") or fail_context(cand_test["out"])},
            "property": {"status": prop_status, "rc": prop["rc"]},
            "mutation": mut, "python_tests": py, "skip_cover": sc,
            "trunk_gate_11": td, "wiring": _wiring(),

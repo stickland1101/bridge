@@ -46,32 +46,37 @@ type Decision struct {
 	Reasons []string
 }
 
+type check struct {
+	reason string
+	bad    bool
+}
+
+func decide(checks []check) Decision {
+	var reasons []string
+	for _, c := range checks {
+		if c.bad {
+			reasons = append(reasons, c.reason)
+		}
+	}
+	return Decision{Allowed: len(reasons) == 0, Reasons: reasons}
+}
+
+func prefixed(s, prefix string) bool {
+	return strings.HasPrefix(s, prefix) && len(s) > len(prefix)
+}
+
 // DecideConnect gates the outbound relay connection. Missing or invalid
 // fields fail closed; a disabled canary or missing defer evidence defers.
 func DecideConnect(c Config) Decision {
-	var reasons []string
-	if !c.CanaryEnabled {
-		reasons = append(reasons, "canary_disabled")
-	}
-	if !c.DeferEvidence {
-		reasons = append(reasons, "defer_evidence_missing")
-	}
-	if !strings.HasPrefix(c.RelayURL, "wss://") || len(c.RelayURL) <= len("wss://") {
-		reasons = append(reasons, "relay_url_not_wss")
-	}
-	if c.RunnerID == "" {
-		reasons = append(reasons, "runner_id_missing")
-	}
-	if c.SessionID == "" {
-		reasons = append(reasons, "session_id_missing")
-	}
-	if !strings.HasPrefix(c.TokenRef, "cred://") || len(c.TokenRef) <= len("cred://") {
-		reasons = append(reasons, "token_ref_not_cred")
-	}
-	if c.ReportIntervalSec < 1 || c.ReportIntervalSec > 60 {
-		reasons = append(reasons, "report_interval_out_of_range")
-	}
-	return Decision{Allowed: len(reasons) == 0, Reasons: reasons}
+	return decide([]check{
+		{"canary_disabled", !c.CanaryEnabled},
+		{"defer_evidence_missing", !c.DeferEvidence},
+		{"relay_url_not_wss", !prefixed(c.RelayURL, "wss://")},
+		{"runner_id_missing", c.RunnerID == ""},
+		{"session_id_missing", c.SessionID == ""},
+		{"token_ref_not_cred", !prefixed(c.TokenRef, "cred://")},
+		{"report_interval_out_of_range", c.ReportIntervalSec < 1 || c.ReportIntervalSec > 60},
+	})
 }
 
 // Report is one realtime frame from runner to relay.
@@ -81,29 +86,43 @@ type Report struct {
 	AtUnix int64
 }
 
+var reportKinds = map[string]bool{"heartbeat": true, "progress": true, "steer_ack": true}
+
 // JudgeReport validates a report frame against the previous sequence and
 // the receiver clock. Timestamps may skew at most +30s and lag at most
 // 120s; both boundaries are inclusive.
 func JudgeReport(prevSeq int64, r Report, nowUnix int64) Decision {
-	var reasons []string
-	if r.Seq <= 0 {
-		reasons = append(reasons, "seq_not_positive")
-	} else if r.Seq <= prevSeq {
-		reasons = append(reasons, "seq_not_monotonic")
+	seqBad, seqReason := seqCheck(prevSeq, r.Seq)
+	tsBad, tsReason := timestampCheck(r.AtUnix, nowUnix)
+	return decide([]check{
+		{seqReason, seqBad},
+		{"kind_invalid", !reportKinds[r.Kind]},
+		{tsReason, tsBad},
+	})
+}
+
+func seqCheck(prev, seq int64) (bool, string) {
+	switch {
+	case seq <= 0:
+		return true, "seq_not_positive"
+	case seq <= prev:
+		return true, "seq_not_monotonic"
 	}
-	if r.Kind != "heartbeat" && r.Kind != "progress" && r.Kind != "steer_ack" {
-		reasons = append(reasons, "kind_invalid")
+	return false, ""
+}
+
+func timestampCheck(at, now int64) (bool, string) {
+	switch {
+	case now <= 0:
+		return true, "now_missing"
+	case at <= 0:
+		return true, "timestamp_missing"
+	case at > now+30:
+		return true, "timestamp_future"
+	case at < now-120:
+		return true, "timestamp_stale"
 	}
-	if nowUnix <= 0 {
-		reasons = append(reasons, "now_missing")
-	} else if r.AtUnix <= 0 {
-		reasons = append(reasons, "timestamp_missing")
-	} else if r.AtUnix > nowUnix+30 {
-		reasons = append(reasons, "timestamp_future")
-	} else if r.AtUnix < nowUnix-120 {
-		reasons = append(reasons, "timestamp_stale")
-	}
-	return Decision{Allowed: len(reasons) == 0, Reasons: reasons}
+	return false, ""
 }
 
 // Steer is one command from relay to runner.
@@ -114,41 +133,32 @@ type Steer struct {
 	ExpiresUnix int64
 }
 
+var transitions = map[[2]string]State{
+	{string(StateRunning), string(ActionPause)}:  StatePaused,
+	{string(StatePaused), string(ActionResume)}:  StateRunning,
+	{string(StateRunning), string(ActionCancel)}: StateCancelled,
+	{string(StatePaused), string(ActionCancel)}:  StateCancelled,
+}
+
+var actions = map[Action]bool{ActionPause: true, ActionResume: true, ActionCancel: true}
+
 // ApplySteer validates and applies a steer command. On any rejection the
 // original state is returned unchanged. Terminal states reject all actions.
 func ApplySteer(state State, lastSeq int64, s Steer, nowUnix int64) (State, Decision) {
-	var reasons []string
-	if s.ID == "" {
-		reasons = append(reasons, "steer_id_missing")
+	seqBad, seqReason := seqCheck(lastSeq, s.Seq)
+	next, transitionOK := transitions[[2]string{string(state), string(s.Action)}]
+	actionReason := "transition_invalid"
+	if !actions[s.Action] {
+		actionReason = "action_invalid"
 	}
-	if s.Seq <= 0 {
-		reasons = append(reasons, "seq_not_positive")
-	} else if s.Seq <= lastSeq {
-		reasons = append(reasons, "seq_not_monotonic")
+	d := decide([]check{
+		{"steer_id_missing", s.ID == ""},
+		{seqReason, seqBad},
+		{"steer_expired", s.ExpiresUnix <= nowUnix},
+		{actionReason, !transitionOK},
+	})
+	if !d.Allowed {
+		return state, d
 	}
-	if s.ExpiresUnix <= nowUnix {
-		reasons = append(reasons, "steer_expired")
-	}
-	next, ok := transition(state, s.Action)
-	if s.Action != ActionPause && s.Action != ActionResume && s.Action != ActionCancel {
-		reasons = append(reasons, "action_invalid")
-	} else if !ok {
-		reasons = append(reasons, "transition_invalid")
-	}
-	if len(reasons) > 0 {
-		return state, Decision{Allowed: false, Reasons: reasons}
-	}
-	return next, Decision{Allowed: true}
-}
-
-func transition(state State, a Action) (State, bool) {
-	switch {
-	case state == StateRunning && a == ActionPause:
-		return StatePaused, true
-	case state == StatePaused && a == ActionResume:
-		return StateRunning, true
-	case (state == StateRunning || state == StatePaused) && a == ActionCancel:
-		return StateCancelled, true
-	}
-	return state, false
+	return next, d
 }

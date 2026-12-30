@@ -140,8 +140,11 @@ jobs:
           base_sha = subprocess.check_output(
               ["git", "rev-parse", "HEAD"], text=True).strip()
 
-          # 已合入 main 的候选 merge no-op 判 green 会假 land + 白构建, plan 直接拒.
+          # 已合入 main 的候选跳过不拒整批: dispatch 排队期间串行合并/他班 land
+          # 会让个别候选变祖先 (run52497362309 pr251), 拒整批=其余候选陪葬连环 fail.
+          # 跳过即不假 land (不进 matrix/candidates); 依赖已合入者视为满足.
           # fetch-depth: 0 全历史在本地: 祖先对象必在本地, 对象缺失即非祖先.
+          kept, skipped = [], set()
           for c in norm:
               have = subprocess.run(["git", "cat-file", "-e", f"{c['sha']}^{{commit}}"],
                                     stdout=subprocess.DEVNULL,
@@ -150,7 +153,12 @@ jobs:
                       ["git", "merge-base", "--is-ancestor", c["sha"], "HEAD"],
                       stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL).returncode == 0:
-                  fail(f"候选 {c['id']} ({c['sha']}) 已是 main 祖先 (已合入), 拒绝假 land")
+                  print(f"::warning::候选 {c['id']} ({c['sha']}) 已是 main 祖先, 跳过不拒整批")
+                  skipped.add(c["id"])
+              else:
+                  c["depends"] = [d for d in c["depends"] if d not in skipped]
+                  kept.append(c)
+          norm = kept
 
           include = []
           for k in range(1, len(norm) + 1):
@@ -250,6 +258,30 @@ jobs:
           path: ${{ runner.temp }}/schema-verdict.json
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Schema collision gate (shadow observe, trunk-gate-8)
+        # R5 接线 shadow: base+候选 .trunk/schema-fragments.json 合并判定,
+        # 只观测落 artifact/summary, 不带 enforce 不拦整班 (rc 恒 0);
+        # 无片段=UNKNOWN 不假 PASS. enforce 为 successor, 观测样本够后再开.
+        # 候选 ref 已由上方 Schema guard 步 fetch; 不可达记 UNKNOWN 观测.
+        if: always() && steps.plan.outputs.candidates != ''
+        env:
+          CANDIDATES: ${{ steps.plan.outputs.candidates }}
+          BASE_SHA: ${{ steps.plan.outputs.base_sha }}
+        run: |
+          python3 scripts/schema_collision_shadow.py \
+            --base-sha "$BASE_SHA" \
+            --candidates-json "$CANDIDATES" \
+            --out "$RUNNER_TEMP/schema-collision-verdict.json"
+
+      - name: Upload schema collision verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: schema-collision-verdict
+          path: ${{ runner.temp }}/schema-collision-verdict.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: verdict (silent CI)
         if: always()
         id: verdict
@@ -270,7 +302,7 @@ jobs:
   gate:
     name: "gate P${{ matrix.k }} (${{ matrix.id }})"
     needs: plan
-    if: needs.plan.outputs.ok == 'true'
+    if: needs.plan.outputs.ok == 'true' && needs.plan.outputs.count != '0'
     runs-on: ubuntu-latest
     continue-on-error: true  # 静默CI: 成败看VERDICT
     timeout-minutes: 30
@@ -320,7 +352,7 @@ jobs:
                   fetch(c["sha"])  # 失败不在此判红, verify 步 missing_commit 统一判定
           PY
 
-      - name: Merge prefix and verify (build / vet / targeted test)
+      - name: Merge prefix and verify (combination build only; test/vet in green-gate)
         id: verify
         env:
           K: ${{ matrix.k }}
@@ -419,25 +451,7 @@ jobs:
           if p.returncode != 0:
               finish("build_fail", "go build ./...", (p.stdout or "")[-1500:])
 
-          p = run(["go", "vet", "./..."])
-          if p.returncode != 0:
-              finish("vet_fail", "go vet ./...", (p.stdout or "")[-1500:])
-
-          changed = git_out("diff", "--name-only", f"{base_sha}...HEAD").splitlines()
-          if any(f in ("go.mod", "go.sum") for f in changed):
-              test_pkgs = ["./..."]
-          else:
-              dirs = sorted({os.path.dirname(f) or "." for f in changed
-                             if f.endswith(".go") and not f.startswith("vendor/")})
-              test_pkgs = ["." if d == "." else f"./{d}/..." for d in dirs]
-          if test_pkgs:
-              p = run(["go", "test", "-count=1", *test_pkgs])
-              if p.returncode != 0:
-                  finish("test_fail", f"go test {' '.join(test_pkgs)}",
-                         (p.stdout or "")[-1500:])
-          else:
-              log.write("\n(no changed .go packages; targeted test skipped)\n")
-
+          # ci-6: vet/test execution owned by green-gate Actions; gate keeps merge+build combination judgement only.
           finish("green")
           PY
 
@@ -466,12 +480,262 @@ jobs:
           path: verdict-trunk-gate-gate.txt
           if-no-files-found: warn
 
+  pick:
+    name: pick (poison剔除, gate2矩阵)
+    needs: [plan, gate]
+    if: ${{ !cancelled() && always() && needs.plan.outputs.ok == 'true' && needs.plan.outputs.count != '0' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 5
+    outputs:
+      matrix2: ${{ steps.sel.outputs.matrix2 }}
+      count2: ${{ steps.sel.outputs.count2 }}
+      ok: ${{ steps.verdict.outputs.ok }}
+    steps:
+      - name: Download gate verdicts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: verdict-*
+          path: ${{ runner.temp }}/artifacts
+      - name: Compute poison-excluded remainder matrix
+        id: sel
+        env:
+          CANDIDATES: ${{ needs.plan.outputs.candidates }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+        run: |
+          python3 - <<'PY'
+          import glob, json, os
+          cands = json.loads(os.environ["CANDIDATES"])
+          base = os.environ["BASE_SHA"]
+          verdicts = {}
+          for path in glob.glob(os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "artifacts/*/verdict.json")):
+              try:
+                  v = json.load(open(path)); verdicts[int(v["k"])] = v
+              except Exception:
+                  pass
+          green_k = 0
+          for k in range(1, len(cands) + 1):
+              v = verdicts.get(k)
+              if v and v.get("status") == "green" and v.get("base_sha") == base:
+                  green_k = k
+              else:
+                  break
+          # 毒候选 = cands[green_k] (首个非绿), 剔除; 其余在其后组合再验
+          rest = cands[green_k + 1:] if green_k < len(cands) else []
+          include = [{"k": 100 + j, "id": rest[j - 1]["id"], "sha": rest[j - 1]["sha"],
+                      "prefix": cands[:green_k] + rest[:j]}
+                     for j in range(1, len(rest) + 1)]
+          print(f"green_k={green_k} poison={cands[green_k]['id'] if green_k < len(cands) else None} rest={len(rest)}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"count2={len(rest)}\n")
+              f.write("matrix2<<EOF_M2\n" + json.dumps({"include": include}) + "\nEOF_M2\n")
+          PY
+      - name: verdict (silent CI)
+        if: always()
+        id: verdict
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=trunk-gate job=pick status=$JOB_STATUS" | tee verdict-trunk-gate-pick.txt
+          echo "ok=$([ "$v" = pass ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-trunk-gate-pick
+          path: verdict-trunk-gate-pick.txt
+          if-no-files-found: warn
+
+  gate2:
+    name: "gate2 P${{ matrix.k }} (${{ matrix.id }})"
+    needs: [plan, pick]
+    if: needs.pick.outputs.ok == 'true' && needs.pick.outputs.count2 != '0'
+    runs-on: ubuntu-latest
+    continue-on-error: true  # 静默CI: 成败看VERDICT
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.pick.outputs.matrix2) }}
+    steps:
+      - name: Checkout base main (pinned sha)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.base_sha }}
+          fetch-depth: 0
+          # gate 要跑候选 go test 代码: token 绝不落 .git/config.
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # 候选代码可写坏共享 Go cache 污染后续班次 (key 只绑 go.sum), 关 cache.
+          cache: false
+
+      - name: Fetch candidate refs (token only in this step)
+        # persist-credentials=false 后 verify 步无 token; fetch 在此步用
+        # extraheader 完成 (私有仓亦可), token 不进 .git/config、不进 verify env.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX_JSON: ${{ toJSON(matrix.prefix) }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, subprocess
+          tok = os.environ.get("GH_TOKEN", "")
+          hdr = []
+          if tok:
+              basic = base64.b64encode(f"x-access-token:{tok}".encode()).decode()
+              hdr = ["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic}"]
+          def fetch(*refs):
+              subprocess.run(["git", *hdr, "fetch", "--no-tags", "origin", *refs],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+          fetch("+refs/heads/cand/*:refs/remotes/origin/cand/*")
+          for c in json.loads(os.environ["PREFIX_JSON"]):
+              have = subprocess.run(["git", "cat-file", "-e", f"{c['sha']}^{{commit}}"],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL).returncode == 0
+              if not have:
+                  fetch(c["sha"])  # 失败不在此判红, verify 步 missing_commit 统一判定
+          PY
+
+      - name: Merge prefix and verify (combination build only; test/vet in green-gate)
+        id: verify
+        env:
+          K: ${{ matrix.k }}
+          CAND_ID: ${{ matrix.id }}
+          CAND_SHA: ${{ matrix.sha }}
+          PREFIX_JSON: ${{ toJSON(matrix.prefix) }}
+          BASE_SHA: ${{ needs.plan.outputs.base_sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys, time
+
+          k = int(os.environ["K"])
+          prefix = json.loads(os.environ["PREFIX_JSON"])
+          base_sha = os.environ["BASE_SHA"]
+          tmp = os.environ.get("RUNNER_TEMP", "/tmp")  # 写仓根会与候选同名文件碰撞假红
+          log = open(os.path.join(tmp, "gate.log"), "w")
+
+          def run(cmd, **kw):
+              log.write(f"\n$ {' '.join(cmd)}\n"); log.flush()
+              p = subprocess.run(cmd, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, **kw)
+              log.write(p.stdout or ""); log.flush()
+              return p
+
+          def git_out(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          verdict = {
+              "k": k,
+              "id": os.environ["CAND_ID"],
+              "sha": os.environ["CAND_SHA"],
+              "prefix_ids": [c["id"] for c in prefix],
+              "base_sha": base_sha,
+              "head_sha": None,
+              "tree_sha": None,
+              "status": "error",
+              "failed_step": None,
+              "detail": "",
+              "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+              "finished_at": None,
+          }
+
+          def finish(status, failed_step=None, detail=""):
+              verdict["status"] = status
+              verdict["failed_step"] = failed_step
+              verdict["detail"] = detail[:2000]
+              verdict["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+              try:
+                  verdict["head_sha"] = git_out("rev-parse", "HEAD")
+                  verdict["tree_sha"] = git_out("rev-parse", "HEAD^{tree}")
+              except Exception:
+                  pass
+              with open(os.path.join(tmp, "verdict.json"), "w") as f:
+                  json.dump(verdict, f, indent=2, ensure_ascii=False)
+              print(json.dumps(verdict, indent=2, ensure_ascii=False))
+              log.close()
+              sys.exit(0 if status == "green" else 1)
+
+          run(["git", "config", "user.name", "github-actions[bot]"])
+          run(["git", "config", "user.email",
+               "41898282+github-actions[bot]@users.noreply.github.com"])
+          # 候选 commit 在 cand/* 分支上; 全量 fetch 分支, 缺失再按 sha 抓.
+          run(["git", "fetch", "--no-tags", "origin",
+               "+refs/heads/cand/*:refs/remotes/origin/cand/*"])
+
+          for c in prefix:
+              sha = c["sha"]
+              have = subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL).returncode == 0
+              if not have:
+                  run(["git", "fetch", "--no-tags", "origin", sha])
+                  have = subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+                                        stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL).returncode == 0
+              if not have:
+                  finish("missing_commit", "fetch",
+                         f"候选 {c['id']} 的 {sha} 在远端不可达 (cand/* 分支未 push?)")
+              full = git_out("rev-parse", f"{sha}^{{commit}}")
+              # 已在当前前缀 HEAD 祖先链 (已合入 main 或被前一候选包含):
+              # merge no-op 判 green 是假 land, 判红踢出.
+              if subprocess.run(["git", "merge-base", "--is-ancestor", full, "HEAD"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL).returncode == 0:
+                  finish("already_merged", "merge",
+                         f"候选 {c['id']} ({full}) 已是当前前缀祖先 (已合入/被前候选包含), 拒绝假 land")
+              p = run(["git", "merge", "--no-ff", "--no-edit",
+                       "-m", f"trunk-gate: merge {c['id']} ({full})", full])
+              if p.returncode != 0:
+                  conflicted = git_out("diff", "--name-only", "--diff-filter=U")
+                  run(["git", "merge", "--abort"])
+                  finish("conflict", "merge",
+                         f"merge {c['id']} ({full}) 冲突文件: {conflicted or '(见 gate.log)'}")
+
+          p = run(["go", "build", "./..."])
+          if p.returncode != 0:
+              finish("build_fail", "go build ./...", (p.stdout or "")[-1500:])
+
+          # ci-6: vet/test execution owned by green-gate Actions; gate keeps merge+build combination judgement only.
+          finish("green")
+          PY
+
+      - name: Upload verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verdict-${{ matrix.k }}-${{ matrix.id }}
+          path: |
+            ${{ runner.temp }}/verdict.json
+            ${{ runner.temp }}/gate.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: verdict (silent CI)
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          v=pass; [ "$JOB_STATUS" = "success" ] || v=fail
+          echo "VERDICT=$v workflow=trunk-gate job=gate status=$JOB_STATUS" | tee verdict-trunk-gate-gate.txt
+      - name: upload verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verdict-trunk-gate-gate2-${{ strategy.job-index }}
+          path: verdict-trunk-gate-gate.txt
+          if-no-files-found: warn
+
+
   land:
     name: land (FF main + dispatch docker)
-    needs: [plan, gate]
+    needs: [plan, gate, pick, gate2]
     # gate 红也要收 verdict 做踢出判定; plan 红则无从 land.
     # !cancelled(): always() 在 run 被取消时仍执行, 取消本意停班绝不能 land.
-    if: ${{ !cancelled() && always() && needs.plan.outputs.ok == 'true' }}
+    if: ${{ !cancelled() && always() && needs.plan.outputs.ok == 'true' && needs.plan.outputs.count != '0' }}
     runs-on: ubuntu-latest
     continue-on-error: true  # 静默CI: 成败看VERDICT
     timeout-minutes: 15
@@ -541,20 +805,30 @@ jobs:
               ["git", "rev-parse", "FETCH_HEAD"], text=True).strip()
           stale = current_main != base_sha
 
-          landed = cands[:green_k]
-          kicked = []
-          for i, c in enumerate(cands[green_k:], start=green_k + 1):
-              v = verdicts.get(i)
-              if i == green_k + 1:
-                  reason = (f"前缀 P{i} {v['status']}" if v else f"前缀 P{i} 无 verdict")
-                  if v and v.get("failed_step"):
-                      reason += f" @ {v['failed_step']}"
+          # 一次性合并: 毒候选剔除, gate2 绿前缀幸存者与绿前缀一次 land
+          rest = cands[green_k + 1:] if green_k < len(cands) else []
+          rest_k = 0
+          for j in range(1, len(rest) + 1):
+              v = verdicts.get(100 + j)
+              if v and v.get("status") == "green" and v.get("base_sha") == base_sha:
+                  rest_k = j
               else:
-                  reason = f"排在首个红前缀之后, 本轮踢出待重排 (P{i}=" + \
-                           (v["status"] if v else "no-verdict") + ")"
-              kicked.append({**c, "reason": reason})
+                  break
+          landed = cands[:green_k] + rest[:rest_k]
+          kicked = []
+          if green_k < len(cands):
+              v = verdicts.get(green_k + 1)
+              reason = (f"毒候选剔除 前缀 P{green_k + 1} {v['status']}" if v
+                        else f"毒候选剔除 前缀 P{green_k + 1} 无 verdict")
+              if v and v.get("failed_step"):
+                  reason += f" @ {v['failed_step']}"
+              kicked.append({**cands[green_k], "reason": reason})
+          for j, c in enumerate(rest[rest_k:], start=rest_k + 1):
+              v = verdicts.get(100 + j)
+              kicked.append({**c, "reason": f"gate2 前缀 P{100 + j}=" +
+                             (v["status"] if v else "no-verdict") + " 本轮踢出待重排"})
 
-          if green_k == 0:
+          if not landed:
               action = "none"
           elif stale:
               action = "stale"
@@ -569,8 +843,9 @@ jobs:
               "base_sha": base_sha,
               "current_main": current_main,
               "green_prefix_k": green_k,
-              "expected_tree_sha": (verdicts[green_k].get("tree_sha")
-                                    if green_k else None),
+              "expected_tree_sha": ((verdicts[100 + rest_k].get("tree_sha")
+                                     if rest_k else verdicts[green_k].get("tree_sha"))
+                                    if landed else None),
               "landed": landed,
               "kicked": kicked,
               "verdicts": [verdicts.get(k) for k in range(1, len(cands) + 1)],
@@ -588,7 +863,7 @@ jobs:
           for i, c in enumerate(cands, start=1):
               v = verdicts.get(i)
               st = v["status"] if v else "no-verdict"
-              outcome = "land" if i <= green_k else "kicked"
+              outcome = "land" if c["id"] in {x["id"] for x in landed} else "kicked"
               lines.append(f"| {i} | {c['id']} | {st} | {outcome} |")
           if kicked:
               lines += ["", "### kicked (待重排/修复后重新 dispatch)"]

@@ -19,7 +19,7 @@ import (
 
 	"github.com/stickland1101/bridge/internal/proto"
 	"github.com/stickland1101/bridge/internal/session"
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 	"github.com/stickland1101/bridge/internal/tasklog"
 )
 

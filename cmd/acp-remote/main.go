@@ -55,8 +55,8 @@ import (
 	"github.com/stickland1101/bridge/internal/router"
 	"github.com/stickland1101/bridge/internal/sched"
 	"github.com/stickland1101/bridge/internal/sessionclient"
-	"github.com/stickland1101/bridge/internal/sessionlog"
-	"github.com/stickland1101/bridge/internal/sessiontmp"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
+	sessiontmp "github.com/stickland1101/bridge/internal/session"
 	"github.com/stickland1101/bridge/internal/tasklog"
 	"github.com/stickland1101/bridge/internal/taskqueue"
 )

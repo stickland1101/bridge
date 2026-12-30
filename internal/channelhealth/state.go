@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/fslock"
+	"github.com/stickland1101/bridge/internal/fsutil"
 )
 
 const stateVersion = 1
@@ -78,48 +79,8 @@ func SaveState(path string, st *StateFile) error {
 	if st.Channels == nil {
 		st.Channels = map[string]*ChannelState{}
 	}
-	data, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".channel-health-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return os.Chmod(path, 0o600)
+	return fsutil.WriteJSONAtomic(path, st, 0o600)
 }
-
-// withStateLock takes an exclusive flock next to the state file and invokes fn.
 func withStateLock(path string, fn func() error) error {
 	if path == "" {
 		return fmt.Errorf("channel-health state path empty")

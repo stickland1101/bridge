@@ -29,7 +29,7 @@ import (
 	"github.com/stickland1101/bridge/internal/relayctl"
 	"github.com/stickland1101/bridge/internal/sched"
 	"github.com/stickland1101/bridge/internal/server"
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 	"github.com/stickland1101/bridge/internal/stateowner"
 	"github.com/stickland1101/bridge/internal/sysprobe"
 	"github.com/stickland1101/bridge/internal/tasklog"

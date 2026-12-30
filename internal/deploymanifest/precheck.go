@@ -68,6 +68,9 @@ func Precheck(manifestPath, observeDir string, getenv func(string) (string, bool
 		report.Checks = append(report.Checks, checkComponent(observeDir, item.name, item.c, pin))
 	}
 	report.Checks = append(report.Checks, checkConfig(observeDir, m.Config.Keys, getenv)...)
+	if m.Declarative != nil {
+		report.Checks = append(report.Checks, gate7Check(*m.Declarative, observeDir))
+	}
 	report.Status = aggregate(report.Checks)
 	return report, nil
 }
@@ -271,3 +274,4 @@ func aggregate(checks []Check) State {
 	}
 	return status
 }
+

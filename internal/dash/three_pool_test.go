@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 func testThreePoolCollector(now *time.Time, collect func() (*ThreePoolState, error)) *Collector {

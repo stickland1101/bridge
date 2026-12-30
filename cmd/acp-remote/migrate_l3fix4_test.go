@@ -33,7 +33,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 // loadReplyAdapterScript 写一个能记录每次 session/load 报文的假 adapter。

@@ -203,29 +203,29 @@ func TestDeployTemplatesZero(t *testing.T) {
 // capped every executor enrolled through the UI at 2.
 func TestDashDevConcDefaultZero(t *testing.T) {
 	root := repoRoot(t)
-	data, err := os.ReadFile(filepath.Join(root, "internal", "dash", "page.go"))
+	data, err := os.ReadFile(filepath.Join(root, "internal", "dash", "page.html"))
 	if err != nil {
-		t.Fatalf("read internal/dash/page.go: %v", err)
+		t.Fatalf("read internal/dash/page.html: %v", err)
 	}
 	src := string(data)
 	idx := strings.Index(src, `id="devConc"`)
 	if idx < 0 {
-		t.Fatal(`internal/dash/page.go: devConc input not found (id="devConc"); if the enroll form moved, update capguard to scan its new home`)
+		t.Fatal(`internal/dash/page.html: devConc input not found (id="devConc"); if the enroll form moved, update capguard to scan its new home`)
 	}
 	// The input tag spans from the '<input' before devConc to the
 	// next '>'; attribute order inside the tag is not assumed.
 	start := strings.LastIndex(src[:idx], "<input")
 	end := strings.Index(src[idx:], ">")
 	if start < 0 || end < 0 {
-		t.Fatal("internal/dash/page.go: cannot delimit devConc input tag")
+		t.Fatal("internal/dash/page.html: cannot delimit devConc input tag")
 	}
 	tag := src[start : idx+end+1]
 	m := regexp.MustCompile(`\bvalue="([0-9]+)"`).FindStringSubmatch(tag)
 	if m == nil {
-		t.Fatalf("internal/dash/page.go: devConc input has no numeric value attribute: %s", tag)
+		t.Fatalf("internal/dash/page.html: devConc input has no numeric value attribute: %s", tag)
 	}
 	if m[1] != "0" {
-		t.Errorf("internal/dash/page.go: devConc=%s, want devConc=0 (0 = unlimited; a positive shipped default caps every UI-enrolled executor)", m[1])
+		t.Errorf("internal/dash/page.html: devConc=%s, want devConc=0 (0 = unlimited; a positive shipped default caps every UI-enrolled executor)", m[1])
 	}
 }
 

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 func v3HealthServer(t *testing.T) *httptest.Server {

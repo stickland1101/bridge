@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/stickland1101/bridge/internal/fsutil"
 )
 
 // BackendLocal 表示"在控制面本地运行，不分流"。
@@ -193,34 +195,5 @@ func (s *Store) saveLocked() error {
 	if s.path == "" {
 		return fmt.Errorf("未配置放置规则文件路径")
 	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(fileFormat{Pins: s.pins}, "", "  ")
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".placement-*")
-	if err != nil {
-		return err
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(append(raw, '\n')); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, s.path)
+	return fsutil.WriteJSONAtomic(s.path, fileFormat{Pins: s.pins}, 0o600)
 }

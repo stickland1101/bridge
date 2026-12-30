@@ -28,6 +28,7 @@ import (
 	"github.com/stickland1101/bridge/internal/credgate"
 	"github.com/stickland1101/bridge/internal/credtools"
 	"github.com/stickland1101/bridge/internal/execcap"
+	"github.com/stickland1101/bridge/internal/httpx"
 	"github.com/stickland1101/bridge/internal/metrics"
 	"github.com/stickland1101/bridge/internal/platform"
 	"github.com/stickland1101/bridge/internal/proto"
@@ -925,6 +926,4 @@ func (s *Server) waitSessionSlotFor(ctx context.Context, id, cwd string, onQueue
 func logf(format string, args ...any) { log.Printf(format, args...) }
 
 // writeJSON 统一 JSON 响应写出，编码失败时不再重复写头。
-func writeJSON(w http.ResponseWriter, v any) {
-	_ = json.NewEncoder(w).Encode(v)
-}
+func writeJSON(w http.ResponseWriter, v any) { httpx.Encode(w, v) }

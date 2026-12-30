@@ -40,4 +40,8 @@ class T(unittest.TestCase):
     def test_s11_exit_not_xit(self):
         rc,o=run(diff("scripts/x/tool.py",["sys.exit(main())"]))
         self.assertEqual(o["violations"],[]); self.assertEqual(o["skips"],0)
+    def test_s12_coverage_unknown_explicit(self):
+        rc,o=run(diff("internal/x.go",["func F(){}"])); self.assertEqual(o.get("coverage"),"UNKNOWN")
+    def test_s13_coverage_judged_explicit(self):
+        rc,o=run(diff("internal/x.go",["func F(){}"]),cov={"internal/x.go":[1]}); self.assertEqual(o.get("coverage"),"judged")
 if __name__=="__main__": unittest.main()

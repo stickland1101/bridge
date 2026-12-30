@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 // SessionRegistry 是从会话事件流（sessions.jsonl + 连接态）归并出的

@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,14 +42,11 @@ func TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled(t *testi
 	// captured into the snapshot and break the checkpoint expectation.
 	fx.r.startedAt = time.Now().Add(time.Hour)
 	failTarget := migrateTargetFixture("colab-e", sched.ColabLease{Status: "active"}, failingBackend(t))
-	var started atomic.Int64
-	const delta = 800 * time.Millisecond
+	// lease-b 出现以 MIGRATE-EXHAUSTED-SUSPEND 事件为门, 不用 800ms 墙钟:
+	// 全量负载下 checkpoint/git 阶段耗时不定, 墙钟门会让 lease-b 在挂起
+	// 前/后随机出现, restored=0 flake (run 52677581826, 本地诊断 1/30)。
 	fx.start(func(preflight.Options) []preflight.Target {
-		now := time.Now()
-		if started.Load() == 0 {
-			started.CompareAndSwap(0, now.UnixNano())
-		}
-		if now.Sub(time.Unix(0, started.Load())) < delta {
+		if !fx.lg.has("MIGRATE-EXHAUSTED-SUSPEND") {
 			return []preflight.Target{failTarget}
 		}
 		return []preflight.Target{fx.leaseB.target}
@@ -74,6 +70,21 @@ func TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled(t *testi
 	syncer.syncOnce("checkpoint-acceptance")
 	if !fx.lg.waitFor(t, "SESSION-CHECKPOINT-PUSH", 10*time.Second) {
 		t.Fatalf("dirty 工作区应推送 checkpoint: logs=%v", fx.lg.snapshot())
+	}
+	// 事件门: wip checkpoint ref 的 tree 必须已含 dirty 文件, 才许杀 lease-a
+	// 并换干净克隆; 否则恢复路径只能 restored=0 (竞态, 非产品回归)。
+	ckptDeadline := time.Now().Add(10 * time.Second)
+	for {
+		tree := runGitT(t, fx.remote+"-origin.git", "ls-tree", "-r", "--name-only", "refs/heads/wip/t-exhaust3")
+		readme := runGitT(t, fx.remote+"-origin.git", "show", "refs/heads/wip/t-exhaust3:README.checkout.md")
+		if strings.Contains(tree, "ckpt-note.txt") && strings.Contains(readme, "checkpoint-dirty") {
+			break
+		}
+		if time.Now().After(ckptDeadline) {
+			t.Fatalf("checkpoint ref 未捕获 dirty 态: tree=%q logs=%v", tree, fx.lg.snapshot())
+		}
+		syncer.syncOnce("checkpoint-acceptance")
+		time.Sleep(20 * time.Millisecond)
 	}
 	// The replacement lease receives a workspace push from the control-plane
 	// localCwd before recovery; point it at an empty dir so that push cannot

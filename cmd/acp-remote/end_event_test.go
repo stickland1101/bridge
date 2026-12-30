@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/sessionclient"
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 // END 事件恰好一次：正常退出（0/非0）、传输死亡、coldstart 过期、

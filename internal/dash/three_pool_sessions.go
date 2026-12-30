@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 const metricWindow = 24 * time.Hour

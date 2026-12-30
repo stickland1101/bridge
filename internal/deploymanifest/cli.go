@@ -23,6 +23,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runValidate(args[1:], stdout, stderr)
 	case "precheck":
 		return runPrecheck(args[1:], stdout, stderr)
+	case "canary-decide":
+		return runCanaryDecide(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -41,6 +43,8 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, "  deploy-manifest validate --manifest FILE")
 	fmt.Fprintln(w, "  deploy-manifest precheck --manifest FILE --observe-dir DIR [--json]")
 	fmt.Fprintln(w, "precheck exits 0=PASS, 1=FAIL, 2=UNKNOWN")
+	fmt.Fprintln(w, "  deploy-manifest canary-decide --input FILE")
+	fmt.Fprintln(w, "canary-decide exits 0=keep, 1=rollback, 2=hold/unknown")
 }
 
 func runBuild(args []string, stdout, stderr io.Writer) int {
@@ -108,6 +112,10 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "MANIFEST_VALID release_id=%s\n", m.ReleaseID)
+	if m.Declarative != nil {
+		plan, _ := RollbackPlan(*m.Declarative)
+		fmt.Fprintf(stdout, "GATE7_VALID deploy_method=%s rollback_image=%s\n", plan.Method, plan.Image)
+	}
 	return 0
 }
 
@@ -159,6 +167,46 @@ func runPrecheck(args []string, stdout, stderr io.Writer) int {
 	case PASS:
 		return 0
 	case FAIL:
+		return 1
+	default:
+		return 2
+	}
+}
+
+type canaryInput struct {
+	Spec   DeclarativeSpec `json:"spec"`
+	Health HealthGate      `json:"health"`
+	Effect EffectGate      `json:"effect"`
+}
+
+func runCanaryDecide(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("canary-decide", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	input := fs.String("input", "", "canary input JSON path")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*input) == "" {
+		fmt.Fprintln(stderr, "canary-decide: --input is required")
+		return 2
+	}
+	raw, err := os.ReadFile(*input)
+	if err != nil {
+		fmt.Fprintf(stderr, "canary-decide: %v\n", err)
+		return 2
+	}
+	var in canaryInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		fmt.Fprintf(stderr, "canary-decide: invalid input: %v\n", err)
+		return 2
+	}
+	d := DecideCanary(in.Spec, in.Health, in.Effect)
+	enc, _ := json.Marshal(d)
+	fmt.Fprintln(stdout, string(enc))
+	switch d.Action {
+	case CanaryKeep:
+		return 0
+	case CanaryRollback:
 		return 1
 	default:
 		return 2

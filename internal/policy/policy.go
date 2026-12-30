@@ -5,6 +5,7 @@ package policy
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,4 +81,26 @@ func (t *Table) Mode(name, def string, allowed []string) (string, error) {
 		return raw, nil
 	}
 	return def, fmt.Errorf("policy %s: mode %q not in %v", name, raw, allowed)
+}
+
+// EnvSnapshotFrom reads only the named knobs via lookup (least
+// privilege: unrelated env, e.g. cred names, never enters the table).
+// Missing names are omitted; present-but-blank values are kept.
+func EnvSnapshotFrom(lookup func(string) (string, bool), names ...string) map[string]string {
+	if lookup == nil {
+		lookup = func(string) (string, bool) { return "", false }
+	}
+	out := make(map[string]string, len(names))
+	for _, n := range names {
+		if v, ok := lookup(n); ok {
+			out[n] = v
+		}
+	}
+	return out
+}
+
+// EnvSnapshot is EnvSnapshotFrom over the process environment: the
+// single env read point callers use instead of os.Getenv/LookupEnv.
+func EnvSnapshot(names ...string) map[string]string {
+	return EnvSnapshotFrom(os.LookupEnv, names...)
 }

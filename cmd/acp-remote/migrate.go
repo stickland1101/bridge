@@ -43,7 +43,7 @@ import (
 	"github.com/stickland1101/bridge/internal/session"
 	"github.com/stickland1101/bridge/internal/sessionclient"
 	"github.com/stickland1101/bridge/internal/sessionfile"
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 // migrationConfig 是迁移的预算参数（env 可覆盖，便于灰度/回滚）。
@@ -1383,6 +1383,10 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 		// 快照（session_git_snapshot.go；HEAD 一致才 apply，否则保留 patch
 		// +提示）；源可达时仍优先现捞，保持原行为。结论写进 resume.note
 		// 进恢复 prompt；失败/降级发 preserve-isolation-* 事件，绝不静默。
+		logCheckpointRestore := func(res isoRestoreResult, err error) {
+			r.logf("MIGRATE-PRESERVE-CHECKPOINT trace=%s to=%s restored=%d err=%v warnings=%s",
+				r.cfg.trace, tgtName, len(res.Restored), err, strings.Join(res.Warnings, ";"))
+		}
 		var isoRes isoRestoreResult
 		var isoErr error
 		snap, snapPath := r.recoveryGitSnapshot()
@@ -1392,8 +1396,7 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 			isoRes, isoErr = restoreGitSnapshotIsolation(r.ctx, c, snap, r.cfg.trace, snapPath)
 		} else if isoHarvest.Unreachable {
 			isoRes, isoErr = r.restoreCheckpointOnRecovery(r.ctx, c)
-			r.logf("MIGRATE-PRESERVE-CHECKPOINT trace=%s to=%s restored=%d err=%v",
-				r.cfg.trace, tgtName, len(isoRes.Restored), isoErr)
+			logCheckpointRestore(isoRes, isoErr)
 		} else {
 			isoRes, isoErr = restoreIsolationWork(r.ctx, c, isoHarvest, r.cfg.trace)
 			isoRes = applyCheckpointFallback(isoRes, snap, isoHarvest,
@@ -1401,8 +1404,7 @@ func (r *acpRunner) migrateSessionRound(src *client.Client, res sessionclient.Re
 					return r.restoreCheckpointOnRecovery(r.ctx, c)
 				},
 				func(ckRes isoRestoreResult, ckErr error) {
-					r.logf("MIGRATE-PRESERVE-CHECKPOINT trace=%s to=%s restored=%d err=%v",
-						r.cfg.trace, tgtName, len(ckRes.Restored), ckErr)
+					logCheckpointRestore(ckRes, ckErr)
 				})
 		}
 		if isoErr != nil {

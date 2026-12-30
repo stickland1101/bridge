@@ -12,7 +12,7 @@ import (
 )
 
 // dashNumberInputs classifies every type="number" input in
-// internal/dash/page.go. List-based fail-closed: a new number input
+// internal/dash/page.html. List-based fail-closed: a new number input
 // with no entry here is red, so a renamed/new capacity field cannot
 // escape by keyword. "cap" entries must ship default 0 (unlimited),
 // allow 0 (min absent or <= 0), carry no finite max, and use a 0 JS
@@ -88,9 +88,9 @@ func dashAttr(tag, name string) (string, bool) {
 // input ships unlimited (0) with 0 reachable and savable.
 func TestDashNumberInputsClassifiedZero(t *testing.T) {
 	root := repoRoot(t)
-	data, err := os.ReadFile(filepath.Join(root, "internal", "dash", "page.go"))
+	data, err := os.ReadFile(filepath.Join(root, "internal", "dash", "page.html"))
 	if err != nil {
-		t.Fatalf("read internal/dash/page.go: %v", err)
+		t.Fatalf("read internal/dash/page.html: %v", err)
 	}
 	src := string(data)
 
@@ -102,12 +102,12 @@ func TestDashNumberInputsClassifiedZero(t *testing.T) {
 		}
 		id, ok := dashAttr(tag, "id")
 		if !ok || id == "" {
-			t.Errorf("internal/dash/page.go: number input without id is unclassifiable: %s", tag)
+			t.Errorf("internal/dash/page.html: number input without id is unclassifiable: %s", tag)
 			continue
 		}
 		class, ok := dashNumberInputs[id]
 		if !ok {
-			t.Errorf("internal/dash/page.go: number input %s unclassified in capguard dashNumberInputs; classify cap (default 0) or noncap with reason", id)
+			t.Errorf("internal/dash/page.html: number input %s unclassified in capguard dashNumberInputs; classify cap (default 0) or noncap with reason", id)
 			continue
 		}
 		seen[id] = true
@@ -117,22 +117,22 @@ func TestDashNumberInputsClassifiedZero(t *testing.T) {
 		if v, ok := dashAttr(tag, "value"); ok {
 			f, err := strconv.ParseFloat(v, 64)
 			if err != nil || f != 0 {
-				t.Errorf("internal/dash/page.go: cap input %s value=%q, want 0 or absent (0 = unlimited)", id, v)
+				t.Errorf("internal/dash/page.html: cap input %s value=%q, want 0 or absent (0 = unlimited)", id, v)
 			}
 		}
 		if v, ok := dashAttr(tag, "min"); ok {
 			f, err := strconv.ParseFloat(v, 64)
 			if err != nil || f > 0 {
-				t.Errorf("internal/dash/page.go: cap input %s min=%q makes 0 unreachable, want min<=0 or absent", id, v)
+				t.Errorf("internal/dash/page.html: cap input %s min=%q makes 0 unreachable, want min<=0 or absent", id, v)
 			}
 		}
 		if v, ok := dashAttr(tag, "max"); ok {
-			t.Errorf("internal/dash/page.go: cap input %s max=%q is a finite UI ceiling, want no max", id, v)
+			t.Errorf("internal/dash/page.html: cap input %s max=%q is a finite UI ceiling, want no max", id, v)
 		}
 	}
 	for id := range dashNumberInputs {
 		if !seen[id] {
-			t.Errorf("internal/dash/page.go: classified input %s not found; if the form moved, update capguard to scan its new home", id)
+			t.Errorf("internal/dash/page.html: classified input %s not found; if the form moved, update capguard to scan its new home", id)
 		}
 	}
 
@@ -145,22 +145,22 @@ func TestDashNumberInputsClassifiedZero(t *testing.T) {
 		for _, fn := range []string{"scInt", "scNum"} {
 			re := regexp.MustCompile(fn + `\('` + id + `',\s*([0-9.]+)\)`)
 			if m := re.FindStringSubmatch(src); m != nil && m[1] != "0" {
-				t.Errorf("internal/dash/page.go: cap input %s %s fallback=%s, want 0", id, fn, m[1])
+				t.Errorf("internal/dash/page.html: cap input %s %s fallback=%s, want 0", id, fn, m[1])
 			}
 		}
 		re := regexp.MustCompile(`\$\('#` + id + `'\)\.value\)\|\|([0-9.]+)`)
 		if m := re.FindStringSubmatch(src); m != nil && m[1] != "0" {
-			t.Errorf("internal/dash/page.go: cap input %s Number fallback=%s, want 0", id, m[1])
+			t.Errorf("internal/dash/page.html: cap input %s Number fallback=%s, want 0", id, m[1])
 		}
 	}
 	// Load-gate refill/save must not force a finite value: disk 0
 	// (unlimited) must display 0 and be savable.
 	if strings.Contains(src, "j.max_load_per_cpu||1") {
-		t.Errorf("internal/dash/page.go: rtMaxLoad refill j.max_load_per_cpu||1 rewrites unlimited 0 to 1")
+		t.Errorf("internal/dash/page.html: rtMaxLoad refill j.max_load_per_cpu||1 rewrites unlimited 0 to 1")
 	}
 	if strings.Contains(src, "max_load_per_cpu 必须 > 0") ||
 		strings.Contains(src, "max_load_per_cpu>0") {
-		t.Errorf("internal/dash/page.go: load-gate save validation rejects 0; backend semantics are 0 = unlimited")
+		t.Errorf("internal/dash/page.html: load-gate save validation rejects 0; backend semantics are 0 = unlimited")
 	}
 }
 

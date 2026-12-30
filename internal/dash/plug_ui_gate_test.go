@@ -1,6 +1,6 @@
 package dash
 
-// plug-ui grep 门禁：UI 渲染代码（page.go）与 discovery 聚合代码不得出现
+// plug-ui grep 门禁：UI 渲染代码（page.html）与 discovery 聚合代码不得出现
 // provider 名字面量。fixture 与测试数据除外（本测试文件本身的词不在扫描内）。
 //
 // 允许的残留只有“线协议/配置文件标识符”——即已有 JSON 字段名与 sched.json
@@ -21,7 +21,7 @@ import (
 var providerNameRe = regexp.MustCompile(`(?i)\b(colab|kaggle|modelscope|prized)\b`)
 
 func TestPageHasNoHardcodedProviderNamesOutsideWireAllowlist(t *testing.T) {
-	raw, err := os.ReadFile("page.go")
+	raw, err := os.ReadFile("page.html")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestPageHasNoHardcodedProviderNamesOutsideWireAllowlist(t *testing.T) {
 		page = strings.ReplaceAll(page, a, "")
 	}
 	if m := providerNameRe.FindString(page); m != "" {
-		t.Fatalf("page.go 渲染代码命中 provider 字面量 %q（允许名单之外）；UI 渲染必须 discovery 驱动", m)
+		t.Fatalf("page.html 渲染代码命中 provider 字面量 %q（允许名单之外）；UI 渲染必须 discovery 驱动", m)
 	}
 }
 

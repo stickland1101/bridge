@@ -65,8 +65,11 @@ def check(files, cov, budget):
                 (v if is_v else w).append(finding)
         v.extend(_uncovered(path, added, cov))
     if budget >= 0 and skips > budget:
-        v.append({"kind": "skip_budget_exceeded", "skips": skips, "budget": budget})
+        v.append({"kind": "skip_budget_exceeded", "skips": skips, "coverage": _coverage_label(cov), "budget": budget})
     return v, w, skips
+
+def _coverage_label(cov):
+    return "judged" if cov is not None else "UNKNOWN"
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--diff", required=True)
@@ -75,7 +78,7 @@ def main():
     cov = json.load(open(a.coverage)) if a.coverage else None
     v, w, skips = check(parse_diff(open(a.diff).read()), cov, a.skip_budget)
     print(json.dumps({"verdict": "RED" if v else "OK", "mode": "enforce" if a.enforce else "shadow",
-                      "skips": skips, "violations": v, "warnings": w}, ensure_ascii=False))
+                      "skips": skips, "coverage": _coverage_label(cov), "violations": v, "warnings": w}, ensure_ascii=False))
     return 1 if v and a.enforce else 0
 
 if __name__ == "__main__":

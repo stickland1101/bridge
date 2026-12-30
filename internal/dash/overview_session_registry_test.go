@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stickland1101/bridge/internal/sessionlog"
+	sessionlog "github.com/stickland1101/bridge/internal/session"
 )
 
 func writeSessionEvents(t *testing.T, path string, events []sessionlog.Event) {
