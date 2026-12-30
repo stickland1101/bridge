@@ -39,23 +39,6 @@ type Selector struct {
 	ACP    Adapter
 }
 
-type candidate struct {
-	role    string
-	adapter Adapter
-}
-
-// candidates is the ordered, nil-filtered try list: native
-// first, ACP fallback only.
-func (s Selector) candidates() []candidate {
-	var out []candidate
-	for _, c := range []candidate{{"native", s.Native}, {"acp fallback", s.ACP}} {
-		if c.adapter != nil {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 // Run tries native first; ACP only on native failure or when no
 // native adapter is registered. A nil emit discards events and
 // no adapter at all is an explicit error. Returns the adapter
@@ -64,20 +47,25 @@ func (s Selector) Run(ctx context.Context, req Request, emit func(Event)) (strin
 	if emit == nil {
 		emit = func(Event) {}
 	}
-	cands := s.candidates()
-	if len(cands) == 0 {
-		return "", errors.New("harnessadapter: no adapter registered")
-	}
 	var failures []string
 	var lastErr error
-	for _, c := range cands {
+	for _, c := range [...]struct {
+		role    string
+		adapter Adapter
+	}{{"native", s.Native}, {"acp fallback", s.ACP}} {
 		a := c.adapter
+		if a == nil {
+			continue
+		}
 		err := a.Run(ctx, req, func(e Event) { e.Source = a.Name(); emit(e) })
 		if err == nil {
 			return a.Name(), nil
 		}
 		failures = append(failures, fmt.Sprintf("%s: %v", c.role, err))
 		lastErr = err
+	}
+	if lastErr == nil {
+		return "", errors.New("harnessadapter: no adapter registered")
 	}
 	return "", fmt.Errorf("%s: %w", strings.Join(failures, "; "), lastErr)
 }
