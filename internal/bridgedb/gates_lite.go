@@ -38,6 +38,8 @@ type IntakeGateInput struct {
 	MemClass         string // light | standard | heavy
 	MemBudgetMB      int
 
+	GateExecutorCapability string
+	ParentTaskID           string
 	DeliveryRequired      *bool
 	PriorDeliveryRequired *bool
 	DeliveryDeclaredPhase string // "intake" | "posthoc"
@@ -61,6 +63,7 @@ var successorTriggers = map[string]bool{
 // discard: the caller keeps the task in candidate with these codes.
 func ValidateIntakeGate(in IntakeGateInput) []string {
 	var v []string
+	v = append(v, ValidateGateReachabilityFields(Task{GateExecutorCapability: in.GateExecutorCapability, ParentTaskID: in.ParentTaskID})...)
 	if strings.TrimSpace(in.Owner) == "" {
 		v = append(v, "missing_owner")
 	}

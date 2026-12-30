@@ -76,6 +76,10 @@ type Task struct {
 	PromptRef         string `json:"prompt_ref,omitempty"`
 	PromptSHA256      string `json:"prompt_sha256,omitempty"`
 	MetadataJSON      string `json:"metadata_json,omitempty"`
+	// Gate reachability dependency fields (plan-67a69318): declared
+	// executor capability the gate needs reachable, and parent task.
+	GateExecutorCapability string `json:"gate_executor_capability,omitempty"`
+	ParentTaskID           string `json:"parent_task_id,omitempty"`
 }
 
 type TaskCreate struct {

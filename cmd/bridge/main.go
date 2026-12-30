@@ -132,6 +132,8 @@ func main() {
 		cmdSandboxgate(os.Args[2:])
 	case "ssh-window":
 		cmdSSHWindow(os.Args[2:])
+	case "windows441d":
+		cmdWindows441d(os.Args[2:])
 	case "queue":
 		cmdQueue(os.Args[2:])
 	case "laneq":

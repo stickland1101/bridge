@@ -69,6 +69,20 @@ def read_source(repo, owner, sha, path):
         return {**src, "error": f"fragment_unparseable:{e}"}
 
 
+def verdict_line(verdict):
+    """单行可 grep 判词 (trunk-gate-8 真行关键词): schema_collision VERDICT=..."""
+    sources = verdict.get("sources") or []
+    fields = [("VERDICT", verdict.get("verdict")), ("mode", verdict.get("mode")),
+              ("schemas", verdict.get("schemas", 0)),
+              ("entries", verdict.get("entries", 0)),
+              ("violations", len(verdict.get("violations") or [])),
+              ("sources_present",
+               f"{sum(1 for s in sources if s.get('present'))}/{len(sources)}")]
+    if verdict.get("reason"):
+        fields.append(("reason", "_".join(str(verdict["reason"]).split())))
+    return "schema_collision " + " ".join(f"{k}={v}" for k, v in fields)
+
+
 def _summary(verdict):
     present = sum(s["present"] for s in verdict["sources"])
     lines = [f"## schema collision gate ({verdict['mode']}): {verdict['verdict']}",
@@ -103,6 +117,7 @@ def main(argv=None):
     verdict.update(base_sha=a.base_sha, fragment_path=a.fragment_path,
                    candidates=[c["id"] for c in cands])
     text = json.dumps(verdict, ensure_ascii=False, indent=2)
+    print(verdict_line(verdict))
     print(text)
     if a.out:
         open(a.out, "w").write(text + "\n")

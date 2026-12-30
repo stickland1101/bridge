@@ -175,5 +175,71 @@ class Integration(unittest.TestCase):
             self.assertEqual(o["reason"], "no_schema_fragments")
 
 
+# trunk-gate-8 verdict-line scenarios (frozen):
+# S9 happy PASS exact line; S10 boundary zero counts 0/0;
+# S11 error UNKNOWN/FAIL reason sanitized + violations counted;
+# S12 wiring CLI stdout exactly one schema_collision VERDICT=FAIL line rc0;
+# S13 regression JSON verdict still in stdout, shadow rc0;
+# property verdict x mode x counts grid single-line fields match.
+class VerdictLine(unittest.TestCase):
+    def v(self, **kw):
+        d = {"verdict": "PASS", "mode": "shadow", "schemas": 2, "entries": 1,
+             "violations": [], "sources": [{"present": True}, {"present": True},
+                                           {"present": False}]}
+        d.update(kw); return d
+
+    def test_s9_happy_pass_exact_line(self):
+        m = load()
+        self.assertEqual(m.verdict_line(self.v()),
+            "schema_collision VERDICT=PASS mode=shadow schemas=2 entries=1 "
+            "violations=0 sources_present=2/3")
+
+    def test_s10_boundary_zero_counts(self):
+        m = load()
+        line = m.verdict_line(self.v(schemas=0, entries=0, sources=[]))
+        self.assertTrue(line.endswith("schemas=0 entries=0 violations=0 sources_present=0/0"), line)
+        self.assertNotIn("\n", line)
+
+    def test_s11_error_reason_sanitized_violations_counted(self):
+        m = load()
+        line = m.verdict_line(self.v(verdict="UNKNOWN", mode="enforce",
+            reason="source_error:cand a:bad thing",
+            violations=[{"kind": "x"}, {"kind": "y"}]))
+        self.assertIn("VERDICT=UNKNOWN mode=enforce", line)
+        self.assertIn("violations=2", line)
+        self.assertIn("reason=source_error:cand_a:bad_thing", line)
+        self.assertNotIn("\n", line)
+
+    def test_property_verdict_line_grid(self):
+        m = load()
+        for verdict in ("PASS", "FAIL", "UNKNOWN"):
+            for mode in ("shadow", "enforce"):
+                for n in (0, 1, 3):
+                    line = m.verdict_line(self.v(verdict=verdict, mode=mode,
+                        schemas=n, entries=n, violations=[{}] * n,
+                        sources=[{"present": True}] * n))
+                    self.assertTrue(line.startswith(
+                        f"schema_collision VERDICT={verdict} mode={mode} "), line)
+                    self.assertIn(f"schemas={n} entries={n} violations={n} "
+                                  f"sources_present={n}/{n}", line)
+                    self.assertEqual(line.count("\n"), 0)
+
+class VerdictLineCLI(Integration):
+    def test_s12_s13_cli_one_verdict_line_json_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, base, cand = self.make_repo(
+                d, {"schemas": [frag(fields={"ok": "bool"})]},
+                {"schemas": [frag(fields={"ok": "string"})]})
+            r, o = self.run_cli(repo, base, cand, d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = [l for l in r.stdout.splitlines()
+                     if l.startswith("schema_collision VERDICT=")]
+            self.assertEqual(len(lines), 1, r.stdout)
+            self.assertIn("VERDICT=FAIL mode=shadow", lines[0])
+            self.assertIn("violations=", lines[0])
+            self.assertIn('"verdict": "FAIL"', r.stdout)  # JSON regression
+            self.assertEqual(o["verdict"], "FAIL")
+
+
 if __name__ == "__main__":
     unittest.main()
