@@ -3,7 +3,11 @@
 // delete-candidates are only deletable at/after their gate date.
 package flagaudit
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+	"time"
+)
 
 type Verdict string
 
@@ -45,6 +49,53 @@ func (r Registry) Validate() error {
 // (YYYY-MM-DD, lexicographic compare is chronological).
 func (k Knob) DeletableOn(date string) bool {
 	return k.Verdict == DeleteCandidate && date >= k.Deadline
+}
+
+// ValidateStrict is Validate plus verdict vocabulary and a real
+// YYYY-MM-DD deadline per knob.
+func (r Registry) ValidateStrict() error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	for _, k := range r.Knobs {
+		switch k.Verdict {
+		case KeepConfig, KeepTuning, RegisterFlag, DeleteCandidate, Adjudicate:
+		default:
+			return fmt.Errorf("knob %q unknown verdict %q", k.Name, k.Verdict)
+		}
+		if _, err := time.Parse("2006-01-02", k.Deadline); err != nil {
+			return fmt.Errorf("knob %q bad deadline %q", k.Name, k.Deadline)
+		}
+	}
+	return nil
+}
+
+// CleanupDue returns delete-candidate knobs whose deadline is on or
+// before date, ordered by deadline then name. An unparseable date
+// yields nil (UNKNOWN, never a guessed empty-due verdict).
+func (r Registry) CleanupDue(date string) []Knob {
+	if _, err := time.Parse("2006-01-02", date); err != nil {
+		return nil
+	}
+	var due []Knob
+	for _, k := range r.Knobs {
+		if k.Verdict != DeleteCandidate {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", k.Deadline); err != nil {
+			continue
+		}
+		if k.Deadline <= date {
+			due = append(due, k)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		if due[i].Deadline != due[j].Deadline {
+			return due[i].Deadline < due[j].Deadline
+		}
+		return due[i].Name < due[j].Name
+	})
+	return due
 }
 
 func (r Registry) Counts() map[Verdict]int {
