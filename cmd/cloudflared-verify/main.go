@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/stickland1101/bridge/internal/cloudflaredverify"
 )
@@ -39,12 +40,14 @@ func main() {
 		checks[i] = cloudflaredverify.Check{Name: c.Name, OK: c.OK}
 	}
 	b := in.Budget
-	r := cloudflaredverify.Judge(checks, cloudflaredverify.Budget{
+	bud := cloudflaredverify.Budget{
 		DailyCapBytes: b.DailyCapBytes, UsedTodayBytes: b.UsedTodayBytes,
 		EstimateBytes: b.EstimateBytes, DiskFreeBytes: b.DiskFreeBytes,
 		DiskTotalBytes: b.DiskTotalBytes, DiskNeedBytes: b.DiskNeedBytes,
 		SingleWriter: b.SingleWriter, WriterID: b.WriterID,
-	})
+	}
+	r := cloudflaredverify.Judge(checks, bud)
+	fmt.Fprintln(os.Stderr, cloudflaredverify.AuditLine(time.Now(), checks, bud))
 	_ = json.NewEncoder(os.Stdout).Encode(r)
 	if !r.OK {
 		os.Exit(1)

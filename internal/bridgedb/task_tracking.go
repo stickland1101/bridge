@@ -109,6 +109,11 @@ type TaskCreate struct {
 	PromptRef      string
 	PromptSHA256   string
 	MetadataJSON   string
+	// Gate reachability dependency fields (plan-67a69318): persisted to
+	// tasks.gate_executor_capability / tasks.parent_task_id; empty means
+	// not declared and is stored NULL.
+	GateExecutorCapability string
+	ParentTaskID           string
 }
 
 type TaskClaim struct {
@@ -246,16 +251,11 @@ func TaskStateFromLane(laneState string) string {
 	}
 }
 
-const taskSelectCols = `task_id, trace_id, source, lane_id, session_id, instance_id, state,
-claim_token_hash, claim_owner, claim_expires_at, epoch, sla_deadline_at,
-executor_role, executor_demoted_to, title, repo, branch, marker, head_sha,
-started_at, ended_at, updated_at, created_at, exit_code, error, prompt_ref, prompt_sha256, metadata_json`
-
 const taskSelectExpr = `COALESCE(task_id,''), COALESCE(trace_id,''), COALESCE(source,''), COALESCE(lane_id,''),
 COALESCE(session_id,''), COALESCE(instance_id,''), COALESCE(state,''),
 COALESCE(claim_token_hash,''), COALESCE(claim_owner,''), COALESCE(claim_expires_at,0), COALESCE(epoch,0), COALESCE(sla_deadline_at,0),
 COALESCE(executor_role,'authority'), COALESCE(executor_demoted_to,''), COALESCE(title,''), COALESCE(repo,''), COALESCE(branch,''), COALESCE(marker,''), COALESCE(head_sha,''),
-COALESCE(started_at,0), COALESCE(ended_at,0), COALESCE(updated_at,0), COALESCE(created_at,0), COALESCE(exit_code,0), COALESCE(error,''), COALESCE(prompt_ref,''), COALESCE(prompt_sha256,''), COALESCE(metadata_json,'{}')`
+COALESCE(started_at,0), COALESCE(ended_at,0), COALESCE(updated_at,0), COALESCE(created_at,0), COALESCE(exit_code,0), COALESCE(error,''), COALESCE(prompt_ref,''), COALESCE(prompt_sha256,''), COALESCE(metadata_json,'{}'), COALESCE(gate_executor_capability,''), COALESCE(parent_task_id,'')`
 
 func scanTaskRow(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
@@ -263,7 +263,7 @@ func scanTaskRow(sc interface{ Scan(...any) error }) (Task, error) {
 		&t.TaskID, &t.TraceID, &t.Source, &t.LaneID, &t.SessionID, &t.InstanceID, &t.State,
 		&t.ClaimTokenHash, &t.ClaimOwner, &t.ClaimExpiresAt, &t.Epoch, &t.SLADeadlineAt,
 		&t.ExecutorRole, &t.ExecutorDemotedTo, &t.Title, &t.Repo, &t.Branch, &t.Marker, &t.HeadSHA,
-		&t.StartedAt, &t.EndedAt, &t.UpdatedAt, &t.CreatedAt, &t.ExitCode, &t.Error, &t.PromptRef, &t.PromptSHA256, &t.MetadataJSON,
+		&t.StartedAt, &t.EndedAt, &t.UpdatedAt, &t.CreatedAt, &t.ExitCode, &t.Error, &t.PromptRef, &t.PromptSHA256, &t.MetadataJSON, &t.GateExecutorCapability, &t.ParentTaskID,
 	)
 	return t, err
 }
@@ -328,6 +328,11 @@ func normalizeTaskCreate(in TaskCreate) (TaskCreate, error) {
 	in.Error = clipTaskText(in.Error, maxTaskErrorBytes)
 	in.PromptRef = clipTaskText(in.PromptRef, 512)
 	in.PromptSHA256 = clipTaskText(in.PromptSHA256, 128)
+	in.GateExecutorCapability = clipTaskText(in.GateExecutorCapability, 64)
+	in.ParentTaskID = clipTaskText(in.ParentTaskID, 256)
+	if v := gateFieldViolations(in.GateExecutorCapability, in.ParentTaskID, in.TaskID); len(v) > 0 {
+		return in, fmt.Errorf("%w: gate fields %s", ErrInvalid, strings.Join(v, ","))
+	}
 	meta, err := normalizeTaskMetadata(in.MetadataJSON)
 	if err != nil {
 		return in, err
@@ -530,12 +535,13 @@ func (s *Store) CreateTask(ctx context.Context, in TaskCreate) (Task, error) {
 			task_id, trace_id, source, lane_id, session_id, instance_id, state,
 			claim_token_hash, claim_owner, claim_expires_at, epoch, sla_deadline_at,
 			executor_role, executor_demoted_to, title, repo, branch, marker, head_sha,
-			started_at, ended_at, updated_at, created_at, exit_code, error, prompt_ref, prompt_sha256, metadata_json
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			started_at, ended_at, updated_at, created_at, exit_code, error, prompt_ref, prompt_sha256, metadata_json,
+			gate_executor_capability, parent_task_id
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.TaskID, in.TraceID, in.Source, in.LaneID, in.SessionID, in.InstanceID, in.State,
 			in.ClaimTokenHash, in.ClaimOwner, in.ClaimExpiresAt, in.Epoch, in.SLADeadlineAt,
 			TaskExecutorAuthority, "", in.Title, in.Repo, in.Branch, in.Marker, in.HeadSHA,
-			in.StartedAt, in.EndedAt, in.UpdatedAt, in.CreatedAt, in.ExitCode, in.Error, in.PromptRef, in.PromptSHA256, in.MetadataJSON)
+			in.StartedAt, in.EndedAt, in.UpdatedAt, in.CreatedAt, in.ExitCode, in.Error, in.PromptRef, in.PromptSHA256, in.MetadataJSON, nullStr(in.GateExecutorCapability), nullStr(in.ParentTaskID))
 		if err != nil {
 			return err
 		}
