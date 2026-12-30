@@ -94,6 +94,36 @@ class ExtraGates(unittest.TestCase):
         wf=WorkflowStructure.wf
         self.assertIn("SKIP_COVER_ENFORCE",wf)
         self.assertIn("SKIP_COVER_BUDGET",wf)
+class PropertyStatus(unittest.TestCase):
+    # tdd-rigor-4: go test -run Property ./... 多数包无匹配测, 输出含
+    # "no tests to run" 不等于全 skipped; 任一包真跑过即 pass
+    def test_mixed_ok_pass(self):
+        out = ("ok  \tgithub.com/x/internal/a\t0.01s [no tests to run]\n"
+               "testing: warning: no tests to run\n"
+               "ok  \tgithub.com/x/internal/verdict\t1.23s\n")
+        self.assertEqual(gg.property_status(0, out), "pass")
+    def test_all_no_tests_skipped(self):
+        out = ("ok  \tgithub.com/x/internal/a\t0.01s [no tests to run]\n"
+               "ok  \tgithub.com/x/internal/b\t0.02s [no tests to run]\n")
+        self.assertEqual(gg.property_status(0, out), "skipped")
+        self.assertEqual(gg.property_status(0, ""), "skipped")
+    def test_rc_nonzero_fail(self):
+        out = "ok  \tgithub.com/x/internal/verdict\t1.23s\nFAIL\n"
+        self.assertEqual(gg.property_status(1, out), "fail")
+    def test_wiring_single_point(self):
+        src = Path(__file__).with_name("green_gate_ci.py").read_text()
+        self.assertIn("property_status(prop", src)
+class ChangedPyTests(unittest.TestCase):
+    def test_deleted_files_filtered(self):
+        # diff 含已删 test_*.py 时 python3 不存在文件 rc2 (run52799933838 trunk 5件)
+        orig = gg.run
+        gg.run = lambda *a, **k: {"out": ".github/scripts/test_green_gate_ci.py\n"
+                                          "scripts/trunk/test_deleted_gone_xyz.py\n", "rc": 0}
+        try:
+            self.assertEqual(gg.changed_py_tests("base"),
+                             [".github/scripts/test_green_gate_ci.py"])
+        finally:
+            gg.run = orig
 if __name__ == "__main__":
     unittest.main()
 
