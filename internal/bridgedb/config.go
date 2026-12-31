@@ -34,6 +34,15 @@ func EnabledFor(domain string) bool {
 	if v := strings.TrimSpace(os.Getenv(EnableEnv)); v != "" {
 		return domainListed(v, domain)
 	}
+	if strings.EqualFold(strings.TrimSpace(domain), "backpressure") {
+		// trunk-gate-12: backpressure writer is default-ON in code, not
+		// only in compose. Production deploy recreates dash with
+		// `docker run` copying the old container env (compose is not
+		// involved), so a compose-only default never lands and
+		// metrics_samples stays empty. An explicit BRIDGE_DB_ENABLE
+		// list above still wins (e.g. =off rolls back).
+		return true
+	}
 	if truthy(os.Getenv(DualWriteEnv)) {
 		return true
 	}
