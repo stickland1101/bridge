@@ -1377,6 +1377,9 @@ func (c *Collector) Refresh(ctx context.Context) Snapshot {
 			out.LaneQueue = view
 		}
 	}
+	// trunk-gate-12: lane-queue 真实 Stats 入背压样本（heavy-queue 缺席时
+	// 仍有生产者）；Missing/未观测不写，缺失保持 UNKNOWN。
+	c.recordLaneQueueBackpressure(out.LaneQueue, time.Now())
 
 	// 聚合数据源信封：期望清单固定，缺失=no_data / 读取失败=error，
 	// 并带 age/口径；放在快照与概览上供接口与页面显式降级。

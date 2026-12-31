@@ -238,10 +238,10 @@ func TestScanCountsBridgeShimDetail(t *testing.T) {
 			}
 			nonShim++
 		}
-		if got != nil {
-			if got.RSSMB <= 0 || u.AdapterMB <= 0 {
-				t.Fatalf("shim detail must carry RSS: proc=%+v usage_mb=%d", *got, u.AdapterMB)
-			}
+		// RSS may lag process start (proc stat readable before RSS is
+		// populated); keep polling until deadline instead of failing on
+		// the first sighting with RSSMB<=0 (CI flake run 52839563098).
+		if got != nil && got.RSSMB > 0 && u.AdapterMB > 0 {
 			if u.AdapterCount != nonShim {
 				t.Fatalf("shim must not inflate AdapterCount: count=%d non_shim_detail=%d",
 					u.AdapterCount, nonShim)
@@ -251,6 +251,10 @@ func TestScanCountsBridgeShimDetail(t *testing.T) {
 			return
 		}
 		if time.Now().After(deadline) {
+			if got != nil {
+				t.Fatalf("shim detail RSS never populated before deadline: proc=%+v usage_mb=%d",
+					*got, u.AdapterMB)
+			}
 			t.Fatalf("bridge shim pid %d not found in adapter detail: %+v",
 				cmd.Process.Pid, u.Adapters)
 		}

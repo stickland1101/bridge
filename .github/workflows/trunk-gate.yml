@@ -259,17 +259,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Schema collision gate (shadow observe, trunk-gate-8)
-        # R5 接线 shadow: base+候选 .trunk/schema-fragments.json 合并判定,
-        # 只观测落 artifact/summary, 不带 enforce 不拦整班 (rc 恒 0);
-        # 无片段=UNKNOWN 不假 PASS. enforce 为 successor, 观测样本够后再开.
-        # 候选 ref 已由上方 Schema guard 步 fetch; 不可达记 UNKNOWN 观测.
+      - name: Schema collision gate (enforce, trunk-gate-8)
+        # shadow 退出条件达成 (>=6 连 main run verdict PASS violations=0,
+        # 52789041734..52806287628) 后翻 enforce (2026-12-31): base+候选
+        # .trunk/schema-fragments.json 合并判定, FAIL rc1 / UNKNOWN rc2 拦整班;
+        # 无片段=UNKNOWN 不假 PASS. 候选 ref 已由上方 Schema guard 步 fetch.
         if: always() && steps.plan.outputs.candidates != ''
         env:
           CANDIDATES: ${{ steps.plan.outputs.candidates }}
           BASE_SHA: ${{ steps.plan.outputs.base_sha }}
         run: |
-          python3 scripts/schema_collision_shadow.py \
+          python3 scripts/schema_collision_shadow.py --enforce \
             --base-sha "$BASE_SHA" \
             --candidates-json "$CANDIDATES" \
             --out "$RUNNER_TEMP/schema-collision-verdict.json"

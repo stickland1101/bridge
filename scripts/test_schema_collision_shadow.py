@@ -14,10 +14,11 @@ S4 Given 片段结构坏 (schemas 非 list / 片段缺 fields)
 S5 Given 一候选源不可达 (error) 而另一候选干净
    When 判定 Then UNKNOWN (缺失不填 0), enforce rc=2.
 S6 Given 片段未写 owner When 判定 Then owner 缺省为来源 owner, verdict.owners 含之.
-S7 Given trunk-gate.yml plan 步
-   When 查接线 Then Schema guard 后有 schema collision shadow 步跑
-   scripts/schema_collision_shadow.py, 上传 schema-collision-verdict artifact,
-   该步不带 --enforce (shadow 默认关 enforce/只观测).
+S7 Given trunk-gate.yml plan 步 (shadow 观测样本 >=6 连 PASS violations=0,
+   run 52789041734/52791981334/52794872404/52796277189/52803495014/52806287628)
+   When 查接线 Then Schema guard 后有 schema collision enforce 步跑
+   scripts/schema_collision_shadow.py --enforce, 上传 schema-collision-verdict
+   artifact, FAIL/UNKNOWN 拦整班 (shadow 退出条件达成, 2026-12-31 翻 enforce).
 S8 Given 真 git 仓 base 与候选分支各带片段且碰撞 (integration)
    When CLI shadow 跑 Then rc=0, verdict 文件 FAIL mode=shadow, sources present 标记齐;
    候选无片段文件时 verdict=UNKNOWN rc=0.
@@ -108,17 +109,17 @@ class Unit(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
-    def test_s7_plan_step_wired_shadow_no_enforce(self):
+    def test_s7_plan_step_wired_enforce(self):
         yml = open(os.path.join(ROOT, ".github", "workflows", "trunk-gate.yml")).read()
         guard = yml.index("Upload schema verdict")
-        step = yml.index("Schema collision gate (shadow")
+        step = yml.index("Schema collision gate (enforce")
         verdict = yml.index("name: verdict (silent CI)", step)
         self.assertLess(guard, step)
         self.assertLess(step, verdict)
         block = yml[step:verdict]
         self.assertIn("scripts/schema_collision_shadow.py", block)
         self.assertIn("schema-collision-verdict", block)
-        self.assertNotIn("--enforce", block)
+        self.assertIn("--enforce", block)
 
 
 def git(repo, *args):

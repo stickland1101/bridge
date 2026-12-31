@@ -265,7 +265,7 @@
       ]
     },
     "dash": {
-      "container_hash": "eddfea22e4f8d85cd8fb6589b67389ee31050a2772295e8bd6fb1eebc188a579",
+      "container_hash": "4a4ef77ae0d5aa107c09f6e204d351a054bd98091730362d18ed0bd2050450cf",
       "container_name": "bridge-dash",
       "default_enabled": true,
       "definition": {
@@ -286,7 +286,8 @@
           "BRIDGE_DASH_SNAPSHOTS_WRITE": "${BRIDGE_DASH_SNAPSHOTS_WRITE:-1}",
           "BRIDGE_OS_RELEASE": "/host-os-release",
           "CODEG_ACP_TRANSCRIPTS": "${BRIDGE_DASH_TRANSCRIPTS:-/home/bridge/.local/share/codeg/acp-transcripts}",
-          "HOME": "/home/bridge"
+          "HOME": "/home/bridge",
+          "BRIDGE_DB_ENABLE": "${BRIDGE_DB_ENABLE:-backpressure}"
         },
         "healthcheck": {
           "interval": "15s",
@@ -343,6 +344,7 @@
         "BRIDGE_DASH_DB_READ_RESIDUAL_ALLOW",
         "BRIDGE_DASH_DB_READ_SHADOW_LEDGER",
         "BRIDGE_DASH_SNAPSHOTS_WRITE",
+        "BRIDGE_DB_ENABLE",
         "BRIDGE_OS_RELEASE",
         "CODEG_ACP_TRANSCRIPTS",
         "HOME"

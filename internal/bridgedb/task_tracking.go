@@ -21,6 +21,15 @@ const (
 	TaskStateDeployed = "deployed"
 	TaskStateCanary   = "canary"
 	TaskStateDone     = "done"
+	// Side states (防丢弃): off the main chain, not in TaskStates order.
+	TaskStateBlocked      = "blocked"
+	TaskStateWaitingHuman = "waiting_human"
+	TaskStateException    = "exception"
+	TaskStateDeadLetter   = "dead_letter"
+
+	TaskActionLane   = "lane"
+	TaskActionHuman  = "human"
+	TaskActionConfig = "config"
 
 	TaskSourceOwner = "reconciler-owner"
 
@@ -41,6 +50,10 @@ const (
 	maxTaskErrorBytes   = 2048
 	maxTaskMetadata     = 4096
 )
+
+var TaskSideStates = []string{
+	TaskStateBlocked, TaskStateWaitingHuman, TaskStateException, TaskStateDeadLetter,
+}
 
 var TaskStates = []string{
 	TaskStateQueued, TaskStateClaimed, TaskStateRunning, TaskStateSettled,
@@ -80,6 +93,11 @@ type Task struct {
 	// executor capability the gate needs reachable, and parent task.
 	GateExecutorCapability string `json:"gate_executor_capability,omitempty"`
 	ParentTaskID           string `json:"parent_task_id,omitempty"`
+	ActionKind             string `json:"action_kind,omitempty"`
+	Priority               string `json:"priority,omitempty"`
+	FrozenReason           string `json:"frozen_reason,omitempty"`
+	GateTTLAt              int64  `json:"gate_ttl_at,omitempty"`
+	GateEvidenceSource     string `json:"gate_evidence_source,omitempty"`
 }
 
 type TaskCreate struct {
@@ -114,6 +132,11 @@ type TaskCreate struct {
 	// not declared and is stored NULL.
 	GateExecutorCapability string
 	ParentTaskID           string
+	ActionKind             string
+	Priority               string
+	FrozenReason           string
+	GateTTLAt              int64
+	GateEvidenceSource     string
 }
 
 type TaskClaim struct {
@@ -211,7 +234,17 @@ type TaskPlanItem struct {
 	Done          bool   `json:"done"`
 }
 
-func IsTaskState(s string) bool { return TaskStateIndex(s) >= 0 }
+func IsTaskState(s string) bool {
+	if TaskStateIndex(s) >= 0 {
+		return true
+	}
+	for _, side := range TaskSideStates {
+		if s == side {
+			return true
+		}
+	}
+	return false
+}
 
 func TaskStateIndex(s string) int {
 	for i, v := range TaskStates {
@@ -255,7 +288,7 @@ const taskSelectExpr = `COALESCE(task_id,''), COALESCE(trace_id,''), COALESCE(so
 COALESCE(session_id,''), COALESCE(instance_id,''), COALESCE(state,''),
 COALESCE(claim_token_hash,''), COALESCE(claim_owner,''), COALESCE(claim_expires_at,0), COALESCE(epoch,0), COALESCE(sla_deadline_at,0),
 COALESCE(executor_role,'authority'), COALESCE(executor_demoted_to,''), COALESCE(title,''), COALESCE(repo,''), COALESCE(branch,''), COALESCE(marker,''), COALESCE(head_sha,''),
-COALESCE(started_at,0), COALESCE(ended_at,0), COALESCE(updated_at,0), COALESCE(created_at,0), COALESCE(exit_code,0), COALESCE(error,''), COALESCE(prompt_ref,''), COALESCE(prompt_sha256,''), COALESCE(metadata_json,'{}'), COALESCE(gate_executor_capability,''), COALESCE(parent_task_id,'')`
+COALESCE(started_at,0), COALESCE(ended_at,0), COALESCE(updated_at,0), COALESCE(created_at,0), COALESCE(exit_code,0), COALESCE(error,''), COALESCE(prompt_ref,''), COALESCE(prompt_sha256,''), COALESCE(metadata_json,'{}'), COALESCE(gate_executor_capability,''), COALESCE(parent_task_id,''), COALESCE(action_kind,'lane'), COALESCE(priority,''), COALESCE(frozen_reason,''), COALESCE(gate_ttl_at,0), COALESCE(gate_evidence_source,'')`
 
 func scanTaskRow(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
@@ -263,7 +296,7 @@ func scanTaskRow(sc interface{ Scan(...any) error }) (Task, error) {
 		&t.TaskID, &t.TraceID, &t.Source, &t.LaneID, &t.SessionID, &t.InstanceID, &t.State,
 		&t.ClaimTokenHash, &t.ClaimOwner, &t.ClaimExpiresAt, &t.Epoch, &t.SLADeadlineAt,
 		&t.ExecutorRole, &t.ExecutorDemotedTo, &t.Title, &t.Repo, &t.Branch, &t.Marker, &t.HeadSHA,
-		&t.StartedAt, &t.EndedAt, &t.UpdatedAt, &t.CreatedAt, &t.ExitCode, &t.Error, &t.PromptRef, &t.PromptSHA256, &t.MetadataJSON, &t.GateExecutorCapability, &t.ParentTaskID,
+		&t.StartedAt, &t.EndedAt, &t.UpdatedAt, &t.CreatedAt, &t.ExitCode, &t.Error, &t.PromptRef, &t.PromptSHA256, &t.MetadataJSON, &t.GateExecutorCapability, &t.ParentTaskID, &t.ActionKind, &t.Priority, &t.FrozenReason, &t.GateTTLAt, &t.GateEvidenceSource,
 	)
 	return t, err
 }
@@ -333,6 +366,12 @@ func normalizeTaskCreate(in TaskCreate) (TaskCreate, error) {
 	if v := gateFieldViolations(in.GateExecutorCapability, in.ParentTaskID, in.TaskID); len(v) > 0 {
 		return in, fmt.Errorf("%w: gate fields %s", ErrInvalid, strings.Join(v, ","))
 	}
+	if in.ActionKind = clipTaskText(in.ActionKind, 64); in.ActionKind == "" {
+		in.ActionKind = TaskActionLane
+	}
+	in.Priority = clipTaskText(in.Priority, 16)
+	in.FrozenReason = clipTaskText(in.FrozenReason, 512)
+	in.GateEvidenceSource = clipTaskText(in.GateEvidenceSource, 128)
 	meta, err := normalizeTaskMetadata(in.MetadataJSON)
 	if err != nil {
 		return in, err
@@ -536,12 +575,12 @@ func (s *Store) CreateTask(ctx context.Context, in TaskCreate) (Task, error) {
 			claim_token_hash, claim_owner, claim_expires_at, epoch, sla_deadline_at,
 			executor_role, executor_demoted_to, title, repo, branch, marker, head_sha,
 			started_at, ended_at, updated_at, created_at, exit_code, error, prompt_ref, prompt_sha256, metadata_json,
-			gate_executor_capability, parent_task_id
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			gate_executor_capability, parent_task_id, action_kind, priority, frozen_reason, gate_ttl_at, gate_evidence_source
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.TaskID, in.TraceID, in.Source, in.LaneID, in.SessionID, in.InstanceID, in.State,
 			in.ClaimTokenHash, in.ClaimOwner, in.ClaimExpiresAt, in.Epoch, in.SLADeadlineAt,
 			TaskExecutorAuthority, "", in.Title, in.Repo, in.Branch, in.Marker, in.HeadSHA,
-			in.StartedAt, in.EndedAt, in.UpdatedAt, in.CreatedAt, in.ExitCode, in.Error, in.PromptRef, in.PromptSHA256, in.MetadataJSON, nullStr(in.GateExecutorCapability), nullStr(in.ParentTaskID))
+			in.StartedAt, in.EndedAt, in.UpdatedAt, in.CreatedAt, in.ExitCode, in.Error, in.PromptRef, in.PromptSHA256, in.MetadataJSON, nullStr(in.GateExecutorCapability), nullStr(in.ParentTaskID), in.ActionKind, in.Priority, in.FrozenReason, in.GateTTLAt, in.GateEvidenceSource)
 		if err != nil {
 			return err
 		}

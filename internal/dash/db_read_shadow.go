@@ -64,6 +64,7 @@ type DBReadShadowFreshness struct {
 	Status  string                        `json:"status"`
 	MaxAgeS *int64                        `json:"max_age_s"`
 	Sources []DBReadShadowSourceFreshness `json:"sources"`
+	Reason  string                        `json:"reason"`
 }
 
 type DBReadShadowPool struct {
@@ -173,13 +174,23 @@ func shadowFreshness(sources []DBReadShadowSourceFreshness) DBReadShadowFreshnes
 			out.MaxAgeS = &age
 		}
 	}
-	switch {
-	case hasUnknown:
-		out.Status = DBReadShadowStatusUnknown
-	case hasStale:
-		out.Status = DBReadShadowStatusStale
-	}
+	out.Status, out.Reason = freshnessVerdict(len(sources), hasUnknown, hasStale)
 	return out
+}
+
+// freshnessVerdict is the single status+reason derivation for the freshness
+// aggregate: a null max_age_s always carries its judging reason.
+func freshnessVerdict(n int, hasUnknown, hasStale bool) (string, string) {
+	switch {
+	case n == 0:
+		return DBReadShadowStatusUnknown, "no freshness sources observed"
+	case hasUnknown:
+		return DBReadShadowStatusUnknown, "one or more sources unobserved"
+	case hasStale:
+		return DBReadShadowStatusStale, "one or more sources stale"
+	default:
+		return "ok", ""
+	}
 }
 
 func makeShadowMetric(legacy, db *int64, detail string) DBReadShadowMetric {
@@ -267,6 +278,8 @@ func dbReadShadowBaseReport(dbPath string, nowMS int64) DBReadShadowReport {
 		LegacyRetireDate:   DBReadShadowLegacyRetireDate,
 		CompareMode:        DBReadCompareLegacyVsDB,
 		EvidenceReason:     "not_applied",
+		Pools:              []DBReadShadowPool{},
+		Freshness:          shadowFreshness(nil),
 		Residuals:          []DBReadShadowResidual{},
 		ExitCriteria:       dbReadShadowExitCriteria(),
 	}

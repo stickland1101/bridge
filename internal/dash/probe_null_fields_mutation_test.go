@@ -21,7 +21,7 @@ func TestProbeMetricExactJSON(t *testing.T) {
 		t.Fatalf("zero freshness json=%s", raw)
 	}
 	raw, _ = json.Marshal(DBReadShadowFreshness{})
-	if string(raw) != `{"status":"","max_age_s":null,"sources":null}` {
+	if string(raw) != `{"status":"","max_age_s":null,"sources":null,"reason":""}` {
 		t.Fatalf("zero freshness agg json=%s", raw)
 	}
 }

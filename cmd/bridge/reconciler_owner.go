@@ -177,6 +177,9 @@ type ownerTickSummary struct {
 	ScheduleDispatch int    `json:"schedule_dispatched,omitempty"`
 	ScheduleComplete int    `json:"schedule_completed,omitempty"`
 	ScheduleFailed   int    `json:"schedule_failed,omitempty"`
+
+	GateChecked     int `json:"gate_checked"`
+	GateExceptioned int `json:"gate_exceptioned"`
 }
 
 func reconcilerOwnerServe(args []string) {
@@ -317,6 +320,7 @@ func runReconcilerOwnerTick(ctx context.Context, f reconcilerOwnerFlags) (ownerT
 	sum.TickID = dec.TickID
 	sum.Desired = dec.Desired
 	sum.Clamped = dec.Clamped
+	runGateReachabilityTick(ctx, db, &sum)
 	for table, dst := range map[string]*int{
 		"lane_events": &sum.LaneEvents, "changes": &sum.Changes,
 		"trains": &sum.Trains, "train_changes": &sum.TrainChanges,

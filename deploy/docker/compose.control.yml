@@ -209,6 +209,10 @@ services:
       # the snapshot row while domain collection stays active. Cron/timer
       # `docker exec bridge-dash` inherits this container environment.
       BRIDGE_DASH_SNAPSHOTS_WRITE: "${BRIDGE_DASH_SNAPSHOTS_WRITE:-1}"
+      # trunk-gate-12 backpressure writer default ON: without a domain in
+      # BRIDGE_DB_ENABLE the collector never writes metrics_samples
+      # source=backpressure rows. Operator override (e.g. =off) rolls back.
+      BRIDGE_DB_ENABLE: "${BRIDGE_DB_ENABLE:-backpressure}"
     tmpfs:
       - /tmp
     mem_limit: "${BRIDGE_DASH_MEM_LIMIT:-0}"

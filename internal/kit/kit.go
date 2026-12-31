@@ -6,15 +6,16 @@ import "slices"
 
 // ClampInt bounds v to [lo, hi]; swapped bounds are normalised.
 func ClampInt(v, lo, hi int) int {
-	return min(max(v, min(lo, hi)), max(lo, hi))
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	return min(max(v, lo), hi)
 }
 
 // FirstNonEmpty returns the first non-empty string, or "".
 func FirstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
+	if i := slices.IndexFunc(vals, func(s string) bool { return s != "" }); i >= 0 {
+		return vals[i]
 	}
 	return ""
 }

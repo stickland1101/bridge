@@ -94,6 +94,52 @@ class ExtraGates(unittest.TestCase):
         wf=WorkflowStructure.wf
         self.assertIn("SKIP_COVER_ENFORCE",wf)
         self.assertIn("SKIP_COVER_BUDGET",wf)
+
+class ChangedPyTests(unittest.TestCase):
+    def test_deleted_files_excluded(self):
+        # run52799933838: base...HEAD diff含已删scripts/trunk/test_*.py, 运行rc2误红
+        orig=gg.run
+        gg.run=lambda *a,**k: {"out":".github/scripts/test_green_gate_ci.py\nscripts/trunk/test_trunk_hook.py\n","rc":0}
+        try:
+            self.assertEqual(gg.changed_py_tests("base"),
+                [".github/scripts/test_green_gate_ci.py"])
+        finally:
+            gg.run=orig
+
+class BaseDiff(unittest.TestCase):
+    def test_base_run_reachable(self):
+        # run52806614640: base差分块在return后不可达, flake恒new_fail
+        src=Path(__file__).with_name("green_gate_ci.py").read_text()
+        self.assertNotIn("return 1\n        with ThreadPoolExecutor",src)
+        self.assertIn("base_vet, base_test =",src)
+
+class SerialTestStage(unittest.TestCase):
+    def test_cand_test_not_parallel_with_vet_property(self):
+        # acp-remote timing测在vet+test+property三路并行负载下flake
+        src=Path(__file__).with_name("green_gate_ci.py").read_text()
+        self.assertNotIn('"cand_test": ("go test ./..."',src)
+        self.assertIn('cand_test = run("go test ./..."',src)
+
+class PropertyStatus(unittest.TestCase):
+    # tdd-rigor-4 (pr354重做): go test -run Property ./... 多数包无匹配测,
+    # 输出含 "no tests to run" 不等于全 skipped; 任一包真跑过即 pass
+    def test_mixed_ok_pass(self):
+        out = ("ok  \tgithub.com/x/internal/a\t0.01s [no tests to run]\n"
+               "testing: warning: no tests to run\n"
+               "ok  \tgithub.com/x/internal/verdict\t1.23s\n")
+        self.assertEqual(gg.property_status(0, out), "pass")
+    def test_all_no_tests_skipped(self):
+        out = ("ok  \tgithub.com/x/internal/a\t0.01s [no tests to run]\n"
+               "ok  \tgithub.com/x/internal/b\t0.02s [no tests to run]\n")
+        self.assertEqual(gg.property_status(0, out), "skipped")
+        self.assertEqual(gg.property_status(0, ""), "skipped")
+        self.assertEqual(gg.property_status(0, None), "skipped")
+    def test_rc_nonzero_fail(self):
+        out = "ok  \tgithub.com/x/internal/verdict\t1.23s\nFAIL\n"
+        self.assertEqual(gg.property_status(1, out), "fail")
+    def test_wiring_single_point(self):
+        src = Path(__file__).with_name("green_gate_ci.py").read_text()
+        self.assertIn("property_status(prop", src)
 if __name__ == "__main__":
     unittest.main()
 

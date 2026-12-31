@@ -465,7 +465,7 @@ type DBReadShadowResidual struct {
 	Pool   string `json:"pool"`
 	Metric string `json:"metric"`
 	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
+	Detail string `json:"detail"`
 }
 
 // dbReadShadowResiduals lists every pool metric that is not an exact match.
@@ -479,9 +479,9 @@ type DBReadShadowResidual struct {
 // residuals count as before.
 func dbReadShadowResiduals(rep *DBReadShadowReport) []DBReadShadowResidual {
 	if rep == nil {
-		return nil
+		return []DBReadShadowResidual{}
 	}
-	var out []DBReadShadowResidual
+	out := []DBReadShadowResidual{}
 	for _, p := range rep.Pools {
 		names := make([]string, 0, len(p.Metrics))
 		for name := range p.Metrics {

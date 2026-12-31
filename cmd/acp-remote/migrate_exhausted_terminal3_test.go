@@ -116,7 +116,8 @@ func TestMigrationExhaustedSuspendsAndResumesInsteadOfTerminalCancelled(t *testi
 	if !fx.lg.has("MIGRATE-EXHAUSTED-SUSPEND") {
 		t.Fatalf("租约名额耗尽后应进入挂起而不是终局: logs=%v", fx.lg.snapshot())
 	}
-	if !fx.lg.has("MIGRATE-SAME-CAUSE-ALERT") {
+	// ALERT在SUSPEND日志后同步发出但跨goroutine可见性有竞态: 等事件不查瞬时态
+	if !fx.lg.waitFor(t, "MIGRATE-SAME-CAUSE-ALERT", 10*time.Second) {
 		t.Fatalf("同因耗尽应触发计数告警（threshold=1）: logs=%v", fx.lg.snapshot())
 	}
 	// Simulate loss of the control-plane snapshot after the source lease is

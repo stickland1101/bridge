@@ -1,9 +1,9 @@
 package flagaudit
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -21,10 +21,7 @@ func (r Registry) CleanupDue(date string) []Knob {
 		}
 	}
 	slices.SortFunc(due, func(a, b Knob) int {
-		if a.Deadline != b.Deadline {
-			return strings.Compare(a.Deadline, b.Deadline)
-		}
-		return strings.Compare(a.Name, b.Name)
+		return cmp.Or(cmp.Compare(a.Deadline, b.Deadline), cmp.Compare(a.Name, b.Name))
 	})
 	return due
 }

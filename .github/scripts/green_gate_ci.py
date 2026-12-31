@@ -120,7 +120,7 @@ def fail_context(out):
     for i, l in enumerate(lines):
         if not l.strip().startswith("--- FAIL"):
             continue
-        for prev in lines[max(0, i - 300):i]:
+        for prev in lines[i + 1:i + 40]:  # go test断言行在--- FAIL之后
             ps = prev.strip()
             if "_test.go:" in ps and ps not in ctx:
                 ctx.append(ps[:500])
@@ -130,7 +130,7 @@ def fail_context(out):
     return ctx[:80]
 
 def changed_pkgs(base):
-    r = run(f"git diff --name-only {base}...HEAD -- '*.go'", timeout=120, stage="changed-pkgs")
+    r = run(f"git diff --name-only --diff-filter=d {base}...HEAD -- '*.go'", timeout=120, stage="changed-pkgs")
     pkgs = sorted({"./" + str(Path(f).parent) for f in r["out"].splitlines() if f.endswith(".go")})
     return [p for p in pkgs if p != "./." and Path(p[2:]).is_dir()]  # 已删包目录不存在, gremlins 会 setup fail
 
@@ -150,8 +150,20 @@ def mutation_status(rc):
     return {0: "pass", 20: "skipped", 124: "timeout"}.get(rc, "fail")
 
 def changed_py_tests(base):
-    r = run(f"git diff --name-only {base}...HEAD -- ':(glob)**/test_*.py' ':(glob)**/*_test.py'")
-    return [f for f in r["out"].splitlines() if f.endswith(".py")]
+    r = run(f"git diff --name-only --diff-filter=d {base}...HEAD -- ':(glob)**/test_*.py' ':(glob)**/*_test.py'")
+    # diff含已删文件(run52799933838 scripts/trunk五测rc2): 只跑仍存在者
+    return [f for f in r["out"].splitlines()
+            if f.endswith(".py") and Path(f).exists()]
+
+def property_status(rc, out):
+    # go test -run Property ./...: 多数包无匹配测输出 [no tests to run],
+    # 任一包真跑 (ok 行无该标记) 即 pass; 全部无测才 skipped (pr354/tdd-rigor-4)
+    if rc != 0:
+        return "fail"
+    # ok 行以 [no tests to run] 结尾 = 该包无匹配测; 其余 ok = 真跑过
+    ran = any(l.startswith("ok") and not l.rstrip().endswith("[no tests to run]")
+              for l in (out or "").splitlines())
+    return "pass" if ran else "skipped"
 
 def _gate(status, r):
     return {"status": status, "rc": r["rc"], "out": r["out"][-2000:]}
@@ -265,26 +277,27 @@ def main_inner():
     build = run("go build ./...", timeout=600, stage="build"); cmds.append(build)
     # base 差分: worktree 跑同命令取基线
     # cand-first: vet/test/property 并行跑 cand, 有发现才补 base 差分
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=2) as ex:
         f = {k: ex.submit(run, *a) for k, a in {
             "cand_vet": ("go vet ./...", ".", 600, "vet-cand"),
-            "cand_test": ("go test ./...", ".", 600, "test-cand"),
             "prop": ("go test -run 'Property|Rapid|Gopter' -count=1 ./...", ".", 600, "property"),
         }.items()}
-        cand_vet, cand_test, prop = f["cand_vet"].result(), f["cand_test"].result(), f["prop"].result()
+        cand_vet, prop = f["cand_vet"].result(), f["prop"].result()
+    # acp-remote timing测忌三路并行负载: 全量test独占runner串行跑
+    cand_test = run("go test ./...", ".", 600, "test-cand")
     empty = {"out": "", "rc": 0, "cmd": "skipped-cand-clean", "dur_s": 0}
     base_vet = base_test = empty
-    if needs_base(vet_findings(cand_vet["out"])) or needs_base(test_fails(cand_test["out"])):
+    want_base = needs_base(vet_findings(cand_vet["out"])) or needs_base(test_fails(cand_test["out"]))
+    if want_base:
         run(f"git fetch -q origin {base} || true", timeout=300, stage="base-fetch")
-    run("git worktree remove --force /tmp/base-wt || true", timeout=120, stage="base-wt-clean")
-    w = run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
-    if w["rc"] != 0 or not os.path.isdir("/tmp/base-wt"):
-        print(f"[green-gate] base worktree failed rc={w['rc']} out={w['out'][-500:]}", flush=True)
-        return 1
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            fv = ex.submit(run, "go vet ./...", "/tmp/base-wt", 600, "vet-base")
-            ft = ex.submit(run, "go test ./...", "/tmp/base-wt", 600, "test-base")
-            base_vet, base_test = fv.result(), ft.result()
+        run("git worktree remove --force /tmp/base-wt || true", timeout=120, stage="base-wt-clean")
+        w = run(f"git worktree add -f /tmp/base-wt {base}", timeout=300, stage="base-worktree")
+        if w["rc"] != 0 or not os.path.isdir("/tmp/base-wt"):
+            print(f"[green-gate] base worktree failed rc={w['rc']} out={w['out'][-500:]}", flush=True)
+            return emit("error", [f"base worktree rc={w['rc']}"])
+        fv = run("go vet ./...", "/tmp/base-wt", 600, "vet-base")
+        ft = run("go test ./...", "/tmp/base-wt", 600, "test-base")
+        base_vet, base_test = fv, ft
     for _n,_c in (("cand_test",cand_test),("base_test",base_test),("property",prop)):
         _fl=fail_lines(_c["out"])
         if _fl: print(f"[green-gate] {_n} fail_lines={_fl}", flush=True)
@@ -292,8 +305,7 @@ def main_inner():
     vet_new = [f for f in vet_findings(cand_vet["out"]) if f not in vet_findings(base_vet["out"])]
     test_new = [f for f in test_fails(cand_test["out"]) if f not in test_fails(base_test["out"])]
     cmds.append(prop)
-    prop_status = "pass" if prop["rc"] == 0 and "no tests to run" not in prop["out"] else \
-                  ("skipped" if prop["rc"] == 0 else "fail")
+    prop_status = property_status(prop["rc"], prop["out"])
     py, sc, td = extra_gates(base, cmds)
     # 变异: gremlins 对改动包, 阈值门
     threshold = float(os.environ.get("MUTATION_THRESHOLD", "90"))

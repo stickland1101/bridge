@@ -12,6 +12,13 @@ type Entry struct {
 type Ledger struct{ Entries map[string]Entry }
 
 func (l Ledger) Verdict(name string, firstPass, retryPass bool, now time.Time) bool {
+	if firstPass {
+		return true
+	}
+	return retryPass && l.quarantined(name, now)
+}
+
+func (l Ledger) quarantined(name string, now time.Time) bool {
 	e, ok := l.Entries[name]
-	return firstPass || (retryPass && ok && now.Before(e.ExpiresAt))
+	return ok && now.Before(e.ExpiresAt)
 }
