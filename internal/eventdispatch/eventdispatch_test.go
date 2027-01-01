@@ -64,3 +64,25 @@ func TestBatchAutoFlushAndEdges(t *testing.T) {
 		t.Fatalf("predicate hit=%d want 1", hit)
 	}
 }
+
+func TestDirectAndBatchSameEvent(t *testing.T) {
+	d := New(-1)
+	var direct, batched int
+	d.Subscribe("t.", nil, func([]Event) { direct++ }, true)
+	d.Subscribe("t.", nil, func([]Event) { batched++ }, false)
+	got := d.Publish(Event{ID: "1", Topic: "t.x"})
+	if len(got) != 1 || direct != 1 || batched != 0 {
+		t.Fatalf("got=%v direct=%d batched=%d", got, direct, batched)
+	}
+	got = d.Flush()
+	if len(got) != 1 || got[0] != "1" || batched != 1 {
+		t.Fatalf("flush got=%v batched=%d", got, batched)
+	}
+	if got := d.Flush(); got != nil || batched != 1 {
+		t.Fatalf("second flush got=%v batched=%d", got, batched)
+	}
+	// Prefix mismatch queues nothing.
+	if got := d.Publish(Event{ID: "2", Topic: "u.x"}); len(got) != 0 || direct != 1 {
+		t.Fatalf("mismatch got=%v direct=%d", got, direct)
+	}
+}

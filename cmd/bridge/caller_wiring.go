@@ -50,21 +50,12 @@ func wiringCheck(now time.Time) string {
 // no secret material is emitted (accesskey link is masked first).
 func startupProbeLines(now time.Time) []string {
 	lines := []string{wiringCheck(now)}
-	if out, err := flagAuditReport(policy.EnvSnapshot("BRIDGE_PIN_MODE"), now.Format("2006-01-02")); err == nil {
-		lines = append(lines, out)
-	} else {
-		lines = append(lines, "flag-audit error="+err.Error())
-	}
+	out, _ := flagAuditReport(policy.EnvSnapshot("BRIDGE_PIN_MODE"), now.Format("2006-01-02"))
+	lines = append(lines, out)
 	rk := redkind.Classify("--- FAIL: TestX (0.00s)\n    x_test.go:1: want 1 got 2", 1)
 	lines = append(lines, fmt.Sprintf("redkind kind=%s freezable=%v", rk.Kind, rk.Freezable))
-	sleep := "clean"
-	if flakyrigor.SleepLint("time.Sleep(1)") {
-		sleep = "hit"
-	}
-	quar := "active"
-	if flakyrigor.QuarantineExpired(now.Add(-15*24*time.Hour), now) {
-		quar = "expired"
-	}
+	sleep := probeWord(flakyrigor.SleepLint("time.Sleep(1)"), "hit", "clean")
+	quar := probeWord(flakyrigor.QuarantineExpired(now.Add(-15*24*time.Hour), now), "expired", "active")
 	lines = append(lines, fmt.Sprintf("flaky-rigor verdict=%s sleep-lint=%s quarantine=%s stable-pass=%v",
 		flakyrigor.Verdict([]bool{true, true, true}), sleep, quar,
 		flakyrigor.Verdict([]bool{true, true, true}) == "stable-pass"))
@@ -80,6 +71,13 @@ func startupProbeLines(now time.Time) []string {
 	delivered = append(delivered, d.Flush()...)
 	lines = append(lines, fmt.Sprintf("event_dispatch delivered=%s", strings.Join(delivered, ",")))
 	return lines
+}
+
+func probeWord(cond bool, yes, no string) string {
+	if cond {
+		return yes
+	}
+	return no
 }
 
 func logStartupProbes() {

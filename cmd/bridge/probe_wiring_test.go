@@ -58,3 +58,9 @@ func TestStartupProbeLinesExactValues(t *testing.T) {
 }
 
 func TestLogStartupProbesRuns(t *testing.T) { logStartupProbes() }
+
+func TestProbeWord(t *testing.T) {
+	if probeWord(true, "hit", "clean") != "hit" || probeWord(false, "hit", "clean") != "clean" {
+		t.Fatal("probeWord mismatch")
+	}
+}
