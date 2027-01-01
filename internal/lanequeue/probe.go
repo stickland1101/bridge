@@ -44,7 +44,7 @@ func ProbeLine(legacy, unified []Ticket) string {
 		}
 	}
 	sort.Strings(driftIDs)
-	driftOK := missing == 0 && extra == 0 && stateDrift == 0
+	driftOK := len(driftIDs) == 0
 	primary := "legacy"
 	if driftOK && len(legacy) > 0 {
 		primary = "unified_preferred"
