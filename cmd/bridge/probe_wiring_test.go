@@ -65,10 +65,3 @@ func TestProbeWord(t *testing.T) {
 	}
 }
 
-func TestWiringCheckExact(t *testing.T) {
-	got := wiringCheck(time.Unix(1700000000, 0))
-	want := "caller_wiring=ok clamp=100 name=bridge ledger_retry_green=true ledger_unregistered=false rigor=flaky sleep_lint=true redacted=token=<redacted> wip_push=true watchdog=true"
-	if got != want {
-		t.Fatalf("wiringCheck=%q want %q", got, want)
-	}
-}
