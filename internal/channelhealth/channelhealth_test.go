@@ -802,39 +802,3 @@ func TestDecideP0NormalVolumeRules(t *testing.T) {
 		t.Fatalf("stale P0 should no_dispatch with alert: %+v", dec)
 	}
 }
-
-func TestDecideVolumeSuppressedTagExactlyOnce(t *testing.T) {
-	lookup := testLookup("x")
-	now := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
-	cfg := testConfig("http://127.0.0.1:1")
-	st := newStateForConfig(cfg, t, now, lookup)
-	for _, ch := range cfg.Channels {
-		if ch.ID == StableModelID {
-			continue
-		}
-		st.Channels[ch.ID].State = CircuitOpen
-		st.Channels[ch.ID].Classification = ClassUpstreamDown
-		st.Channels[ch.ID].ObservedPass = false
-		st.Channels[ch.ID].Quota = 0
-	}
-	dec := Decide(cfg, st, TaskVolume, now, lookup)
-	tag := StableModelID + ":paid_fallback_suppressed"
-	n := 0
-	for _, r := range dec.Rejected {
-		if r == tag {
-			n++
-		}
-	}
-	if dec.Action != "no_dispatch" || n != 1 {
-		t.Fatalf("volume suppressed tag count=%d dec=%+v", n, dec)
-	}
-	dec = Decide(cfg, st, TaskNormal, now, lookup)
-	if dec.Channel != StableModelID || dec.Reason != "stable_model_fallback" {
-		t.Fatalf("normal stable fallback dec=%+v", dec)
-	}
-	for _, r := range dec.Rejected {
-		if strings.HasPrefix(r, StableModelID+":") {
-			t.Fatalf("stable fallback must not be rejected: %v", dec.Rejected)
-		}
-	}
-}

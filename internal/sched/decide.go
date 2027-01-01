@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/stickland1101/bridge/internal/backendname"
-	"github.com/stickland1101/bridge/internal/kit"
 )
 
 // 决策结果。
@@ -869,7 +868,7 @@ func (s *decideState) affinity() (Decision, bool) {
 	}
 	if !staleRuntime {
 		switch {
-		case !found && req.ConfiguredBackends != nil && !kit.ContainsString(req.ConfiguredBackends, aff.Backend):
+		case !found && req.ConfiguredBackends != nil && !containsString(req.ConfiguredBackends, aff.Backend):
 			// 后端已从 backends.json 移除（ConfiguredBackends 为空也表示没有远端）：
 			// 记录失效，回默认选路。nil 表示调用方没提供配置，按“暂时离线”处理。
 			d.ForgetAffinity = true
@@ -1192,6 +1191,14 @@ func isAffinityKey(key string) bool {
 	return isSessionKey(key) || strings.HasPrefix(key, "cwd:")
 }
 
+func containsString(xs []string, want string) bool {
+	for _, x := range xs {
+		if x == want {
+			return true
+		}
+	}
+	return false
+}
 
 func countLiveLeases(lf *leasesFile) (local, adapters int) {
 	for _, l := range lf.Leases {
