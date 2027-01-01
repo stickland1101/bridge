@@ -30,7 +30,8 @@ func accesskeyProbeReport() (string, error) {
 	}{
 		{"validate", pool.Validate(key)},
 		{"keypool_drain", !issuedAfterDrain},
-		{"limit_rejected", !accesskey.CheckLimit(1, 1, 2) && accesskey.CheckLimit(0, 1, 2)},
+		{"limit_rejected", !accesskey.CheckLimit(1, 1, 2)},
+		{"limit_allowed_below", accesskey.CheckLimit(0, 1, 2)},
 		{"released", pool.Release(key)},
 	}
 	parts := []string{"accesskey", "ok=true", "masked_link=" + masked}
