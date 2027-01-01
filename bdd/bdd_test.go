@@ -31,9 +31,7 @@ type dashState struct {
 }
 
 func (s *dashState) dashReachable() error {
-	if os.Getenv("BDD_DASH_URL") == "" {
-		os.Setenv("BDD_DASH_URL", "https://dash.stickland.top/")
-	}
+	// 默认本地 fixture 形态 (page.html+api/state 拦截); BDD_DASH_URL 设置时直打生产真行
 	return nil
 }
 
