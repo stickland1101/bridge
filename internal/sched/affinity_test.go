@@ -473,3 +473,32 @@ func TestAffinityConcurrentPuts(t *testing.T) {
 		t.Fatalf("并发写丢失: got %d want %d", len(list), n)
 	}
 }
+
+func TestAffinityBackendRemovedVsOffline(t *testing.T) {
+	p := testPolicy()
+	m, _ := newTestManager(t, p, testUsage(800, 400, 0, 0))
+	putAffinity(t, m, Affinity{Key: "sid:gone", Agent: "pi", Backend: "gone"})
+	// Backend removed from config and no candidate: forget, do not queue.
+	d, err := m.Decide(Request{
+		Key: "sid:gone", Agent: "pi", RemoteCapable: true, Resume: true,
+		Candidates: remoteCands("agent"), ConfiguredBackends: []string{"agent"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.ForgetAffinity || d.Mode == DecisionQueue {
+		t.Fatalf("removed backend: forget=%v mode=%s reason=%s", d.ForgetAffinity, d.Mode, d.Reason)
+	}
+	// Still configured but offline: queue waiting for reconnect.
+	putAffinity(t, m, Affinity{Key: "sid:off", Agent: "pi", Backend: "off"})
+	d, err = m.Decide(Request{
+		Key: "sid:off", Agent: "pi", RemoteCapable: true, Resume: true,
+		Candidates: remoteCands("agent"), ConfiguredBackends: []string{"agent", "off"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Mode != DecisionQueue || d.Backend != "off" || d.ForgetAffinity {
+		t.Fatalf("offline backend: mode=%s backend=%s forget=%v reason=%s", d.Mode, d.Backend, d.ForgetAffinity, d.Reason)
+	}
+}

@@ -56,3 +56,5 @@ func TestStartupProbeLinesExactValues(t *testing.T) {
 		t.Errorf("2027-01-04 deletable want 5:\n%s", later)
 	}
 }
+
+func TestLogStartupProbesRuns(t *testing.T) { logStartupProbes() }

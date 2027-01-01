@@ -209,3 +209,18 @@ func contains(values []string, want string) bool {
 	}
 	return false
 }
+
+func TestParseUpdateToolLabelFallback(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{`{"update":{"sessionUpdate":"tool_call","title":"Read","kind":"read","name":"r"}}`, "Read"},
+		{`{"update":{"sessionUpdate":"tool_call","kind":"edit","name":"e"}}`, "edit"},
+		{`{"update":{"sessionUpdate":"tool_call_update","name":"bash"}}`, "bash"},
+		{`{"update":{"sessionUpdate":"tool_call"}}`, "tool"},
+	}
+	for _, c := range cases {
+		got := parseUpdate(json.RawMessage(c.raw))
+		if len(got) != 1 || got[0].ToolCall != c.want {
+			t.Fatalf("parseUpdate(%s)=%+v want ToolCall=%q", c.raw, got, c.want)
+		}
+	}
+}
