@@ -108,6 +108,9 @@ func cmdFlagAudit(args []string) {
 	if len(args) > 0 && args[0] == "event-dispatch" {
 		fmt.Println(eventDispatchProbeReport())
 	}
+	if len(args) > 0 && args[0] == "lanelledger-probe" {
+		fmt.Println(lanelledgerProbeReport(""))
+	}
 	if len(args) > 0 && args[0] == "dispatch-lanes-probe" {
 		fmt.Println(dispatchLanesProbeReport("", ""))
 	}
