@@ -105,6 +105,12 @@ func cmdFlagAudit(args []string) {
 	if len(args) > 0 && args[0] == "spawn-probe" {
 		fmt.Println(spawnProbeReport())
 	}
+	if len(args) > 0 && args[0] == "dispatch-lanes-probe" {
+		fmt.Println(dispatchLanesProbeReport("", ""))
+	}
+	if len(args) > 0 && args[0] == "shadow-exit-probe" {
+		fmt.Println(shadowExitProbeReport(time.Now()))
+	}
 	if len(args) > 0 && args[0] == "flaky-probe" {
 		fmt.Println(flakyProbeReport())
 	}

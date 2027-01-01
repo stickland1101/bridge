@@ -20,7 +20,25 @@ var Deleted = []string{
 	"sockpathguard",
 }
 
+// DeletedFiles lists individual files removed as proven dead inside a
+// package that otherwise stays alive (file-level guard, repo-relative
+// paths, sorted). They must not return.
+// bridgedb/queue_lite added 2027-01-01 (bridge-tdd-5 S1): pure decision
+// kernels whose header said "callers wire later"; full-repo symbol
+// search (QueueLite/PlanCutover/EnforceCircuit/PlanHandWrite) found
+// zero production references outside the file and its own test, a
+// duplicate queue set next to task-table truth. bridgedb itself stays.
+var DeletedFiles = []string{
+	"internal/bridgedb/queue_lite.go",
+	"internal/bridgedb/queue_lite_test.go",
+}
+
 // IsDeleted reports whether name is a removed dead package.
 func IsDeleted(name string) bool {
 	return slices.Contains(Deleted, name)
+}
+
+// IsDeletedFile reports whether path is a removed dead file.
+func IsDeletedFile(path string) bool {
+	return slices.Contains(DeletedFiles, path)
 }
