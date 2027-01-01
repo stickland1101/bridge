@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"io"
+	"os"
+	"strings"
 	"path/filepath"
 	"testing"
 
@@ -52,5 +55,51 @@ func TestDBOwnerFiveAndGateRunRecordWiring(t *testing.T) {
 	// Missing DB file: rc1, not fabricated ok.
 	if code := dbOwnerFive(filepath.Join(t.TempDir(), "nope.db"), false); code != 1 {
 		t.Fatalf("owner-five missing db code=%d want 1", code)
+	}
+}
+
+func captureStdout(t *testing.T, fn func() int) (string, int) {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	code := fn()
+	w.Close()
+	os.Stdout = old
+	b, _ := io.ReadAll(r)
+	return string(b), code
+}
+
+func TestDBOwnerFiveOutputLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridge.db")
+	st, err := bridgedb.Open(context.Background(), bridgedb.Options{Path: path, NoRegister: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	out, code := captureStdout(t, func() int { return dbOwnerFive(path, false) })
+	if code != 1 || !strings.Contains(out, "owner_five_ok=false") ||
+		!strings.Contains(out, "gate_runs owner=trunk-gate count=0") ||
+		!strings.Contains(out, "changes:missing") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+	out, code = captureStdout(t, func() int {
+		return dbGateRunRecord(path, []string{"-run-id", "rx", "-parent", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"-head", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"-tree", "cccccccccccccccccccccccccccccccccccccccc", "-verdict", "RED"}, false)
+	})
+	if code != 0 || !strings.Contains(out, "gate_run_recorded run_id=rx verdict=RED") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+	out, code = captureStdout(t, func() int { return dbOwnerFive(path, true) })
+	if code != 1 || !strings.Contains(out, `"owner_five_ok": false`) {
+		t.Fatalf("json code=%d out=%q", code, out)
+	}
+	// Positional arg rejected rc2.
+	if code := dbGateRunRecord(path, []string{"extra"}, false); code != 2 {
+		t.Fatalf("positional code=%d want 2", code)
 	}
 }
