@@ -508,3 +508,19 @@ func TestAffinityBackendRemovedVsOffline(t *testing.T) {
 		t.Fatalf("offline backend affinity must be retained, got %+v ok=%v", rec, ok)
 	}
 }
+
+func TestAffinityFoundCandidateNotInConfiguredList(t *testing.T) {
+	p := testPolicy()
+	m, _ := newTestManager(t, p, testUsage(800, 400, 0, 0))
+	putAffinity(t, m, Affinity{Key: "sid:found", Agent: "pi", Backend: "agent"})
+	d, err := m.Decide(Request{
+		Key: "sid:found", Agent: "pi", RemoteCapable: true, Resume: true,
+		Candidates: remoteCands("agent"), ConfiguredBackends: []string{"other"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Mode != DecisionRemote || d.Backend != "agent" || d.Reason != "affinity:remote" {
+		t.Fatalf("found candidate must win affinity: mode=%s backend=%s reason=%s", d.Mode, d.Backend, d.Reason)
+	}
+}
