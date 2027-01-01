@@ -101,3 +101,38 @@ func TestFlushSkipsDirectSubscriptions(t *testing.T) {
 		t.Fatalf("after flush direct=%d batched=%d", direct, batched)
 	}
 }
+
+func TestPublishTruthTable(t *testing.T) {
+	// direct-only, batch-only, predicate-only, prefix-only combinations
+	for _, c := range []struct {
+		name         string
+		prefix       string
+		pred         func(Event) bool
+		direct       bool
+		topic        string
+		wantDirect   int
+		wantBatched  int
+		wantReturned int
+	}{
+		{"direct match", "a.", nil, true, "a.x", 1, 0, 1},
+		{"direct mismatch", "a.", nil, true, "b.x", 0, 0, 0},
+		{"batch match", "a.", nil, false, "a.x", 0, 1, 1},
+		{"batch mismatch", "a.", nil, false, "b.x", 0, 0, 0},
+		{"pred reject", "a.", func(Event) bool { return false }, true, "a.x", 0, 0, 0},
+		{"pred accept", "a.", func(Event) bool { return true }, false, "a.x", 0, 1, 1},
+	} {
+		d := New(1)
+		direct, batched := 0, 0
+		d.Subscribe(c.prefix, c.pred, func([]Event) {
+			if c.direct {
+				direct++
+			} else {
+				batched++
+			}
+		}, c.direct)
+		got := d.Publish(Event{ID: "e", Topic: c.topic})
+		if direct != c.wantDirect || batched != c.wantBatched || len(got) != c.wantReturned {
+			t.Fatalf("%s direct=%d batched=%d returned=%v", c.name, direct, batched, got)
+		}
+	}
+}
