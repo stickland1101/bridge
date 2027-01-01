@@ -30,3 +30,29 @@ func TestStartupProbeLinesCoverProbeRows(t *testing.T) {
 		t.Errorf("secret-like key leaked in probe output:\n%s", out)
 	}
 }
+
+func TestStartupProbeLinesExactValues(t *testing.T) {
+	lines := startupProbeLines(time.Unix(1700000000, 0))
+	if len(lines) != 6 {
+		t.Fatalf("lines=%d want 6: %v", len(lines), lines)
+	}
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"flag-audit date=2023-11-14", "deletable=0",
+		"delete-candidate=5", "register-flag=6",
+		"redkind kind=assertion freezable=true",
+		"flaky-rigor verdict=stable-pass sleep-lint=hit quarantine=expired stable-pass=true",
+		"keypool_drain=acquired:true,after_drain:false",
+		"event_dispatch delivered=probe-1",
+		"masked_link=https://example.invalid/cb?key=abcd***6789",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing exact %q in:\n%s", want, joined)
+		}
+	}
+	// After gate date, delete-candidates become deletable.
+	later := strings.Join(startupProbeLines(time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)), "\n")
+	if !strings.Contains(later, "deletable=5") {
+		t.Errorf("2027-01-04 deletable want 5:\n%s", later)
+	}
+}

@@ -30,3 +30,37 @@ func TestDirectAndBatch(t *testing.T) {
 		t.Fatalf("direct=%v", direct)
 	}
 }
+
+func TestBatchAutoFlushAndEdges(t *testing.T) {
+	d := New(2)
+	var batches [][]string
+	d.Subscribe("x.", nil, func(evs []Event) {
+		var ids []string
+		for _, e := range evs {
+			ids = append(ids, e.ID)
+		}
+		batches = append(batches, ids)
+	}, false)
+	if got := d.Flush(); got != nil {
+		t.Fatalf("empty flush=%v want nil", got)
+	}
+	if got := d.Publish(Event{ID: "a", Topic: "x.1"}); len(got) != 0 {
+		t.Fatalf("first queued delivered=%v want none", got)
+	}
+	got := d.Publish(Event{ID: "b", Topic: "x.2"})
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("auto-flush delivered=%v want [a b]", got)
+	}
+	if len(batches) != 1 || len(batches[0]) != 2 {
+		t.Fatalf("batches=%v", batches)
+	}
+	// Default batch size and predicate rejection.
+	d2 := New(0)
+	hit := 0
+	d2.Subscribe("", func(e Event) bool { return e.Topic == "yes" }, func([]Event) { hit++ }, true)
+	d2.Publish(Event{ID: "n", Topic: "no"})
+	d2.Publish(Event{ID: "y", Topic: "yes"})
+	if hit != 1 {
+		t.Fatalf("predicate hit=%d want 1", hit)
+	}
+}
