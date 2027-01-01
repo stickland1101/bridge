@@ -59,9 +59,10 @@ func TestOwnerFiveReportFreshAllTables(t *testing.T) {
 	if len(rep.Tables) != 5 {
 		t.Fatalf("tables=%d want 5", len(rep.Tables))
 	}
-	for _, tb := range rep.Tables {
-		if tb.Count != 1 || tb.Owner == "" || tb.UpdatedUnix != now {
-			t.Fatalf("table=%+v want count1 owner updated=now", tb)
+	wantTables := []string{"changes", "trains", "train_changes", "gate_runs", "pipeline_events"}
+	for i, tb := range rep.Tables {
+		if tb.Table != wantTables[i] || tb.Count != 1 || tb.Owner == "" || tb.UpdatedUnix != now {
+			t.Fatalf("table=%+v want %s count1 owner updated=now", tb, wantTables[i])
 		}
 	}
 }
@@ -77,14 +78,13 @@ func TestOwnerFiveReportEmptyGateRunsMissing(t *testing.T) {
 	if rep.OK {
 		t.Fatalf("rep=%+v want not ok", rep)
 	}
-	found := false
-	for _, f := range rep.Failures {
-		if f == "gate_runs:missing" {
-			found = true
-		}
+	if len(rep.Failures) != 1 || rep.Failures[0] != "gate_runs:missing" {
+		t.Fatalf("failures=%v want exactly [gate_runs:missing]", rep.Failures)
 	}
-	if !found {
-		t.Fatalf("failures=%v want gate_runs:missing", rep.Failures)
+	for _, tb := range rep.Tables {
+		if tb.Table == "gate_runs" && (tb.Count != 0 || tb.UpdatedUnix != 0) {
+			t.Fatalf("gate_runs stat=%+v want count0 updated0", tb)
+		}
 	}
 }
 
@@ -99,13 +99,7 @@ func TestOwnerFiveReportStalePipelineEvents(t *testing.T) {
 	if rep.OK {
 		t.Fatalf("rep=%+v want not ok", rep)
 	}
-	found := false
-	for _, f := range rep.Failures {
-		if f == "pipeline_events:stale" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("failures=%v want pipeline_events:stale", rep.Failures)
+	if len(rep.Failures) != 1 || rep.Failures[0] != "pipeline_events:stale" {
+		t.Fatalf("failures=%v want exactly [pipeline_events:stale]", rep.Failures)
 	}
 }
