@@ -26,6 +26,11 @@ func newFakeWatchSocket(t *testing.T, initialExp, renewedExp, maxExp time.Time, 
 	t.Helper()
 	var renews atomic.Int64
 	mux := http.NewServeMux()
+	// Real broker admin handler serves /healthz (server.go AdminHandler);
+	// cred-lease waitAdminSock gates bootstrap on it (plan-220774ea).
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
 	mux.HandleFunc("/v1/lease/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"token": "cbt_bootstrap_test", "id": "cap-watch", "lease": "lease-cli",
