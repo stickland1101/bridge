@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""BDD 外环漂移三查 + scenario_count 防假绿红测 (2027-01-01 路3).
+S2 boundary: 0 场景判 fail; S3 error: undefined 红/孤儿打回; S5 regression: 绿蓝期 .feature 只读.
+"""
+import json, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+import green_gate_ci as g
+
+FEATURE = """Feature: dash 概览呈现
+  Scenario: dash 概览无残留
+    Given dash 概览页可达
+    When Playwright 打开 dash 概览并截图
+    Then 渲染文本不含 "Error" 残留
+"""
+STEPS_GO = '''package bdd
+func InitializeScenario(ctx *godog.ScenarioContext) {
+	ctx.Step(`^dash 概览页可达$`, s.dashReachable)
+	ctx.Step(`^Playwright 打开 dash 概览并截图$`, s.openDashWithPlaywright)
+	ctx.Step(`^渲染文本不含 "Error" 残留$`, s.noErrorResidue)
+}
+'''
+
+def _tree(feature=FEATURE, steps=STEPS_GO):
+    d = Path(tempfile.mkdtemp())
+    (d / "bdd" / "features").mkdir(parents=True)
+    (d / "bdd" / "features" / "dash_overview.feature").write_text(feature)
+    (d / "bdd" / "bdd_test.go").write_text(steps)
+    return d
+
+def test_drift_clean():
+    d = _tree()
+    assert g.bdd_drift_check(str(d)) == [], g.bdd_drift_check(str(d))
+
+def test_undefined_step_red():
+    d = _tree(feature=FEATURE + '    And 未定义的步骤\n')
+    fails = g.bdd_drift_check(str(d))
+    assert any("undefined" in f for f in fails), fails
+
+def test_orphan_step_rejected():
+    d = _tree(steps=STEPS_GO.replace("}", '\tctx.Step(`^孤儿步骤$`, s.orphan)\n}', 1))
+    fails = g.bdd_drift_check(str(d))
+    assert any("orphan" in f for f in fails), fails
+
+def test_feature_hash_stable_and_sensitive():
+    d = _tree()
+    h1 = g.bdd_feature_hash(str(d))
+    assert h1 == g.bdd_feature_hash(str(d)) and len(h1) == 64
+    (d / "bdd" / "features" / "dash_overview.feature").write_text(FEATURE + "# drift\n")
+    assert g.bdd_feature_hash(str(d)) != h1
+
+def test_feature_readonly_in_green_blue():
+    d = _tree()
+    fails = g.bdd_drift_check(str(d), changed_features=["bdd/features/dash_overview.feature"], phase="green")
+    assert any("readonly" in f for f in fails), fails
+    assert g.bdd_drift_check(str(d), changed_features=["bdd/features/dash_overview.feature"], phase="red") == []
+
+def test_scenario_count_zero_is_fail():
+    d = Path(tempfile.mkdtemp())
+    p = d / "cucumber.json"
+    p.write_text("[]")
+    assert g.bdd_scenario_count(str(p)) == 0
+    assert g.bdd_count_verdict(0) == "fail"  # 0 场景假绿封死
+    p.write_text(json.dumps([{"name": "f", "elements": [{"name": "s1", "type": "scenario"}]}]))
+    assert g.bdd_scenario_count(str(p)) == 1
+    assert g.bdd_count_verdict(1) == "pass"
+
+if __name__ == "__main__":
+    for name, fn in sorted(dict(globals()).items()):
+        if name.startswith("test_"):
+            fn(); print(f"ok {name}")
+    print("all bdd_gate tests pass")
