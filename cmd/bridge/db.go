@@ -112,6 +112,15 @@ func cmdDB(args []string) {
 		}
 	case "health":
 		dbHealth(*dbPath, *jsonOut)
+	case "owner-five":
+		if code := dbOwnerFive(*dbPath, *jsonOut); code != 0 {
+			os.Exit(code)
+		}
+	case "gate-run-record":
+		if code := dbGateRunRecord(*dbPath, rest, *jsonOut); code != 0 {
+			os.Exit(code)
+		}
+		rest = nil
 	case "supply":
 		dbSupply(*dbPath, *jsonOut, *supplyMaxAge)
 	case "sched-telemetry":
@@ -242,14 +251,14 @@ func cmdDB(args []string) {
 		dbUsage(os.Stderr)
 		os.Exit(2)
 	}
-	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "backup" && sub != "prune-backups" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "import-dash" && sub != "collect-dash" && sub != "supply" && sub != "sched-telemetry" && sub != "cred-events" && sub != "cred-denials" && sub != "cred-traffic" && sub != "relay-bytes" && sub != "prune-cred-events" && sub != "prune-events" && sub != "prune-relay-agents" && sub != "prune-lane-events" && sub != "prune-lane-inbox" && sub != "prune-telemetry-history" && sub != "checkpoint-wal" && sub != "deploy-canary-record" && sub != "deploy-canary-list" {
+	if len(rest) > 0 && sub != "health" && sub != "migrate" && sub != "backup" && sub != "prune-backups" && sub != "import-laneq" && sub != "import-relay" && sub != "import-provider-status" && sub != "import-dash" && sub != "collect-dash" && sub != "supply" && sub != "sched-telemetry" && sub != "cred-events" && sub != "cred-denials" && sub != "cred-traffic" && sub != "relay-bytes" && sub != "prune-cred-events" && sub != "prune-events" && sub != "prune-relay-agents" && sub != "prune-lane-events" && sub != "prune-lane-inbox" && sub != "prune-telemetry-history" && sub != "checkpoint-wal" && sub != "deploy-canary-record" && sub != "deploy-canary-list" && sub != "owner-five" && sub != "gate-run-record" {
 		fmt.Fprintf(os.Stderr, "db %s 不接受位置参数: %s\n", sub, strings.Join(rest, " "))
 		os.Exit(2)
 	}
 }
 
 func dbUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: bridge db <serve|health|migrate|backup|prune-backups|import-laneq|import-relay|import-provider-status|import-dash|collect-dash|supply|sched-telemetry|cred-events|cred-denials|cred-traffic|relay-bytes|prune-cred-events|prune-events|prune-relay-agents|prune-lane-events|prune-lane-inbox|prune-telemetry-history|checkpoint-wal|deploy-canary-record|deploy-canary-list|executor-heartbeat|executor-heartbeat-list> [flags]
+	fmt.Fprint(w, `用法: bridge db <serve|health|migrate|backup|prune-backups|import-laneq|import-relay|import-provider-status|import-dash|collect-dash|supply|sched-telemetry|cred-events|cred-denials|cred-traffic|relay-bytes|prune-cred-events|prune-events|prune-relay-agents|prune-lane-events|prune-lane-inbox|prune-telemetry-history|checkpoint-wal|deploy-canary-record|deploy-canary-list|executor-heartbeat|executor-heartbeat-list|owner-five|gate-run-record> [flags]
 
 serve                  [-db PATH] -socket PATH      前台运行单写者；v1 只接收 relay 状态镜像
 health                 [-db PATH] [-json]           SQLite 只读检查；不创建主 DB、不迁移
@@ -298,6 +307,9 @@ prune-relay-agents     [-db PATH] [-max-age-minutes N] [-dry-run] [-json]
                        relay_agents 显式过期清理：按 last_seen_at 删除超龄行（默认 5 分钟），缺失 DB=空态不建库
 deploy-canary-record   [-socket PATH] [-db PATH] -file PATH [-json]
                        经 state-owner socket（未配置时 fslock 直接写）记录部署 canary：四项判定/回滚/告警
+owner-five             [-db PATH] [-json]           Owner五表探针: changes/trains/train_changes/gate_runs/pipeline_events 计数+新鲜度判 owner_five_ok
+gate-run-record        [-db PATH] -run-id ID -parent SHA -head SHA -tree HASH -verdict GREEN|RED|UNKNOWN [-repo bridge] [-train-id ID] [-runner trunk-gate] [-json]
+                       组合门运行落 gate_runs 不可变证据行
 deploy-canary-list     [-socket PATH] [-db PATH] [-limit N] [-json]
                        查询部署 canary 结果（默认最新 20，最多 200）
 
