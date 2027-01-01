@@ -43,7 +43,7 @@ func TestStartupProbeLinesExactValues(t *testing.T) {
 		"redkind kind=assertion freezable=true",
 		"flaky-rigor verdict=stable-pass sleep-lint=hit quarantine=expired stable-pass=true",
 		"keypool_drain=acquired:true,after_drain:false",
-		"event_dispatch delivered=probe-1",
+		"event_dispatch delivered=[1]",
 		"masked_link=https://example.invalid/cb?key=abcd***6789",
 	} {
 		if !strings.Contains(joined, want) {

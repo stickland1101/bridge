@@ -89,9 +89,9 @@ func startupProbeLines(now time.Time) []string {
 		accesskey.MaskLink("https://example.invalid/cb?key=abcdefghijklmnopqrstuvwxyz0123456789"), acquired, afterDrain))
 	d := eventdispatch.New(2)
 	d.Subscribe("probe.", nil, func([]eventdispatch.Event) {}, false)
-	delivered := d.Publish(eventdispatch.Event{ID: "probe-1", Topic: "probe.startup"})
+	delivered := d.Publish(eventdispatch.Event{ID: 1, Topic: "probe.startup"})
 	delivered = append(delivered, d.Flush()...)
-	lines = append(lines, fmt.Sprintf("event_dispatch delivered=%s", strings.Join(delivered, ",")))
+	lines = append(lines, fmt.Sprintf("event_dispatch delivered=%v", delivered))
 	return lines
 }
 

@@ -29,8 +29,10 @@ var Deleted = []string{
 // zero production references outside the file and its own test, a
 // duplicate queue set next to task-table truth. bridgedb itself stays.
 var DeletedFiles = []string{
+	"event_dispatch.py",
 	"internal/bridgedb/queue_lite.go",
 	"internal/bridgedb/queue_lite_test.go",
+	"test_event_dispatch.py",
 }
 
 // IsDeleted reports whether name is a removed dead package.
