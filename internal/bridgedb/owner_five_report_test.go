@@ -138,3 +138,29 @@ func TestOwnerFiveReportNowZeroAndFuture(t *testing.T) {
 		t.Fatalf("past edge rep=%+v want 5 stale", rep)
 	}
 }
+
+func TestOwnerFiveStatHelper(t *testing.T) {
+	e := TableOwner{Table: "gate_runs", Owner: "trunk-gate"}
+	now := int64(1_700_000_000)
+	ms := now * 1000
+	st, probe, present := ownerFiveStat(e, 3, &ms, now)
+	if !present || st.Count != 3 || st.UpdatedUnix != now || st.Owner != "trunk-gate" ||
+		probe.DeadlineUnix != now+86400 || probe.UpdatedUnix != now || probe.Handle != "gate_runs:count=3" {
+		t.Fatalf("st=%+v probe=%+v present=%v", st, probe, present)
+	}
+	if _, _, present := ownerFiveStat(e, 0, &ms, now); present {
+		t.Fatal("zero count must be absent")
+	}
+	if _, _, present := ownerFiveStat(e, 3, nil, now); present {
+		t.Fatal("nil max must be absent")
+	}
+	if _, _, present := ownerFiveStat(e, -1, &ms, now); present {
+		t.Fatal("negative count must be absent")
+	}
+	// Sub-second ms truncates to seconds.
+	ms2 := now*1000 + 999
+	st, _, _ = ownerFiveStat(e, 1, &ms2, now)
+	if st.UpdatedUnix != now {
+		t.Fatalf("updated=%d want %d", st.UpdatedUnix, now)
+	}
+}
