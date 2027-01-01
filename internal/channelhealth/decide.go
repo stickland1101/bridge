@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/stickland1101/bridge/internal/kit"
 )
 
 // Decision is the routing recommendation for one task class. It is pure
@@ -187,7 +189,7 @@ func Decide(cfg *Config, st *StateFile, class TaskClass, now time.Time, lookup f
 	// configured binding). If STABLE_MODEL was already in the chain it was
 	// evaluated above; do not evaluate it twice.
 	if selected == nil && class != TaskVolume {
-		if stableCh, ok := byID[StableModelID]; ok && !IsForbiddenChannel(stableCh) && !containsString(expanded, StableModelID) {
+		if stableCh, ok := byID[StableModelID]; ok && !IsForbiddenChannel(stableCh) && !kit.ContainsString(expanded, StableModelID) {
 			cst := st.Channels[StableModelID]
 			if healthy, why := HealthyForDecision(stableCh, cst, cfg, now, lookup); healthy {
 				chCopy := stableCh
@@ -207,7 +209,7 @@ func Decide(cfg *Config, st *StateFile, class TaskClass, now time.Time, lookup f
 				if paidOrStable(ch) {
 					suppressedPaid = true
 					tag := ch.ID + ":paid_fallback_suppressed"
-					if !containsString(dec.Rejected, tag) {
+					if !kit.ContainsString(dec.Rejected, tag) {
 						dec.Rejected = append(dec.Rejected, tag)
 					}
 				}
@@ -281,7 +283,7 @@ func Decide(cfg *Config, st *StateFile, class TaskClass, now time.Time, lookup f
 	return dec
 }
 
-func containsString(list []string, want string) bool {
+func kit.ContainsString(list []string, want string) bool {
 	for _, s := range list {
 		if s == want {
 			return true
