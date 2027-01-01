@@ -23,19 +23,30 @@ func ProbeLine(lanes []Lane) string {
 			mapped++
 			continue
 		}
-		switch CanonicalState(lane.State) {
-		case StateQueued, StateDispatching, StateRunning, StateStalled, StateBlocked:
+		if isActiveState(lane.State) {
 			unmapped = append(unmapped, lane.LaneID)
 		}
 	}
-	ids := "-"
-	if len(unmapped) > 0 {
-		ids = strings.Join(unmapped, ",")
-		if len(unmapped) > 10 {
-			ids = strings.Join(unmapped[:10], ",") + fmt.Sprintf(",+%d", len(unmapped)-10)
-		}
-	}
+	ids := capProbeIDs(unmapped)
 	return fmt.Sprintf(
 		"lanelledger-probe lanes=%d mapped=%d unmapped_active=%d unmapped_ids=%s drift_ok=%v derived_views=plan_reconcile,tasks_projection",
 		len(lanes), mapped, len(unmapped), ids, len(unmapped) == 0)
+}
+
+func isActiveState(state string) bool {
+	switch CanonicalState(state) {
+	case StateQueued, StateDispatching, StateRunning, StateStalled, StateBlocked:
+		return true
+	}
+	return false
+}
+
+func capProbeIDs(ids []string) string {
+	if len(ids) == 0 {
+		return "-"
+	}
+	if len(ids) > 10 {
+		return strings.Join(ids[:10], ",") + fmt.Sprintf(",+%d", len(ids)-10)
+	}
+	return strings.Join(ids, ",")
 }
