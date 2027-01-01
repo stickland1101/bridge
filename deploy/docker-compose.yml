@@ -1,0 +1,47 @@
+# plan-220774ea: broker + cred-lease 最小部署（真镜像/真入口）。
+# 镜像 bridge-control 内含 /usr/local/bin/cred-broker 与 cred-lease
+# （deploy/docker/Dockerfile control stage）；部署时 BRIDGE_CONTROL_IMAGE
+# 钉 digest。生产全量栈见 deploy/docker/compose.control.yml。
+services:
+  broker:
+    image: "${BRIDGE_CONTROL_IMAGE:-ghcr.io/cozzy1141/bridge-control:latest}"
+    entrypoint: ["/usr/local/bin/cred-broker"]
+    command:
+      - -config
+      - /home/bridge/.config/bridge/cred-broker.json
+      - -admin-socket
+      - /run/broker/admin.sock
+      - -state-dir
+      - /home/bridge/.local/state/bridge/cred-broker
+    volumes:
+      - broker-run:/run/broker
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:ro
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/broker/admin.sock && curl -fsS http://127.0.0.1:18996/healthz"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+      start_period: 1s
+  cred-lease:
+    image: "${BRIDGE_CONTROL_IMAGE:-ghcr.io/cozzy1141/bridge-control:latest}"
+    entrypoint: ["/usr/local/bin/cred-lease"]
+    command: ["watch"]
+    environment:
+      BRIDGE_CRED_LEASE_BOOTSTRAP: "on"
+      BRIDGE_CRED_CAPABILITY_ONLY: "on"
+      BRIDGE_CRED_ADMIN_SOCKET: /run/broker/admin.sock
+      BRIDGE_CRED_ADMIN_WAIT_S: "30"
+      BRIDGE_CRED_URL: "http://127.0.0.1:18996"
+      BRIDGE_CRED_LEASE_SPEC: /home/bridge/.config/bridge/cred-lease.json
+      BRIDGE_CRED_LEASE_ENV_FILE: /home/bridge/.local/state/bridge/cred-broker/lane.env
+      BRIDGE_CRED_LEASE_TOKEN_FILE: /home/bridge/.local/state/bridge/cred-broker/lease.token
+    volumes:
+      - broker-run:/run/broker
+      - /home/collin/.config/bridge:/home/bridge/.config/bridge:ro
+      - /home/collin/.local/state/bridge:/home/bridge/.local/state/bridge:rw
+    depends_on:
+      broker:
+        condition: service_healthy
+volumes:
+  broker-run:

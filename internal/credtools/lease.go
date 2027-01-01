@@ -33,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -177,6 +178,24 @@ func RunLease(ctx context.Context, args []string, getenv func(string) string, st
 	}
 }
 
+// waitAdminSock is the deploy-race gate (plan-220774ea): bounded wait for
+// broker admin.sock HTTP readiness before first bootstrap attempt; no fixed
+// sleep. Success logs the persistent true-row keywords.
+func waitAdminSock(ctx context.Context, sock string, getenv func(string) string, stdout io.Writer) error {
+	waitS := 30
+	if v := strings.TrimSpace(getenv("BRIDGE_CRED_ADMIN_WAIT_S")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			waitS = n
+		}
+	}
+	start := time.Now()
+	if err := credbroker.WaitAdminSockReady(ctx, sock, time.Duration(waitS)*time.Second); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "broker_admin_sock_ready sock=%s waited_s=%.3f deploy_race_ok=true\n", sock, time.Since(start).Seconds())
+	return nil
+}
+
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: cred-lease <bootstrap|watch|renew|end> [flags]
 
@@ -286,6 +305,10 @@ func cmdBootstrap(ctx context.Context, args []string, socket string, watch bool,
 	if err != nil {
 		fmt.Fprintf(stderr, "cred-lease: %v\n", err)
 		return 2
+	}
+	if werr := waitAdminSock(ctx, *sock, getenv, stdout); werr != nil {
+		fmt.Fprintf(stderr, "cred-lease: deploy_race_ok=false broker_admin_sock_not_ready sock=%s: %v\n", *sock, werr)
+		return 1
 	}
 	client, err := credbroker.NewLeaseClient(*sock)
 	if err != nil {
