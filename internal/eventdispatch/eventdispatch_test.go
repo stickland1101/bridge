@@ -86,3 +86,18 @@ func TestDirectAndBatchSameEvent(t *testing.T) {
 		t.Fatalf("mismatch got=%v direct=%d", got, direct)
 	}
 }
+
+func TestFlushSkipsDirectSubscriptions(t *testing.T) {
+	d := New(10)
+	direct, batched := 0, 0
+	d.Subscribe("t.", nil, func([]Event) { direct++ }, true)
+	d.Subscribe("t.", nil, func([]Event) { batched++ }, false)
+	d.Publish(Event{ID: "1", Topic: "t.x"})
+	if direct != 1 || batched != 0 {
+		t.Fatalf("before flush direct=%d batched=%d", direct, batched)
+	}
+	d.Flush()
+	if direct != 1 || batched != 1 {
+		t.Fatalf("after flush direct=%d batched=%d", direct, batched)
+	}
+}
