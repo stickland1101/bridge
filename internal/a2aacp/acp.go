@@ -651,11 +651,3 @@ func promptText(req a2aserver.TurnRequest) string {
 	return strings.Join(parts, "\n")
 }
 
-func kit.FirstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}

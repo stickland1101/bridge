@@ -283,11 +283,3 @@ func Decide(cfg *Config, st *StateFile, class TaskClass, now time.Time, lookup f
 	return dec
 }
 
-func kit.ContainsString(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-	return false
-}
