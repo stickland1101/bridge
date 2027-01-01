@@ -51,14 +51,9 @@ func (s *Store) OwnerFiveReport(ctx context.Context, nowUnix int64) (OwnerFiveRe
 		if err := s.db.QueryRowContext(ctx, q).Scan(&count, &maxMS); err != nil {
 			return OwnerFiveReportResult{}, fmt.Errorf("bridgedb: owner-five %s: %w", e.Table, err)
 		}
-		st := OwnerFiveTableStat{Table: e.Table, Owner: e.Owner, Count: count}
-		if count > 0 && maxMS != nil {
-			st.UpdatedUnix = *maxMS / 1000
-			probes[e.Table] = OwnerFiveProbe{
-				DeadlineUnix: nowUnix + 86400,
-				UpdatedUnix:  st.UpdatedUnix,
-				Handle:       fmt.Sprintf("%s:count=%d", e.Table, count),
-			}
+		st, probe, present := ownerFiveStat(e, count, maxMS, nowUnix)
+		if present {
+			probes[e.Table] = probe
 		}
 		stats = append(stats, st)
 	}
@@ -68,4 +63,19 @@ func (s *Store) OwnerFiveReport(ctx context.Context, nowUnix int64) (OwnerFiveRe
 		failures = []string{}
 	}
 	return OwnerFiveReportResult{OK: res.OK, Failures: failures, Tables: stats}, nil
+}
+
+// ownerFiveStat builds one table stat and, when rows exist, its probe.
+// Empty tables are absent (missing), never a fabricated zero probe.
+func ownerFiveStat(e TableOwner, count int64, maxMS *int64, nowUnix int64) (OwnerFiveTableStat, OwnerFiveProbe, bool) {
+	st := OwnerFiveTableStat{Table: e.Table, Owner: e.Owner, Count: count}
+	if count <= 0 || maxMS == nil {
+		return st, OwnerFiveProbe{}, false
+	}
+	st.UpdatedUnix = *maxMS / 1000
+	return st, OwnerFiveProbe{
+		DeadlineUnix: nowUnix + 86400,
+		UpdatedUnix:  st.UpdatedUnix,
+		Handle:       fmt.Sprintf("%s:count=%d", e.Table, count),
+	}, true
 }
