@@ -25,3 +25,22 @@ func TestDeletedAbsent(t *testing.T) {
 		t.Fatal("frame wrongly listed")
 	}
 }
+
+func TestDeletedFilesAbsent(t *testing.T) {
+	if !slices.IsSorted(DeletedFiles) {
+		t.Fatal("DeletedFiles not sorted")
+	}
+	seen := map[string]bool{}
+	for _, f := range DeletedFiles {
+		if seen[f] || !IsDeletedFile(f) {
+			t.Fatalf("dup or IsDeletedFile false: %s", f)
+		}
+		seen[f] = true
+		if _, err := os.Stat(filepath.Join("..", "..", filepath.FromSlash(f))); !os.IsNotExist(err) {
+			t.Fatalf("dead file returned: %s", f)
+		}
+	}
+	if IsDeletedFile("internal/bridgedb/store.go") {
+		t.Fatal("live bridgedb file wrongly listed")
+	}
+}

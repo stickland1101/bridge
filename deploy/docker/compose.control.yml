@@ -495,7 +495,8 @@ services:
     entrypoint: ["/usr/local/bin/cred-broker"]
     command: ["-config", "/home/bridge/.config/bridge/cred-broker.json"]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18996/healthz"]
+      # plan-220774ea: admin.sock 就绪才算 healthy
+      test: ["CMD-SHELL", "test -S /home/bridge/.local/state/bridge/cred-broker/admin.sock && curl -fsS http://127.0.0.1:18996/healthz"]
       interval: 15s
       timeout: 3s
       retries: 3

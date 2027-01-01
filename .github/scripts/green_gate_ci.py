@@ -132,7 +132,9 @@ def fail_context(out):
 def changed_pkgs(base):
     r = run(f"git diff --name-only --diff-filter=d {base}...HEAD -- '*.go'", timeout=120, stage="changed-pkgs")
     pkgs = sorted({"./" + str(Path(f).parent) for f in r["out"].splitlines() if f.endswith(".go")})
-    return [p for p in pkgs if p != "./." and Path(p[2:]).is_dir()]  # 已删包目录不存在, gremlins 会 setup fail
+    # 已删包目录不存在 / 纯测试包 (bdd 外环) 无 non-test .go: gremlins coverage setup fail, 排除
+    return [p for p in pkgs if p != "./." and Path(p[2:]).is_dir()
+            and any(not f.name.endswith("_test.go") for f in Path(p[2:]).glob("*.go"))]
 
 def mutation_cmd(base, threshold, explicit_pkgs, changed_pkgs_list=None):
     # 默认 --diff 只变异 diff 触及行 (整包 gremlins PR#148 timeout900); 显式 MUTATION_PKGS 按包整包跑
@@ -154,6 +156,16 @@ def changed_py_tests(base):
     # diff含已删文件(run52799933838 scripts/trunk五测rc2): 只跑仍存在者
     return [f for f in r["out"].splitlines()
             if f.endswith(".py") and Path(f).exists()]
+
+def property_status(rc, out):
+    # go test -run Property ./...: 多数包无匹配测输出 [no tests to run],
+    # 任一包真跑 (ok 行无该标记) 即 pass; 全部无测才 skipped (pr354/tdd-rigor-4)
+    if rc != 0:
+        return "fail"
+    # ok 行以 [no tests to run] 结尾 = 该包无匹配测; 其余 ok = 真跑过
+    ran = any(l.startswith("ok") and not l.rstrip().endswith("[no tests to run]")
+              for l in (out or "").splitlines())
+    return "pass" if ran else "skipped"
 
 def _gate(status, r):
     return {"status": status, "rc": r["rc"], "out": r["out"][-2000:]}
@@ -207,7 +219,95 @@ def _wiring():
     """caller 接线声明 (validator R5 口径 env.wiring.caller_refs), 单一真相."""
     return {"caller_refs": [
         ".github/scripts/green_gate_ci.py trunk_drills_gate() in main, ci-envelope trunk_gate_11",
-        ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all"]}
+        ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all",
+        ".github/scripts/green_gate_ci.py bdd_gate() in extra_gates, ci-envelope bdd{feature_hash,scenario_count,scenarios}"]}
+
+
+# --- BDD 外环 (2027-01-01 路3): godog Strict + cucumber JSON + 漂移三查 ---
+def bdd_feature_files(root="."):
+    return sorted(str(f) for f in Path(root, "bdd", "features").glob("*.feature"))
+
+def bdd_feature_hash(root="."):
+    """feature 入 then_hash: 全部 .feature 内容 sha256, 绿蓝期只读靠此锚."""
+    import hashlib
+    h = hashlib.sha256()
+    for f in bdd_feature_files(root):
+        h.update(Path(f).read_bytes())
+    return h.hexdigest()
+
+def _bdd_feature_steps(root="."):
+    steps = []
+    for f in bdd_feature_files(root):
+        for line in Path(f).read_text().splitlines():
+            m = re.match(r"\s*(?:Given|When|Then|And|But)\s+(.*\S)\s*$", line)
+            if m:
+                steps.append(m.group(1))
+    return steps
+
+def _bdd_step_patterns(root="."):
+    pats = []
+    for go in sorted(Path(root, "bdd").glob("*_test.go")):
+        pats += re.findall(r"ctx\.Step\(`([^`]+)`", go.read_text())
+    return pats
+
+def bdd_drift_check(root=".", changed_features=None, phase=None):
+    """漂移三查: undefined step 红 / 孤儿 step 打回 / .feature 绿蓝期只读."""
+    fails = []
+    steps, pats = _bdd_feature_steps(root), _bdd_step_patterns(root)
+    for st in steps:
+        if not any(re.match(p, st) for p in pats):
+            fails.append(f"bdd undefined step: {st}")
+    for p in pats:
+        if not any(re.match(p, st) for st in steps):
+            fails.append(f"bdd orphan step definition: {p}")
+    if phase in ("green", "blue") and changed_features:
+        fails.append(f"bdd feature readonly in {phase} phase, changed: {changed_features}")
+    return fails
+
+def bdd_scenario_count(cucumber_json):
+    try:
+        data = json.loads(Path(cucumber_json).read_text())
+    except Exception:
+        return 0
+    return sum(1 for feat in data for el in feat.get("elements", [])
+               if el.get("type") == "scenario")
+
+def bdd_count_verdict(count):
+    return "pass" if count and count > 0 else "fail"  # 0 场景假绿封死
+
+
+def _bdd_scenarios(cucumber_json):
+    """cucumber JSON -> [{name,status}] 场景清单 (envelope bdd.scenarios)."""
+    try:
+        data = json.loads(Path(cucumber_json).read_text())
+    except Exception:
+        return []
+    return [{"name": el.get("name"),
+             "status": "passed" if all(s.get("result", {}).get("status") == "passed"
+                                        for s in el.get("steps", [])) else "failed"}
+            for feat in data for el in feat.get("elements", [])
+            if el.get("type") == "scenario"]
+
+def bdd_gate(base):
+    """caller: 漂移三查 + godog 真跑 (Playwright dash 场景) + cucumber JSON 计数."""
+    if not Path("bdd/features").is_dir():
+        return {"status": "absent", "rc": 0, "scenario_count": None}
+    changed = run(f"git diff --name-only {base}...HEAD -- 'bdd/features/*.feature'")["out"].splitlines()
+    drift = bdd_drift_check(".", changed_features=changed,
+                            phase=os.environ.get("BDD_PHASE") or None)
+    r = run("go test -tags bdd ./bdd -run TestBDD -count=1", timeout=600, stage="bdd-godog")
+    count = bdd_scenario_count("bdd-artifacts/cucumber.json")
+    scenarios = _bdd_scenarios("bdd-artifacts/cucumber.json")
+    ok = not drift and r["rc"] == 0 and bdd_count_verdict(count) == "pass"
+    gate = {"status": "pass" if ok else "fail", "rc": 0 if ok else 1,
+            "feature_hash": bdd_feature_hash("."), "scenario_count": count,
+            "scenarios": scenarios, "drift": drift,
+            "screenshot": "bdd-artifacts/dash-overview.png",
+            "cucumber_json": "bdd-artifacts/cucumber.json",
+            "out": r["out"][-2000:]}
+    print(f"[green-gate] bdd_gate status={gate['status']} scenario_count={count} "
+          f"feature_hash={gate['feature_hash'][:12]} drift={drift}", flush=True)
+    return gate
 
 def extra_gates(base, cmds):
     """full道附加门: python测+skip-cover+trunk三演练, 返回(py,sc,td)."""
@@ -217,7 +317,8 @@ def extra_gates(base, cmds):
         py.append({"file": f, "rc": r["rc"]})
     sc = skip_cover_gate(base); cmds.append({"cmd": "skip_cover_gate", "rc": sc["rc"], "dur_s": 0})
     td = trunk_drills_gate(); cmds.append({"cmd": "trunk_drills_gate", "rc": td["rc"], "dur_s": 0})
-    return py, sc, td
+    bd = bdd_gate(base); cmds.append({"cmd": "bdd_gate", "rc": bd["rc"], "dur_s": 0})
+    return py, sc, td, bd
 
 def emit(verdict, failures, extra=None):
     """静默结论出口: envelope ok/verdict+失败明细, VERDICT行, verdict文件, 恒rc0."""
@@ -295,9 +396,8 @@ def main_inner():
     vet_new = [f for f in vet_findings(cand_vet["out"]) if f not in vet_findings(base_vet["out"])]
     test_new = [f for f in test_fails(cand_test["out"]) if f not in test_fails(base_test["out"])]
     cmds.append(prop)
-    prop_status = "pass" if prop["rc"] == 0 and "no tests to run" not in prop["out"] else \
-                  ("skipped" if prop["rc"] == 0 else "fail")
-    py, sc, td = extra_gates(base, cmds)
+    prop_status = property_status(prop["rc"], prop["out"])
+    py, sc, td, bd = extra_gates(base, cmds)
     # 变异: gremlins 对改动包, 阈值门
     threshold = float(os.environ.get("MUTATION_THRESHOLD", "90"))
     explicit = [p for p in os.environ.get("MUTATION_PKGS", "").split(",") if p]
@@ -326,7 +426,7 @@ def main_inner():
                           "fail_context": cand_test.get("fail_context") or fail_context(cand_test["out"])},
            "property": {"status": prop_status, "rc": prop["rc"]},
            "mutation": mut, "python_tests": py, "skip_cover": sc,
-           "trunk_gate_11": td, "wiring": _wiring(),
+           "trunk_gate_11": td, "bdd": bd, "wiring": _wiring(),
            "commands": [{k: c[k] for k in ("cmd", "rc", "dur_s")} for c in cmds],
            "ci": {"provider": "github-actions", "run_id": os.environ.get("GITHUB_RUN_ID"),
                   "repo": os.environ.get("GITHUB_REPOSITORY"), "head_sha": head}}
@@ -337,7 +437,8 @@ def main_inner():
         + [f"mutation {mut['status']} score={mut['score']}"] * (mut["status"] in ("fail", "timeout")) \
         + [f"python_tests {[t for t in py if t['rc']]}"] * any(t["rc"] for t in py) \
         + [f"skip_cover rc={sc['rc']}"] * bool(sc["rc"]) \
-        + [f"trunk_gate_11 rc={td['rc']}"] * bool(td["rc"])
+        + [f"trunk_gate_11 rc={td['rc']}"] * bool(td["rc"]) \
+        + [f"bdd_gate scenario_count={bd.get('scenario_count')} drift={bd.get('drift')}"] * bool(bd["rc"])
     return emit("pass" if not failures else "fail", failures, extra=env)
 
 if __name__ == "__main__":

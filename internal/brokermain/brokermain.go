@@ -48,7 +48,10 @@ func normRef(ref string) string { return strings.TrimPrefix(ref, "refs/heads/") 
 // Judge evaluates gates in priority order; first failing gate names the denial.
 func Judge(r Request) Verdict {
 	ref := normRef(r.Ref)
-	isFeat := strings.HasPrefix(ref, "feat/") && len(ref) > len("feat/")
+	isSessionRef := false
+	for _, prefix := range []string{"feat/", "fix/"} {
+		isSessionRef = isSessionRef || (strings.HasPrefix(ref, prefix) && len(ref) > len(prefix))
+	}
 	allowlisted := false
 	for _, a := range r.Allowlist {
 		allowlisted = allowlisted || a == r.Repo
@@ -62,7 +65,7 @@ func Judge(r Request) Verdict {
 			!validSHA(r.ExpectedMain) || (r.Actor != ActorSession && !broker), "invalid-request"},
 		{r.Actor == ActorSession && ref == "main", "session-main-forbidden"},
 		{!allowlisted, "repo-not-allowlisted"},
-		{ref != "main" && !isFeat, "ref-not-allowed"},
+		{ref != "main" && !isSessionRef, "ref-not-allowed"},
 		{broker && ref != "main", "broker-main-only"},
 		{r.Force, "force-forbidden"},
 		{r.Candidate == r.CurrentMain, "noop"},

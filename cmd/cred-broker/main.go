@@ -247,28 +247,14 @@ func main() {
 		log.Printf("cred-broker: direct-fetch exchange enabled (POST %s, entry=%s, enforce=%v)", credbroker.DirectFetchPath, credbroker.DirectFetchEntry, cfg.DirectFetchEnforce)
 	}
 
-	// Admin plane: unix socket only, 0600. Remove a stale socket first, but
-	// only if it is a socket (never clobber a regular file).
-	if fi, statErr := os.Lstat(cfg.AdminSocket); statErr == nil {
-		if fi.Mode()&os.ModeSocket == 0 {
-			log.Printf("cred-broker: admin socket path %s exists and is not a socket", cfg.AdminSocket)
-			os.Exit(1)
-		}
-		_ = os.Remove(cfg.AdminSocket)
-	}
-	if err := os.MkdirAll(filepath.Dir(cfg.AdminSocket), 0o700); err != nil {
-		log.Printf("cred-broker: admin socket dir: %v", err)
-		os.Exit(1)
-	}
-	adminLn, err := net.Listen("unix", cfg.AdminSocket)
+	// Admin plane: unix socket only, 0600 (ListenAdminSocket removes a
+	// stale socket, never clobbers a regular file).
+	adminLn, err := credbroker.ListenAdminSocket(cfg.AdminSocket)
 	if err != nil {
-		log.Printf("cred-broker: listen admin socket: %v", err)
+		log.Printf("cred-broker: %v", err)
 		os.Exit(1)
 	}
-	if err := os.Chmod(cfg.AdminSocket, 0o600); err != nil {
-		log.Printf("cred-broker: chmod admin socket: %v", err)
-		os.Exit(1)
-	}
+	log.Printf("broker_admin_sock_ready sock=%s deploy_race_ok=true", cfg.AdminSocket)
 
 	dataLn, err := net.Listen("tcp", cfg.DataAddr)
 	if err != nil {

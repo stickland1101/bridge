@@ -369,6 +369,7 @@ func (g *GitRelay) handleReceivePack(w http.ResponseWriter, r *http.Request, rt 
 		g.deny(w, cap, d, r)
 		return
 	}
+	g.auditBrokerMainPush(cap, rt, cmds) // trunk-gate-6 shadow audit; never blocks
 	if d := g.auditAllow(cap, rt, pushScope(cmds)); d != nil {
 		g.deny(w, cap, d, r)
 		return

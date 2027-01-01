@@ -2482,17 +2482,17 @@ body.modal-open .content{overflow:hidden}
     if(!total) caption=(ov&&ov.hidden?('没有可见后端（隐藏 '+ov.hidden+'）'):'还没有配置后端')+' · 10s 自动刷新';
     else if(!okN) caption='暂无在线执行端 · 10s 自动刷新';
     if(ov&&ov.data_source_missing){
-      caption+=' · <span class="bad">数据源缺失/No Data'+(missNames.length?('（'+esc(missNames.join('、'))+'）'):'')+'</span>';
+      caption+=' · <span class="bad">数据源缺失'+(missNames.length?('（'+esc(missNames.join('、'))+'）'):'')+'</span>';
     } else if(ov&&ov.data_source_stale){
-      caption+=' · <span class="bad">数据源过期/Stale'+(staleNames.length?('（'+esc(staleNames.join('、'))+'）'):'')+'</span>';
+      caption+=' · <span class="bad">数据源过期'+(staleNames.length?('（'+esc(staleNames.join('、'))+'）'):'')+'</span>';
     } else if(ov&&ov.incomplete){
       caption+=' · <span class="bad">数据不完整'+(incNames.length?('（'+esc(incNames.join('、'))+'）'):'')+'</span>';
     }
     if(badSourceNames.length){
       caption+=' · <span class="bad" title="'+esc(badSources.map(function(s){
-        return (s.label||s.source)+': '+(s.status==='error'?'Error':'No Data')+
+        return (s.label||s.source)+': '+(s.status==='error'?'异常':'暂无')+
           (s.error?(' - '+s.error):'')+(s.age_s!=null?(' · '+s.age_s+'s'):'');
-      }).join('\n'))+'">No Data/Error '+badSources.length+' 源</span>';
+      }).join('\n'))+'">异常/暂无 '+badSources.length+' 源</span>';
     }
     sub.innerHTML=caption;
     var ps=$('#poolSplit');
@@ -2509,11 +2509,11 @@ body.modal-open .content{overflow:hidden}
           var sessStale=!!p.data_source_stale||sessStatus==='stale';
           var sessTitle=p.sessions_error||p.incomplete_note||'数据源缺失';
           if(p.sessions_age_s!=null) sessTitle+=' · age '+p.sessions_age_s+'s';
-          var warn=(sessErr||sessNoData)?(' <span class="bad" title="'+esc(sessTitle)+'">'+(sessErr?'Error':'No Data')+'</span>'):
+          var warn=(sessErr||sessNoData)?(' <span class="bad" title="'+esc(sessTitle)+'">'+(sessErr?'异常':'暂无')+'</span>'):
             (sessStale?' <span class="bad" title="'+esc(sessTitle)+'">Stale过期</span>':
             (p.incomplete?' <span class="bad" title="'+esc(p.incomplete_note||'探活失败')+'">数据不完整</span>':''));
-          var sessCell=sessErr?('<span class="bad" title="'+esc(sessTitle)+'">Error</span>'):
-            sessNoData?('<span class="bad" title="'+esc(sessTitle)+'">No Data</span>'):
+          var sessCell=sessErr?('<span class="bad" title="'+esc(sessTitle)+'">异常</span>'):
+            sessNoData?('<span class="tl-muted" title="'+esc(sessTitle)+'">暂无</span>'):
             esc((Number(p.sessions)||0)+' / '+(Number(p.max_sessions)?String(p.max_sessions):'—'));
           return '<span class="pool-chip'+(p.incomplete?' is-incomplete':'')+'">'+
             '<strong>'+esc(label)+'</strong>'+
@@ -2536,7 +2536,7 @@ body.modal-open .content{overflow:hidden}
           '<div class="recon-grid">'+rec.sources.map(function(src){
             var bad=src.status!=='ok'||!!src.stale;
             var val=(src.status==='ok'&&src.count!=null)?String(src.count):
-              (src.status==='error'?'Error':src.status==='stale'?'Stale':'No Data');
+              (src.status==='error'?'异常':src.status==='stale'?'过期':'暂无');
             var meta=[];
             if(src.age_s!=null) meta.push('age '+src.age_s+'s');
             if(src.stale) meta.push('stale');
@@ -2574,11 +2574,11 @@ body.modal-open .content{overflow:hidden}
     var sessSub=maxSess?('占用 '+Math.round(sessPct)+'%'):(maxSessUnknown?'上限未知（未按 0 计）':'未设置上限');
     sessSub+=' · registry+转录增长，与任务槽分开';
     if(ov&&ov.sessions_age_s!=null) sessSub+=' · age '+ov.sessions_age_s+'s';
-    sessSub+=dataWarn+(dataMissing?' · 数据源缺失':'')+((ov&&ov.data_source_stale)?' · 数据源过期/Stale':'')+(rec&&rec.summary?' · '+rec.summary:'');
+    sessSub+=dataWarn+(dataMissing?' · 数据源缺失':'')+((ov&&ov.data_source_stale)?' · 数据源过期':'')+(rec&&rec.summary?' · '+rec.summary:'');
     jobSub+=dataWarn;
     setFact('Jobs',maxJobs?(act+' / '+maxJobs):'—',jobSub,(maxJobs||queuedN)?tone(queuedN?Math.min(100,jobPct+queuedN*20):jobPct):'');
-    var sessFactVal=(ovSessStatus==='error')?'Error':
-      ((ovSessStatus==='no_data'||(dataMissing&&!sess&&!maxSess))?'No Data':
+    var sessFactVal=(ovSessStatus==='error')?'异常':
+      ((ovSessStatus==='no_data'||(dataMissing&&!sess&&!maxSess))?'暂无':
       (maxSess?(sess+' / '+maxSess):(maxSessUnknown?(sess+' / —'):'—')));
     setFact('Sess',sessFactVal,sessSub,(recMismatch||dataMissing||ovSessStatus==='error')?'bad':(maxSess?tone(sessPct):''));
     setFact('Mem',live.length?(Math.round(memAvg)+'%'):'—',
@@ -2595,8 +2595,8 @@ body.modal-open .content{overflow:hidden}
       var cliN=Number(sc.local_cli)||0, cliMax=Number(sc.max_local_cli)||0;
       var adapterN=Number(sc.local_adapters)||0, adapterMax=Number(sc.max_local_adapters)||0;
       var adapterStatus=String(sc.adapters_status||'');
-      var adapterTxt=(adapterStatus==='error')?'adapter Error':
-        (adapterStatus==='no_data')?'adapter No Data':
+      var adapterTxt=(adapterStatus==='error')?'adapter 异常':
+        (adapterStatus==='no_data')?'adapter 暂无':
         (adapterStatus==='degraded')?('adapter '+adapterN+'/'+adapterMax+'（降级扫描）'):
         ('adapter '+adapterN+'/'+adapterMax);
       var schedTone=cliMax>0&&cliN>=cliMax?'warn':tone(cliMax?cliN/cliMax*100:0);
@@ -2631,7 +2631,7 @@ body.modal-open .content{overflow:hidden}
       var eqTxt='';
       if(st&&st.exec_queue_on){
         var eqStatus=st.exec_queue_status;
-        eqTxt=' · 执行排队 '+(eqStatus==='ok'?eq.length:eqStatus==='error'?'Error':'No Data');
+        eqTxt=' · 执行排队 '+(eqStatus==='ok'?eq.length:eqStatus==='error'?'异常':'暂无');
         if(eq.length||eqStatus!=='ok') schedTone='warn';
       }
       var lq=st&&st.lane_queue&&st.lane_queue.stats;

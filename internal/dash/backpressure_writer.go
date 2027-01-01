@@ -2,7 +2,10 @@ package dash
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stickland1101/bridge/internal/bridgedb"
@@ -53,11 +56,63 @@ func (c *Collector) recordQueueBackpressure(q QueueState, now time.Time) {
 // granted+dispatched; OldestAgeMS derives from OldestQueuedMS (enqueue
 // timestamp), clamped at 0. Snoozed stays 0: lanequeue has no per-ticket
 // snooze state.
+var (
+	bpWriterActiveOnce sync.Once
+	bpWriterFailOnce   sync.Once
+)
+
 func (c *Collector) recordLaneQueueBackpressure(v *lanequeue.View, now time.Time) {
-	if c == nil || v == nil || v.Missing {
+	if c == nil {
 		return
 	}
-	c.writeBackpressureSample(laneQueueSample(v.Stats, now))
+	if v != nil && !v.Missing {
+		c.writeBackpressureSample(laneQueueSample(v.Stats, now))
+		return
+	}
+	// trunk-gate-12: production view is nil/Missing when unified dash read
+	// is not enabled or the queue is empty (observed=false), which left
+	// the writer silently idle. Read the unified DB directly: a successful
+	// query of an empty queue is an observed real zero; any failure stays
+	// UNKNOWN (no write) and is logged once instead of silently.
+	path := c.backpressureWritePath()
+	if path == "" {
+		return
+	}
+	if _, err := os.Stat(path); err != nil {
+		logBPWriterIdle("unified DB %s unavailable: %v", path, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	store, err := bridgedb.OpenPassiveReadOnly(ctx, path)
+	if err != nil {
+		logBPWriterIdle("open %s: %v", path, err)
+		return
+	}
+	view, err := lanequeue.UnifiedViewFromStore(ctx, store, 100, 0, false)
+	_ = store.Close()
+	if err != nil || view == nil || view.Missing {
+		logBPWriterIdle("lane queue read: %v", err)
+		return
+	}
+	bpWriterActiveOnce.Do(func() {
+		fmt.Fprintf(os.Stderr, "dash: backpressure writer active subject=lane-queue db=%s\n", path)
+	})
+	c.writeBackpressureSample(laneQueueSample(view.Stats, now))
+}
+
+func logBPWriterIdle(format string, args ...any) {
+	bpWriterFailOnce.Do(func() {
+		fmt.Fprintf(os.Stderr, "dash: backpressure writer idle: "+format+"\n", args...)
+	})
+}
+
+func (c *Collector) backpressureWritePath() string {
+	path := strings.TrimSpace(c.cfg.BackpressureDBPath)
+	if path == "" {
+		path = strings.TrimSpace(c.cfg.BridgeDBPath)
+	}
+	return path
 }
 
 func laneQueueSample(st lanequeue.Stats, now time.Time) bridgedb.BackpressureSample {
@@ -75,10 +130,7 @@ func laneQueueSample(st lanequeue.Stats, now time.Time) bridgedb.BackpressureSam
 }
 
 func (c *Collector) writeBackpressureSample(sample bridgedb.BackpressureSample) {
-	path := strings.TrimSpace(c.cfg.BackpressureDBPath)
-	if path == "" {
-		path = strings.TrimSpace(c.cfg.BridgeDBPath)
-	}
+	path := c.backpressureWritePath()
 	if path == "" {
 		return
 	}
