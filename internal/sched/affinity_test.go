@@ -486,8 +486,11 @@ func TestAffinityBackendRemovedVsOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !d.ForgetAffinity || d.Mode == DecisionQueue {
-		t.Fatalf("removed backend: forget=%v mode=%s reason=%s", d.ForgetAffinity, d.Mode, d.Reason)
+	if d.Mode == DecisionQueue {
+		t.Fatalf("removed backend must not queue: mode=%s reason=%s", d.Mode, d.Reason)
+	}
+	if _, ok, _ := m.Affinity.Get("sid:gone"); ok {
+		t.Fatal("removed backend affinity record must be forgotten")
 	}
 	// Still configured but offline: queue waiting for reconnect.
 	putAffinity(t, m, Affinity{Key: "sid:off", Agent: "pi", Backend: "off"})
@@ -498,7 +501,10 @@ func TestAffinityBackendRemovedVsOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Mode != DecisionQueue || d.Backend != "off" || d.ForgetAffinity {
-		t.Fatalf("offline backend: mode=%s backend=%s forget=%v reason=%s", d.Mode, d.Backend, d.ForgetAffinity, d.Reason)
+	if d.Mode != DecisionQueue || d.Backend != "off" {
+		t.Fatalf("offline backend: mode=%s backend=%s reason=%s", d.Mode, d.Backend, d.Reason)
+	}
+	if _, ok, _ := m.Affinity.Get("sid:off"); !ok {
+		t.Fatal("offline backend affinity record must be retained")
 	}
 }
