@@ -275,6 +275,19 @@ def bdd_scenario_count(cucumber_json):
 def bdd_count_verdict(count):
     return "pass" if count and count > 0 else "fail"  # 0 场景假绿封死
 
+
+def _bdd_scenarios(cucumber_json):
+    """cucumber JSON -> [{name,status}] 场景清单 (envelope bdd.scenarios)."""
+    try:
+        data = json.loads(Path(cucumber_json).read_text())
+    except Exception:
+        return []
+    return [{"name": el.get("name"),
+             "status": "passed" if all(s.get("result", {}).get("status") == "passed"
+                                        for s in el.get("steps", [])) else "failed"}
+            for feat in data for el in feat.get("elements", [])
+            if el.get("type") == "scenario"]
+
 def bdd_gate(base):
     """caller: 漂移三查 + godog 真跑 (Playwright dash 场景) + cucumber JSON 计数."""
     if not Path("bdd/features").is_dir():
@@ -284,16 +297,7 @@ def bdd_gate(base):
                             phase=os.environ.get("BDD_PHASE") or None)
     r = run("go test -tags bdd ./bdd -run TestBDD -count=1", timeout=600, stage="bdd-godog")
     count = bdd_scenario_count("bdd-artifacts/cucumber.json")
-    scenarios = []
-    try:
-        data = json.loads(Path("bdd-artifacts/cucumber.json").read_text())
-        scenarios = [{"name": el.get("name"),
-                      "status": "passed" if all(s.get("result", {}).get("status") == "passed"
-                                                 for s in el.get("steps", [])) else "failed"}
-                     for feat in data for el in feat.get("elements", [])
-                     if el.get("type") == "scenario"]
-    except Exception:
-        pass
+    scenarios = _bdd_scenarios("bdd-artifacts/cucumber.json")
     ok = not drift and r["rc"] == 0 and bdd_count_verdict(count) == "pass"
     gate = {"status": "pass" if ok else "fail", "rc": 0 if ok else 1,
             "feature_hash": bdd_feature_hash("."), "scenario_count": count,
