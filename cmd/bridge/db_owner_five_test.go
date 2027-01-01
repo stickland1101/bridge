@@ -58,7 +58,7 @@ func TestDBOwnerFiveAndGateRunRecordWiring(t *testing.T) {
 	}
 }
 
-func captureStdout(t *testing.T, fn func() int) (string, int) {
+func captureOwnerFiveStdout(t *testing.T, fn func() int) (string, int) {
 	t.Helper()
 	old := os.Stdout
 	r, w, err := os.Pipe()
@@ -80,13 +80,13 @@ func TestDBOwnerFiveOutputLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Close()
-	out, code := captureStdout(t, func() int { return dbOwnerFive(path, false) })
+	out, code := captureOwnerFiveStdout(t, func() int { return dbOwnerFive(path, false) })
 	if code != 1 || !strings.Contains(out, "owner_five_ok=false") ||
 		!strings.Contains(out, "gate_runs owner=trunk-gate count=0") ||
 		!strings.Contains(out, "changes:missing") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
-	out, code = captureStdout(t, func() int {
+	out, code = captureOwnerFiveStdout(t, func() int {
 		return dbGateRunRecord(path, []string{"-run-id", "rx", "-parent", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			"-head", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			"-tree", "cccccccccccccccccccccccccccccccccccccccc", "-verdict", "RED"}, false)
@@ -94,7 +94,7 @@ func TestDBOwnerFiveOutputLines(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "gate_run_recorded run_id=rx verdict=RED") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
-	out, code = captureStdout(t, func() int { return dbOwnerFive(path, true) })
+	out, code = captureOwnerFiveStdout(t, func() int { return dbOwnerFive(path, true) })
 	if code != 1 || !strings.Contains(out, `"owner_five_ok": false`) {
 		t.Fatalf("json code=%d out=%q", code, out)
 	}
