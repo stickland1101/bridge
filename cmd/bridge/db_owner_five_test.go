@@ -27,15 +27,20 @@ func TestDBOwnerFiveAndGateRunRecordWiring(t *testing.T) {
 	if code := dbGateRunRecord(path, []string{"-bogus"}, false); code != 2 {
 		t.Fatalf("bogus flag code=%d want 2", code)
 	}
-	// Valid record: rc0 both output modes, replay idempotent.
+	// Valid record: rc0 both output modes.
 	args := []string{"-run-id", "r1", "-parent", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"-head", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 		"-tree", "cccccccccccccccccccccccccccccccccccccccc", "-verdict", "GREEN"}
 	if code := dbGateRunRecord(path, args, false); code != 0 {
 		t.Fatalf("record code=%d want 0", code)
 	}
+	// Same run-id with a new timestamp is an immutable-evidence conflict.
+	if code := dbGateRunRecord(path, args, true); code != 1 {
+		t.Fatalf("replay conflict code=%d want 1", code)
+	}
+	args[1] = "r2"
 	if code := dbGateRunRecord(path, args, true); code != 0 {
-		t.Fatalf("replay code=%d want 0", code)
+		t.Fatalf("json record code=%d want 0", code)
 	}
 	// Owner-five: gate_runs present but other four empty -> rc1.
 	if code := dbOwnerFive(path, false); code != 1 {
