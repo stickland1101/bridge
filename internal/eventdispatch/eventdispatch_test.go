@@ -19,6 +19,7 @@ func TestDirectAndBatch(t *testing.T) {
 		t.Fatalf("direct delivered=%v", got)
 	}
 	d.Publish(Event{ID: "skip", Topic: "a.x"})
+	d.Flush()
 	if len(batched) != 1 || batched[0] != "1" {
 		t.Fatalf("batched=%v want [1]", batched)
 	}
