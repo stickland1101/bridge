@@ -61,3 +61,20 @@ func TestProbeLineCapBoundary(t *testing.T) {
 		t.Fatalf("cap11: %s", out11)
 	}
 }
+
+func TestProbeLineExact(t *testing.T) {
+	legacy := []Ticket{{TicketID: "t2", State: "queued"}, {TicketID: "t1", State: "queued"}}
+	unified := []Ticket{{TicketID: "t1", State: "dispatched"}, {TicketID: "t3", State: "queued"}}
+	want := "lanequeue-probe tickets=2 unified_mirror=2 missing_in_unified=1 extra_in_unified=1 state_drift=1 drift_ids=t1,t2,t3 read_primary=legacy drift_ok=false"
+	if got := ProbeLine(legacy, unified); got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	wantOK := "lanequeue-probe tickets=1 unified_mirror=1 missing_in_unified=0 extra_in_unified=0 state_drift=0 drift_ids=- read_primary=unified_preferred drift_ok=true"
+	if got := ProbeLine(legacy[:1], legacy[:1]); got != wantOK {
+		t.Fatalf("got %q want %q", got, wantOK)
+	}
+	wantEmpty := "lanequeue-probe tickets=0 unified_mirror=0 missing_in_unified=0 extra_in_unified=0 state_drift=0 drift_ids=- read_primary=legacy drift_ok=true"
+	if got := ProbeLine(nil, nil); got != wantEmpty {
+		t.Fatalf("got %q want %q", got, wantEmpty)
+	}
+}
