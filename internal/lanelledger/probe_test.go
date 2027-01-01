@@ -24,6 +24,7 @@ func TestProbeLine(t *testing.T) {
 	if !strings.Contains(empty, "lanes=0") || !strings.Contains(empty, "drift_ok=true") || !strings.Contains(empty, "unmapped_ids=-") {
 		t.Fatalf("empty: %q", empty)
 	}
+}
 
 func TestProbeLineCapBoundary(t *testing.T) {
 	mk := func(n int) []Lane {
