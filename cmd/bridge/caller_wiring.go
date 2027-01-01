@@ -62,7 +62,7 @@ func startupProbeLines(now time.Time) []string {
 		sleep = "hit"
 	}
 	quar := "active"
-	if flakyrigor.QuarantineExpired(now.Add(-time.Hour), now) {
+	if flakyrigor.QuarantineExpired(now.Add(-15*24*time.Hour), now) {
 		quar = "expired"
 	}
 	lines = append(lines, fmt.Sprintf("flaky-rigor verdict=%s sleep-lint=%s quarantine=%s stable-pass=%v",
