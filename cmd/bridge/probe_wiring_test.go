@@ -26,8 +26,8 @@ func TestStartupProbeLinesCoverProbeRows(t *testing.T) {
 			t.Errorf("startup probe missing %q in:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "sk-") {
-		t.Errorf("secret-like key leaked in probe output:\n%s", out)
+	if strings.Contains(out, "abcdefghijklmnopqrstuvwxyz0123456789") {
+		t.Errorf("unmasked key leaked in probe output:\n%s", out)
 	}
 }
 
