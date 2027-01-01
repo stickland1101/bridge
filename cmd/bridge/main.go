@@ -99,8 +99,10 @@ func main() {
 	case "wiring-check":
 		runWiringCheck()
 	case "serve":
+		logStartupProbes()
 		cmdServe(os.Args[2:])
 	case "relay":
+		logStartupProbes()
 		cmdRelay(os.Args[2:])
 	case "shim":
 		cmdShim(os.Args[2:])
