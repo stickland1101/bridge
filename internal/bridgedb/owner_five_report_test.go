@@ -103,3 +103,38 @@ func TestOwnerFiveReportStalePipelineEvents(t *testing.T) {
 		t.Fatalf("failures=%v want exactly [pipeline_events:stale]", rep.Failures)
 	}
 }
+
+func TestOwnerFiveReportNowZeroAndFuture(t *testing.T) {
+	st := openPipelineTestStore(t)
+	now := int64(1_700_000_000)
+	seedOwnerFive(t, st, now*1000, false, false)
+	rep, err := st.OwnerFiveReport(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	if rep.OK || len(rep.Failures) != 1 || rep.Failures[0] != "now:missing" {
+		t.Fatalf("rep=%+v want now:missing only", rep)
+	}
+	// Future-dated rows are stale, never fresh.
+	rep, err = st.OwnerFiveReport(context.Background(), now-1000)
+	if err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	if rep.OK || len(rep.Failures) != 5 {
+		t.Fatalf("rep=%+v want 5 stale failures", rep)
+	}
+	for _, f := range rep.Failures {
+		if len(f) < 6 || f[len(f)-6:] != ":stale" {
+			t.Fatalf("failure=%q want :stale suffix", f)
+		}
+	}
+	// Exactly at freshness edge (360s) still OK; 361s stale.
+	rep, _ = st.OwnerFiveReport(context.Background(), now+360)
+	if !rep.OK {
+		t.Fatalf("edge rep=%+v want ok", rep)
+	}
+	rep, _ = st.OwnerFiveReport(context.Background(), now+361)
+	if rep.OK || len(rep.Failures) != 5 {
+		t.Fatalf("past edge rep=%+v want 5 stale", rep)
+	}
+}
