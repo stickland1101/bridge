@@ -136,3 +136,21 @@ func TestPublishTruthTable(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultBatchSizeIsTen(t *testing.T) {
+	d := New(0)
+	batches := 0
+	d.Subscribe("t.", nil, func([]Event) { batches++ }, false)
+	for i := 0; i < 9; i++ {
+		if got := d.Publish(Event{ID: "e", Topic: "t.x"}); len(got) != 0 {
+			t.Fatalf("publish %d delivered early %v", i, got)
+		}
+	}
+	if batches != 0 {
+		t.Fatalf("batches=%d before tenth", batches)
+	}
+	got := d.Publish(Event{ID: "e", Topic: "t.x"})
+	if len(got) != 10 || batches != 1 {
+		t.Fatalf("tenth got=%d batches=%d", len(got), batches)
+	}
+}
