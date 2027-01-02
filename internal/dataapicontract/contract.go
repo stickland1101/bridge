@@ -28,6 +28,8 @@ type Result struct {
 	Applied int    `json:"applied"`
 }
 
+func reject(status int, code string) Result { return Result{status, code, 0} }
+
 func contains(xs []string, x string) bool {
 	for _, v := range xs {
 		if v == x {
@@ -42,21 +44,21 @@ func contains(xs []string, x string) bool {
 // redaction, idempotent replay, empty batch.
 func Validate(c Case) Result {
 	if c.Surface == "admin" {
-		return Result{404, "admin_404", 0}
+		return reject(404, "admin_404")
 	}
 	if !c.AuditUp {
-		return Result{503, "audit_down", 0}
+		return reject(503, "audit_down")
 	}
 	if c.Owner != c.Grant.Owner {
-		return Result{403, "idor", 0}
+		return reject(403, "idor")
 	}
 	if !contains(c.Grant.Kinds, c.Kind) || !contains(c.Grant.Ops, c.Op) {
-		return Result{403, "kind_confusion", 0}
+		return reject(403, "kind_confusion")
 	}
 	for _, it := range c.Items {
 		for k := range it {
 			if k == "secret" || k == "token" || k == "password" {
-				return Result{422, "redact_hit", 0}
+				return reject(422, "redact_hit")
 			}
 		}
 	}
@@ -64,7 +66,7 @@ func Validate(c Case) Result {
 		return Result{200, "idempotent_replay", 0}
 	}
 	if len(c.Items) == 0 {
-		return Result{400, "empty_batch", 0}
+		return reject(400, "empty_batch")
 	}
 	return Result{200, "ok", len(c.Items)}
 }
