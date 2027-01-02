@@ -81,10 +81,10 @@ def test_then_matrix_full_coverage():
     d = _matrix_tree()
     m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"), run_id="42")
     assert m["schema"] == "then-assertion-matrix/v1" and m["run_id"] == "42"
-    assert m["coverage"] == {"then_total": 1, "bound": 1, "executed": 1, "passed": 1, "coverage_pct": 100.0}, m
+    assert m["coverage"] == {"then_total": 1, "bound": 1, "bound_rows": 1, "executed": 1, "passed": 1, "coverage_pct": 100.0}, m
     row = m["rows"][0]
     assert row["then_id"].endswith(":T1") and row["result"] == "passed"
-    assert row["assertion"]["kind"] == "playwright" and "noErrorResidue" in row["assertion"]["location"]
+    assert row["assertion"]["kind"] == "playwright" and row["assertion"]["layer"] == "S8-page-text" and "noErrorResidue" in row["assertion"]["location"]
     assert g.bdd_matrix_verdict(m) == "pass"
 
 def test_then_matrix_unbound_is_red():
@@ -103,6 +103,44 @@ def test_then_matrix_zero_then_is_fail():
     d = _matrix_tree(feature="Feature: x\n  Scenario: y\n    Given dash 概览页可达\n")
     m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"))
     assert m["coverage"]["then_total"] == 0 and g.bdd_matrix_verdict(m) == "fail"
+
+def test_examples_expand_and_shared_bound_counts_once():
+    feat = FEATURE + """
+  Scenario Outline: 残留词参数化
+    Given dash 概览页可达
+    When Playwright 打开 dash 概览并截图
+    Then 渲染文本不含 "<word>" 残留
+    Examples:
+      | word |
+      | Error |
+      | No Data |
+"""
+    steps = STEPS_GO.replace("noErrorResidue", "noResidueWord").replace('"Error"', '"([^"]+)"')
+    cuc = [{"name": "f", "elements": [{"name": "s", "type": "scenario", "steps": [
+        {"name": '渲染文本不含 "Error" 残留', "result": {"status": "passed"}},
+        {"name": '渲染文本不含 "No Data" 残留', "result": {"status": "passed"}}]}]}]
+    d = _matrix_tree(feature=feat, steps=steps, cucumber=cuc)
+    m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"))
+    assert m["coverage"]["then_total"] == 3, m
+    assert m["coverage"]["bound"] == 1 and m["coverage"]["bound_rows"] == 3, m  # 共用断言bound只计一
+    assert g.bdd_matrix_verdict(m) == "pass"
+
+def test_matrix_coverage_property_boundary():
+    # Examples边界喂property: 任意passed/total组合 verdict pass iff 全passed且total>0
+    import random
+    rng = random.Random(20270102)
+    for _ in range(200):
+        total = rng.randint(0, 8)
+        rows = [{"assertion": {"location": "x:f"} if rng.random() < 0.8 else None,
+                 "result": rng.choice(["passed", "failed", "not_run", "unbound"])}
+                for _ in range(total)]
+        for r in rows:
+            if r["assertion"] is None:
+                r["result"] = "unbound"
+        cov = g._bdd_matrix_coverage(rows)
+        expect = "pass" if total > 0 and all(r["result"] == "passed" for r in rows) else "fail"
+        assert g.bdd_matrix_verdict({"coverage": cov}) == expect, (rows, cov)
+        assert 0.0 <= cov["coverage_pct"] <= 100.0
 
 
 def test_bdd_trace_schema_full_bound():
