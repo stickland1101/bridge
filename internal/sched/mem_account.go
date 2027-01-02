@@ -94,15 +94,20 @@ func mergeSameMachine(keep, dup Candidate) Candidate {
 		(candidateMemRank(dup) == candidateMemRank(keep) && dup.Name < keep.Name) {
 		keep, dup = dup, keep
 	}
-	if dup.Name != keep.Name && !kit.ContainsString(keep.Aliases, dup.Name) {
-		keep.Aliases = append(keep.Aliases, dup.Name)
-	}
+	keep.Aliases = appendAliasIfNew(keep.Aliases, keep.Name, dup.Name)
 	for _, a := range dup.Aliases {
-		if a != keep.Name && !kit.ContainsString(keep.Aliases, a) {
-			keep.Aliases = append(keep.Aliases, a)
-		}
+		keep.Aliases = appendAliasIfNew(keep.Aliases, keep.Name, a)
 	}
 	return keep
+}
+
+// appendAliasIfNew appends alias unless it is the keeper's own name or
+// already present (kit.ContainsString, exact match).
+func appendAliasIfNew(aliases []string, keepName, alias string) []string {
+	if alias != keepName && !kit.ContainsString(aliases, alias) {
+		return append(aliases, alias)
+	}
+	return aliases
 }
 
 // candidateMemRank 越大表示内存口径越可信：cgroup 硬限 > 普通数字 > 未知。
