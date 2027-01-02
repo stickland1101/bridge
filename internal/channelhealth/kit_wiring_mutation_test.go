@@ -73,3 +73,35 @@ func TestDecideKitWiringMutationCounts(t *testing.T) {
 		t.Fatalf("stable rejection count=%d want exactly 1, rejected=%v", stableRejections, dec.Rejected)
 	}
 }
+
+// INVERT_LOGICAL mutant on (ok && !forbidden && !contains): when the
+// stable channel is absent from config, Decide must not invent a stable
+// rejection or dispatch; it simply has no fallback.
+func TestDecideStableAbsentNoFallbackMutation(t *testing.T) {
+	now := time.Now().UTC()
+	lookup := testLookup("secret-kit-wiring-absent")
+	cfg := testConfig("http://127.0.0.1:1")
+	kept := cfg.Channels[:0]
+	for _, ch := range cfg.Channels {
+		if ch.ID != StableModelID {
+			kept = append(kept, ch)
+		}
+	}
+	cfg.Channels = kept
+	st := newStateForConfig(cfg, t, now, lookup)
+	for _, ch := range cfg.Channels {
+		st.Channels[ch.ID].State = CircuitOpen
+		st.Channels[ch.ID].Classification = ClassUpstreamDown
+		st.Channels[ch.ID].ObservedPass = false
+		st.Channels[ch.ID].Quota = 0
+	}
+	dec := Decide(cfg, st, TaskP0, now, lookup)
+	if dec.Action != "no_dispatch" || dec.Channel != "" {
+		t.Fatalf("stable absent must not dispatch: %+v", dec)
+	}
+	for _, r := range dec.Rejected {
+		if strings.HasPrefix(r, StableModelID+":") {
+			t.Fatalf("stable absent must not add stable rejection, rejected=%v", dec.Rejected)
+		}
+	}
+}
