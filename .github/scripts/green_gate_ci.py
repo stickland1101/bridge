@@ -220,7 +220,7 @@ def _wiring():
     return {"caller_refs": [
         ".github/scripts/green_gate_ci.py trunk_drills_gate() in main, ci-envelope trunk_gate_11",
         ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all",
-        ".github/scripts/green_gate_ci.py bdd_gate() in extra_gates, ci-envelope bdd{feature_hash,scenario_count,scenarios,then_matrix}"]}
+        ".github/scripts/green_gate_ci.py bdd_gate() in extra_gates, ci-envelope bdd{feature_hash,scenario_count,scenarios,trace_bound,trace_total,bindings,bdd_trace,then_matrix} + bdd-artifacts/bdd-trace.json"]}
 
 
 # --- BDD 外环 (2027-01-01 路3): godog Strict + cucumber JSON + 漂移三查 ---
@@ -318,12 +318,16 @@ def _bdd_step_bindings(root="."):
     bindings = []
     for go in sorted(Path(root, "bdd").glob("*_test.go")):
         text = go.read_text()
-        for pat, handler in re.findall(r"ctx\.Step\(`([^`]+)`,\s*([\w.]+)\)", text):
+        for m in re.finditer(r"ctx\.Step\(`([^`]+)`,\s*([\w.]+)\)", text):
+            pat, handler = m.group(1), m.group(2)
             fn = handler.split(".")[-1]
             kind = "playwright" if "playwright" in pat.lower() or "渲染文本" in pat or "截图" in pat else "godog"
             if "snapshot" in pat.lower():
                 kind = "snapshot"
-            bindings.append({"pattern": pat, "kind": kind,
+            dm = re.search(r"func\s+(?:\([^)]*\)\s*)?" + re.escape(fn) + r"\s*\(", text)
+            line = text.count("\n", 0, (dm or m).start()) + 1
+            bindings.append({"pattern": pat, "kind": kind, "file": str(go),
+                             "line": line, "name": fn,
                              "location": f"{go}:{fn}"})
     return bindings
 
@@ -349,6 +353,8 @@ def bdd_then_matrix(root=".", cucumber_json="bdd-artifacts/cucumber.json", run_i
         status = results.get(t["then_text"])
         result = {"passed": "passed", "failed": "failed"}.get(status, "not_run")
         rows.append({**t, "assertion": {"kind": hit["kind"], "location": hit["location"],
+                                        "file": hit["file"], "line": hit["line"],
+                                        "name": hit["name"],
                                         "pattern": hit["pattern"]}, "result": result})
     return {"schema": "then-assertion-matrix/v1", "feature_hash": bdd_feature_hash(root),
             "run_id": run_id or os.environ.get("GITHUB_RUN_ID"),
@@ -362,6 +368,31 @@ def _bdd_matrix_coverage(rows):
             "executed": sum(1 for r in rows if r["result"] in ("passed", "failed")),
             "passed": passed,
             "coverage_pct": round(100.0 * passed / total, 1) if total else 0.0}
+
+
+def bdd_trace(matrix, scenario_count=None, row_id=None):
+    """契约 bdd-trace.json v1: Then->断言 bindings, bound=pass且断言点唯一数
+    (多Then共用同一断言点不计bound, 与validator R15同口径)."""
+    bindings, unbound, seen = [], [], set()
+    for r in matrix.get("rows") or []:
+        a = r.get("assertion")
+        if not a:
+            unbound.append({"scenario_id": r.get("then_id"), "then": r.get("then_text")})
+            continue
+        status = "pass" if r.get("result") == "passed" else "fail"
+        if status == "pass":
+            seen.add((a.get("file"), a.get("line"), a.get("name")))
+        bindings.append({"scenario_id": r.get("then_id"), "then": r.get("then_text"),
+                         "assertion": {"kind": a.get("kind"), "file": a.get("file"),
+                                       "line": a.get("line"), "name": a.get("name")},
+                         "status": status})
+    total = len(matrix.get("rows") or [])
+    bound = len(seen)
+    return {"schema_version": 1, "row_id": row_id or os.environ.get("ROW_ID"),
+            "then_hash": matrix.get("feature_hash"), "feature_hash": matrix.get("feature_hash"),
+            "scenario_count": scenario_count, "bindings": bindings, "unbound": unbound,
+            "coverage": {"bound": bound, "total": total,
+                         "pct": round(100.0 * bound / total, 1) if total else 0.0}}
 
 def bdd_matrix_verdict(matrix):
     """任一 Then 无绑定/未跑/失败或 0 Then = 红 (防假绿)."""
@@ -384,6 +415,9 @@ def bdd_gate(base):
     matrix = bdd_then_matrix(".", "bdd-artifacts/cucumber.json")
     Path("bdd-artifacts/then-assertion-matrix.json").write_text(
         json.dumps(matrix, ensure_ascii=False, indent=1))
+    trace = bdd_trace(matrix, scenario_count=count)
+    Path("bdd-artifacts/bdd-trace.json").write_text(
+        json.dumps(trace, ensure_ascii=False, indent=1))
     ok = not drift and r["rc"] == 0 and bdd_count_verdict(count) == "pass" \
         and bdd_matrix_verdict(matrix) == "pass"
     gate = {"status": "pass" if ok else "fail", "rc": 0 if ok else 1,
@@ -391,6 +425,11 @@ def bdd_gate(base):
             "scenarios": scenarios, "drift": drift,
             "screenshot": "bdd-artifacts/dash-overview.png",
             "cucumber_json": "bdd-artifacts/cucumber.json",
+            "trace_bound": trace["coverage"]["bound"],
+            "trace_total": trace["coverage"]["total"],
+            "bindings": trace["bindings"], "unbound": trace["unbound"],
+            "bdd_trace": {"path": "bdd-artifacts/bdd-trace.json",
+                          "schema_version": 1, "coverage": trace["coverage"]},
             "then_matrix": {"path": "bdd-artifacts/then-assertion-matrix.json",
                             "schema": matrix["schema"], "coverage": matrix["coverage"],
                             "rows": matrix["rows"]},
