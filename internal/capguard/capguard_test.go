@@ -202,12 +202,7 @@ func TestDeployTemplatesZero(t *testing.T) {
 // the injection point that motivated capguard: value="2" silently
 // capped every executor enrolled through the UI at 2.
 func TestDashDevConcDefaultZero(t *testing.T) {
-	root := repoRoot(t)
-	data, err := os.ReadFile(filepath.Join(root, "internal", "dash", "page.go"))
-	if err != nil {
-		t.Fatalf("read internal/dash/page.go: %v", err)
-	}
-	src := string(data)
+	src := readDashPage(t)
 	idx := strings.Index(src, `id="devConc"`)
 	if idx < 0 {
 		t.Fatal(`internal/dash/page.go: devConc input not found (id="devConc"); if the enroll form moved, update capguard to scan its new home`)

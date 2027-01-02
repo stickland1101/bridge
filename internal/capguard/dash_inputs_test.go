@@ -12,7 +12,7 @@ import (
 )
 
 // dashNumberInputs classifies every type="number" input in
-// internal/dash/page.go. List-based fail-closed: a new number input
+// internal/dash/page.html (embedded; page.go pre-embed). List-based fail-closed: a new number input
 // with no entry here is red, so a renamed/new capacity field cannot
 // escape by keyword. "cap" entries must ship default 0 (unlimited),
 // allow 0 (min absent or <= 0), carry no finite max, and use a 0 JS
@@ -87,12 +87,7 @@ func dashAttr(tag, name string) (string, bool) {
 // beyond devConc: every number input is classified, and every cap
 // input ships unlimited (0) with 0 reachable and savable.
 func TestDashNumberInputsClassifiedZero(t *testing.T) {
-	root := repoRoot(t)
-	data, err := os.ReadFile(filepath.Join(root, "internal", "dash", "page.go"))
-	if err != nil {
-		t.Fatalf("read internal/dash/page.go: %v", err)
-	}
-	src := string(data)
+	src := readDashPage(t)
 
 	seen := map[string]bool{}
 	for _, tag := range dashInputTagRe.FindAllString(src, -1) {
@@ -180,4 +175,27 @@ func TestRegistryLoadGateDefaultsZero(t *testing.T) {
 			t.Errorf("%s = %v, want 0 (0 = unlimited)", name, got)
 		}
 	}
+}
+
+// readDashPage returns the dash page source across the embed move:
+// page.html when present, plus page.go (pre-embed trees keep the form
+// inline there). Concatenating both keeps the guard fail-closed on
+// either layout and on merged trees.
+func readDashPage(t *testing.T) string {
+	t.Helper()
+	root := repoRoot(t)
+	var b strings.Builder
+	found := false
+	for _, name := range []string{"page.html", "page.go"} {
+		data, err := os.ReadFile(filepath.Join(root, "internal", "dash", name))
+		if err == nil {
+			b.Write(data)
+			b.WriteByte('\n')
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("read internal/dash/page.html|page.go: neither found")
+	}
+	return b.String()
 }
