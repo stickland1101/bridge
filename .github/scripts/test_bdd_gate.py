@@ -84,7 +84,7 @@ def test_then_matrix_full_coverage():
     assert m["coverage"] == {"then_total": 1, "bound": 1, "executed": 1, "passed": 1, "coverage_pct": 100.0}, m
     row = m["rows"][0]
     assert row["then_id"].endswith(":T1") and row["result"] == "passed"
-    assert row["assertion"]["kind"] == "godog" and "noErrorResidue" in row["assertion"]["location"]
+    assert row["assertion"]["kind"] == "playwright" and "noErrorResidue" in row["assertion"]["location"]
     assert g.bdd_matrix_verdict(m) == "pass"
 
 def test_then_matrix_unbound_is_red():
