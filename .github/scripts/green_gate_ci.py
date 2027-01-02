@@ -413,11 +413,11 @@ def bdd_gate(base):
     count = bdd_scenario_count("bdd-artifacts/cucumber.json")
     scenarios = _bdd_scenarios("bdd-artifacts/cucumber.json")
     matrix = bdd_then_matrix(".", "bdd-artifacts/cucumber.json")
-    Path("bdd-artifacts/then-assertion-matrix.json").write_text(
-        json.dumps(matrix, ensure_ascii=False, indent=1))
     trace = bdd_trace(matrix, scenario_count=count)
-    Path("bdd-artifacts/bdd-trace.json").write_text(
-        json.dumps(trace, ensure_ascii=False, indent=1))
+    for name, obj in (("then-assertion-matrix.json", matrix),
+                      ("bdd-trace.json", trace)):
+        Path("bdd-artifacts", name).write_text(
+            json.dumps(obj, ensure_ascii=False, indent=1))
     ok = not drift and r["rc"] == 0 and bdd_count_verdict(count) == "pass" \
         and bdd_matrix_verdict(matrix) == "pass"
     gate = {"status": "pass" if ok else "fail", "rc": 0 if ok else 1,
