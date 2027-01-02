@@ -122,6 +122,8 @@ func main() {
 		cmdAccesskeyProbe(os.Args[2:])
 	case "smallfam-plan":
 		cmdSmallfamPlan(os.Args[2:])
+	case "data-api-contract":
+		cmdDataAPIContract(os.Args[2:])
 	case "canary-result":
 		cmdCanaryResult(os.Args[2:])
 	case "tasks":
