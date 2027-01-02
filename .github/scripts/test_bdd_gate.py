@@ -167,7 +167,7 @@ def test_bdd_trace_shared_assertion_counts_once():
     d = _matrix_tree(feature=FEATURE + '    And 渲染文本不含 "Error" 残留\n')
     m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"))
     t = g.bdd_trace(m, scenario_count=1)
-    assert t["coverage"]["total"] == 2 and t["coverage"]["bound"] == 1, t
+    assert t["coverage"]["total"] == 1 and t["coverage"]["bound"] == 1, t  # 相同Then去重不膨胀(契约§6)
 
 if __name__ == "__main__":
     for name, fn in sorted(dict(globals()).items()):
