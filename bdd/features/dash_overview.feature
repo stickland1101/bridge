@@ -11,3 +11,13 @@ Feature: dash 概览呈现
     Then 渲染文本不含 "Error" 残留
     And 渲染文本不含 "No Data" 残留
     And 截图 artifact 已保存
+
+  Scenario Outline: dash 概览残留词参数化
+    Given dash 概览页可达
+    When Playwright 打开 dash 概览并截图
+    Then 渲染文本不含 "<word>" 残留
+
+    Examples:
+      | word    |
+      | Error   |
+      | No Data |
