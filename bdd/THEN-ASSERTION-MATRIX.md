@@ -28,3 +28,13 @@ ci-envelope `bdd.then_matrix` 带同内容。任一 Then 无绑定或断言未�
 不给实现；step 作者盲写绑定断言（只见场景不见实现 diff）；实现者绿/蓝期
 禁改 .feature 与 step 断言（漂移三查 + 矩阵 result 机器判）。三者分离防
 Then 被实现反向改写、断言写成恒真。
+
+## 三层组合（2027-01-02 16:32 用户令）
+
+- 场景层：一条 Then 一个断言点；复合 Then 拆场景/拆 Then，不许一条 Then 塞多断言。
+- step 绑定层：矩阵记 Then→step；多 Then 共用同一断言 `bound` 只计一（去重计数），
+  `bound_rows` 记绑定行数，verdict 以 bound_rows=then_total 判全绑定。
+- 测试层：step 内调单元/集成/页面断言；红先写 step+断言、绿写实现、蓝不动 step。
+- Examples 表参数化（Scenario Outline 展开入矩阵）+ 边界喂 property 测覆盖不变量。
+- 分层断言：`assertion.layer` = S6-interface（页面/接口）/ S7-db-state（DB/状态）/
+  S8-page-text（页面文本）。
