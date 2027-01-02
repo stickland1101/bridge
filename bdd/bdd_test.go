@@ -47,8 +47,9 @@ func (s *dashState) openDashWithPlaywright() error {
 		return fmt.Errorf("playwright probe output not JSON: %v\n%s", err, out)
 	}
 	s.probe = &p
-	if p.Status != 200 {
-		return fmt.Errorf("dash status=%d want 200", p.Status)
+	// 生产 dash 已上登录锁: 401 登录页是预期呈现面 (S8), 文本断言照跑; 其余非200红
+	if p.Status != 200 && p.Status != 401 {
+		return fmt.Errorf("dash status=%d want 200|401(login)", p.Status)
 	}
 	return nil
 }

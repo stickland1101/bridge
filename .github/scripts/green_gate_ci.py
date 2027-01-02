@@ -220,7 +220,7 @@ def _wiring():
     return {"caller_refs": [
         ".github/scripts/green_gate_ci.py trunk_drills_gate() in main, ci-envelope trunk_gate_11",
         ".github/workflows/trunk-gate.yml scripts/trunk-gate-11/runner.py all",
-        ".github/scripts/green_gate_ci.py bdd_gate() in extra_gates, ci-envelope bdd{feature_hash,scenario_count,scenarios}"]}
+        ".github/scripts/green_gate_ci.py bdd_gate() in extra_gates, ci-envelope bdd{feature_hash,scenario_count,scenarios,then_matrix}"]}
 
 
 # --- BDD 外环 (2027-01-01 路3): godog Strict + cucumber JSON + 漂移三查 ---
@@ -288,6 +288,89 @@ def _bdd_scenarios(cucumber_json):
             for feat in data for el in feat.get("elements", [])
             if el.get("type") == "scenario"]
 
+# --- Then->断言追溯矩阵 (2027-01-02 BDD机器化, 契约 bdd/THEN-ASSERTION-MATRIX.md) ---
+def _bdd_then_steps(root="."):
+    """feature Then 段步骤 (Then + 其后 And/But), 带 scenario/feature 归属."""
+    out = []
+    for f in bdd_feature_files(root):
+        scenario, in_then, idx = "", False, 0
+        for line in Path(f).read_text().splitlines():
+            m = re.match(r"\s*Scenario:\s*(.*\S)\s*$", line)
+            if m:
+                scenario, in_then, idx = m.group(1), False, 0
+                continue
+            m = re.match(r"\s*(Given|When|Then|And|But)\s+(.*\S)\s*$", line)
+            if not m:
+                continue
+            kw, text = m.group(1), m.group(2)
+            if kw == "Then":
+                in_then = True
+            elif kw in ("Given", "When"):
+                in_then = False
+            if in_then:
+                idx += 1
+                out.append({"then_id": f"{Path(f).stem}:{scenario}:T{idx}",
+                            "scenario": scenario, "feature": f, "then_text": text})
+    return out
+
+def _bdd_step_bindings(root="."):
+    """ctx.Step pattern -> handler 位置 (file:func), 断言位置单一真相."""
+    bindings = []
+    for go in sorted(Path(root, "bdd").glob("*_test.go")):
+        text = go.read_text()
+        for pat, handler in re.findall(r"ctx\.Step\(`([^`]+)`,\s*([\w.]+)\)", text):
+            fn = handler.split(".")[-1]
+            kind = "playwright" if "playwright" in pat.lower() or "渲染文本" in pat or "截图" in pat else "godog"
+            if "snapshot" in pat.lower():
+                kind = "snapshot"
+            bindings.append({"pattern": pat, "kind": kind,
+                             "location": f"{go}:{fn}"})
+    return bindings
+
+def _bdd_cucumber_results(cucumber_json):
+    """cucumber JSON step name -> status (断言是否真跑)."""
+    try:
+        data = json.loads(Path(cucumber_json).read_text())
+    except Exception:
+        return {}
+    return {st.get("name"): (st.get("result") or {}).get("status")
+            for feat in data for el in feat.get("elements", [])
+            if el.get("type") == "scenario" for st in el.get("steps", [])}
+
+def bdd_then_matrix(root=".", cucumber_json="bdd-artifacts/cucumber.json", run_id=None):
+    """Then->断言追溯矩阵 v1: 每条 Then 绑定+执行结果, 覆盖率机器判."""
+    bindings, results = _bdd_step_bindings(root), _bdd_cucumber_results(cucumber_json)
+    rows = []
+    for t in _bdd_then_steps(root):
+        hit = next((b for b in bindings if re.match(b["pattern"], t["then_text"])), None)
+        if hit is None:
+            rows.append({**t, "assertion": None, "result": "unbound"})
+            continue
+        status = results.get(t["then_text"])
+        result = {"passed": "passed", "failed": "failed"}.get(status, "not_run")
+        rows.append({**t, "assertion": {"kind": hit["kind"], "location": hit["location"],
+                                        "pattern": hit["pattern"]}, "result": result})
+    return {"schema": "then-assertion-matrix/v1", "feature_hash": bdd_feature_hash(root),
+            "run_id": run_id or os.environ.get("GITHUB_RUN_ID"),
+            "coverage": _bdd_matrix_coverage(rows), "rows": rows}
+
+def _bdd_matrix_coverage(rows):
+    total = len(rows)
+    passed = sum(1 for r in rows if r["result"] == "passed")
+    return {"then_total": total,
+            "bound": sum(1 for r in rows if r["assertion"]),
+            "executed": sum(1 for r in rows if r["result"] in ("passed", "failed")),
+            "passed": passed,
+            "coverage_pct": round(100.0 * passed / total, 1) if total else 0.0}
+
+def bdd_matrix_verdict(matrix):
+    """任一 Then 无绑定/未跑/失败或 0 Then = 红 (防假绿)."""
+    cov = matrix.get("coverage") or {}
+    ok = cov.get("then_total", 0) > 0 and cov.get("bound") == cov.get("then_total") \
+        and cov.get("executed") == cov.get("then_total") and cov.get("passed") == cov.get("then_total")
+    return "pass" if ok else "fail"
+
+
 def bdd_gate(base):
     """caller: 漂移三查 + godog 真跑 (Playwright dash 场景) + cucumber JSON 计数."""
     if not Path("bdd/features").is_dir():
@@ -298,12 +381,19 @@ def bdd_gate(base):
     r = run("go test -tags bdd ./bdd -run TestBDD -count=1", timeout=600, stage="bdd-godog")
     count = bdd_scenario_count("bdd-artifacts/cucumber.json")
     scenarios = _bdd_scenarios("bdd-artifacts/cucumber.json")
-    ok = not drift and r["rc"] == 0 and bdd_count_verdict(count) == "pass"
+    matrix = bdd_then_matrix(".", "bdd-artifacts/cucumber.json")
+    Path("bdd-artifacts/then-assertion-matrix.json").write_text(
+        json.dumps(matrix, ensure_ascii=False, indent=1))
+    ok = not drift and r["rc"] == 0 and bdd_count_verdict(count) == "pass" \
+        and bdd_matrix_verdict(matrix) == "pass"
     gate = {"status": "pass" if ok else "fail", "rc": 0 if ok else 1,
             "feature_hash": bdd_feature_hash("."), "scenario_count": count,
             "scenarios": scenarios, "drift": drift,
             "screenshot": "bdd-artifacts/dash-overview.png",
             "cucumber_json": "bdd-artifacts/cucumber.json",
+            "then_matrix": {"path": "bdd-artifacts/then-assertion-matrix.json",
+                            "schema": matrix["schema"], "coverage": matrix["coverage"],
+                            "rows": matrix["rows"]},
             "out": r["out"][-2000:]}
     print(f"[green-gate] bdd_gate status={gate['status']} scenario_count={count} "
           f"feature_hash={gate['feature_hash'][:12]} drift={drift}", flush=True)
