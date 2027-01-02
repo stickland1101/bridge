@@ -15,6 +15,7 @@ on:
       gate_mode: {description: "fast|full", default: "full"}
       mutation_pkgs: {description: "变异包(逗号分隔,空=改动包)", default: ""}
       mutation_threshold: {description: "变异分数门槛%", default: "90"}
+      bdd_dash_url: {description: "BDD dash 生产页面URL(空=本地fixture)", default: ""}
 permissions: {contents: read}
 concurrency:
   # 快道按 branch 取消旧 run 只测最新; 慢道按 head branch 同理 (event 分组防快道取消慢道)
@@ -226,6 +227,7 @@ jobs:
           MUTATION_THRESHOLD: ${{ inputs.mutation_threshold || '90' }}
           SKIP_COVER_ENFORCE: "1"
           SKIP_COVER_BUDGET: "3"
+          BDD_DASH_URL: ${{ inputs.bdd_dash_url || '' }}
         continue-on-error: true
         run: python3 .github/scripts/green_gate_ci.py
       - name: upload ci-envelope
