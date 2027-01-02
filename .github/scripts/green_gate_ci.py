@@ -350,16 +350,18 @@ def bdd_then_matrix(root=".", cucumber_json="bdd-artifacts/cucumber.json", run_i
         result = {"passed": "passed", "failed": "failed"}.get(status, "not_run")
         rows.append({**t, "assertion": {"kind": hit["kind"], "location": hit["location"],
                                         "pattern": hit["pattern"]}, "result": result})
-    total = len(rows)
-    bound = sum(1 for r in rows if r["assertion"])
-    executed = sum(1 for r in rows if r["result"] in ("passed", "failed"))
-    passed = sum(1 for r in rows if r["result"] == "passed")
     return {"schema": "then-assertion-matrix/v1", "feature_hash": bdd_feature_hash(root),
             "run_id": run_id or os.environ.get("GITHUB_RUN_ID"),
-            "coverage": {"then_total": total, "bound": bound, "executed": executed,
-                         "passed": passed,
-                         "coverage_pct": round(100.0 * passed / total, 1) if total else 0.0},
-            "rows": rows}
+            "coverage": _bdd_matrix_coverage(rows), "rows": rows}
+
+def _bdd_matrix_coverage(rows):
+    total = len(rows)
+    passed = sum(1 for r in rows if r["result"] == "passed")
+    return {"then_total": total,
+            "bound": sum(1 for r in rows if r["assertion"]),
+            "executed": sum(1 for r in rows if r["result"] in ("passed", "failed")),
+            "passed": passed,
+            "coverage_pct": round(100.0 * passed / total, 1) if total else 0.0}
 
 def bdd_matrix_verdict(matrix):
     """任一 Then 无绑定/未跑/失败或 0 Then = 红 (防假绿)."""
