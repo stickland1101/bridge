@@ -294,8 +294,20 @@ def _bdd_then_steps(root="."):
     out = []
     for f in bdd_feature_files(root):
         scenario, in_then, idx = "", False, 0
-        for line in Path(f).read_text().splitlines():
-            m = re.match(r"\s*Scenario:\s*(.*\S)\s*$", line)
+        lines = Path(f).read_text().splitlines()
+        examples, in_examples = [], False
+        for line in lines:
+            if re.match(r"\s*Examples:", line):
+                in_examples = True
+                continue
+            if in_examples:
+                cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                if len(cells) >= 1 and cells[0] and set(cells[0]) != {"-"}:
+                    examples.append(cells)
+        ex_rows = examples[1:] if len(examples) > 1 else []
+        ex_head = examples[0] if examples else []
+        for line in lines:
+            m = re.match(r"\s*Scenario(?: Outline)?:\s*(.*\S)\s*$", line)
             if m:
                 scenario, in_then, idx = m.group(1), False, 0
                 continue
@@ -308,9 +320,18 @@ def _bdd_then_steps(root="."):
             elif kw in ("Given", "When"):
                 in_then = False
             if in_then:
-                idx += 1
-                out.append({"then_id": f"{Path(f).stem}:{scenario}:T{idx}",
-                            "scenario": scenario, "feature": f, "then_text": text})
+                variants = [text]
+                if ex_rows and "<" in text:
+                    variants = []
+                    for row in ex_rows:
+                        v = text
+                        for k, val in zip(ex_head, row):
+                            v = v.replace(f"<{k}>", val)
+                        variants.append(v)
+                for v in variants:
+                    idx += 1
+                    out.append({"then_id": f"{Path(f).stem}:{scenario}:T{idx}",
+                                "scenario": scenario, "feature": f, "then_text": v})
     return out
 
 def _bdd_step_bindings(root="."):
@@ -348,7 +369,8 @@ def bdd_then_matrix(root=".", cucumber_json="bdd-artifacts/cucumber.json", run_i
             continue
         status = results.get(t["then_text"])
         result = {"passed": "passed", "failed": "failed"}.get(status, "not_run")
-        rows.append({**t, "assertion": {"kind": hit["kind"], "location": hit["location"],
+        layer = {"playwright": "S8-page-text", "snapshot": "S7-db-state"}.get(hit["kind"], "S6-interface")
+        rows.append({**t, "assertion": {"kind": hit["kind"], "layer": layer, "location": hit["location"],
                                         "pattern": hit["pattern"]}, "result": result})
     return {"schema": "then-assertion-matrix/v1", "feature_hash": bdd_feature_hash(root),
             "run_id": run_id or os.environ.get("GITHUB_RUN_ID"),
@@ -358,7 +380,8 @@ def _bdd_matrix_coverage(rows):
     total = len(rows)
     passed = sum(1 for r in rows if r["result"] == "passed")
     return {"then_total": total,
-            "bound": sum(1 for r in rows if r["assertion"]),
+            "bound": len({r["assertion"]["location"] for r in rows if r["assertion"]}),
+            "bound_rows": sum(1 for r in rows if r["assertion"]),
             "executed": sum(1 for r in rows if r["result"] in ("passed", "failed")),
             "passed": passed,
             "coverage_pct": round(100.0 * passed / total, 1) if total else 0.0}
@@ -366,7 +389,7 @@ def _bdd_matrix_coverage(rows):
 def bdd_matrix_verdict(matrix):
     """任一 Then 无绑定/未跑/失败或 0 Then = 红 (防假绿)."""
     cov = matrix.get("coverage") or {}
-    ok = cov.get("then_total", 0) > 0 and cov.get("bound") == cov.get("then_total") \
+    ok = cov.get("then_total", 0) > 0 and cov.get("bound_rows", cov.get("bound")) == cov.get("then_total") \
         and cov.get("executed") == cov.get("then_total") and cov.get("passed") == cov.get("then_total")
     return "pass" if ok else "fail"
 
