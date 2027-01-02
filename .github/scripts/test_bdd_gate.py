@@ -65,6 +65,45 @@ def test_scenario_count_zero_is_fail():
     assert g.bdd_scenario_count(str(p)) == 1
     assert g.bdd_count_verdict(1) == "pass"
 
+# --- Then->断言追溯矩阵 (2027-01-02 BDD机器化) ---
+CUCUMBER = [{"name": "dash 概览呈现", "elements": [{"name": "dash 概览无残留", "type": "scenario", "steps": [
+    {"name": "dash 概览页可达", "result": {"status": "passed"}},
+    {"name": "Playwright 打开 dash 概览并截图", "result": {"status": "passed"}},
+    {"name": "渲染文本不含 \"Error\" 残留", "result": {"status": "passed"}}]}]}]
+
+def _matrix_tree(feature=FEATURE, steps=STEPS_GO, cucumber=CUCUMBER):
+    d = _tree(feature, steps)
+    (d / "bdd-artifacts").mkdir(exist_ok=True)
+    (d / "bdd-artifacts" / "cucumber.json").write_text(json.dumps(cucumber))
+    return d
+
+def test_then_matrix_full_coverage():
+    d = _matrix_tree()
+    m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"), run_id="42")
+    assert m["schema"] == "then-assertion-matrix/v1" and m["run_id"] == "42"
+    assert m["coverage"] == {"then_total": 1, "bound": 1, "executed": 1, "passed": 1, "coverage_pct": 100.0}, m
+    row = m["rows"][0]
+    assert row["then_id"].endswith(":T1") and row["result"] == "passed"
+    assert row["assertion"]["kind"] == "godog" and "noErrorResidue" in row["assertion"]["location"]
+    assert g.bdd_matrix_verdict(m) == "pass"
+
+def test_then_matrix_unbound_is_red():
+    d = _matrix_tree(feature=FEATURE + '    And 未绑定的Then\n')
+    m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"))
+    assert any(r["result"] == "unbound" for r in m["rows"]), m
+    assert g.bdd_matrix_verdict(m) == "fail"
+
+def test_then_matrix_not_run_is_red():
+    d = _matrix_tree(cucumber=[])
+    m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"))
+    assert m["rows"] and all(r["result"] == "not_run" for r in m["rows"]), m
+    assert g.bdd_matrix_verdict(m) == "fail"
+
+def test_then_matrix_zero_then_is_fail():
+    d = _matrix_tree(feature="Feature: x\n  Scenario: y\n    Given dash 概览页可达\n")
+    m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"))
+    assert m["coverage"]["then_total"] == 0 and g.bdd_matrix_verdict(m) == "fail"
+
 if __name__ == "__main__":
     for name, fn in sorted(dict(globals()).items()):
         if name.startswith("test_"):
