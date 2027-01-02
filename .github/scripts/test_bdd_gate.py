@@ -104,6 +104,33 @@ def test_then_matrix_zero_then_is_fail():
     m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"))
     assert m["coverage"]["then_total"] == 0 and g.bdd_matrix_verdict(m) == "fail"
 
+
+def test_bdd_trace_schema_full_bound():
+    d = _matrix_tree()
+    m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"), run_id="42")
+    t = g.bdd_trace(m, scenario_count=1)
+    assert t["schema_version"] == 1 and t["scenario_count"] == 1
+    assert t["coverage"] == {"bound": 1, "total": 1, "pct": 100.0}, t
+    assert t["unbound"] == []
+    b = t["bindings"][0]
+    assert b["status"] == "pass" and b["then"]
+    a = b["assertion"]
+    assert a["kind"] == "playwright" and a["file"].endswith("bdd_test.go")
+    assert isinstance(a["line"], int) and a["line"] > 0 and a["name"] == "noErrorResidue", a
+
+def test_bdd_trace_unbound_not_bound():
+    d = _matrix_tree(feature=FEATURE + '    And 未绑定的Then\n')
+    m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"))
+    t = g.bdd_trace(m, scenario_count=1)
+    assert t["coverage"]["total"] == 2 and t["coverage"]["bound"] == 1, t
+    assert len(t["unbound"]) == 1
+
+def test_bdd_trace_shared_assertion_counts_once():
+    d = _matrix_tree(feature=FEATURE + '    And 渲染文本不含 "Error" 残留\n')
+    m = g.bdd_then_matrix(str(d), str(d / "bdd-artifacts" / "cucumber.json"))
+    t = g.bdd_trace(m, scenario_count=1)
+    assert t["coverage"]["total"] == 2 and t["coverage"]["bound"] == 1, t
+
 if __name__ == "__main__":
     for name, fn in sorted(dict(globals()).items()):
         if name.startswith("test_"):
