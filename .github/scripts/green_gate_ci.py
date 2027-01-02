@@ -396,20 +396,34 @@ def _bdd_matrix_coverage(rows):
 def bdd_trace(matrix, scenario_count=None, row_id=None):
     """契约 bdd-trace.json v1: Then->断言 bindings, bound=pass且断言点唯一数
     (多Then共用同一断言点不计bound, 与validator R15同口径)."""
-    bindings, unbound, seen = [], [], set()
+    # 契约§6: Examples参数化bound按Then计不膨胀 -> 相同Then+断言去重;
+    # 同handler不同参数(Error/No Data)断言名带参数区分断言点.
+    rows, dedup = [], set()
     for r in matrix.get("rows") or []:
+        a = r.get("assertion") or {}
+        key = (r.get("then_text"), a.get("file"), a.get("line"), a.get("name"))
+        if key not in dedup:
+            dedup.add(key); rows.append(r)
+    from collections import Counter
+    shared = Counter((r["assertion"].get("file"), r["assertion"].get("line"),
+                      r["assertion"].get("name")) for r in rows if r.get("assertion"))
+    bindings, unbound, seen = [], [], set()
+    for r in rows:
         a = r.get("assertion")
         if not a:
             unbound.append({"scenario_id": r.get("then_id"), "then": r.get("then_text")})
             continue
         status = "pass" if r.get("result") == "passed" else "fail"
+        name = a.get("name")
+        if shared[(a.get("file"), a.get("line"), name)] > 1:
+            name = f"{name}[{r.get('then_text')}]"
         if status == "pass":
-            seen.add((a.get("file"), a.get("line"), a.get("name")))
+            seen.add((a.get("file"), a.get("line"), name))
         bindings.append({"scenario_id": r.get("then_id"), "then": r.get("then_text"),
                          "assertion": {"kind": a.get("kind"), "file": a.get("file"),
-                                       "line": a.get("line"), "name": a.get("name")},
+                                       "line": a.get("line"), "name": name},
                          "status": status})
-    total = len(matrix.get("rows") or [])
+    total = len(rows)
     bound = len(seen)
     return {"schema_version": 1, "row_id": row_id or os.environ.get("ROW_ID"),
             "then_hash": matrix.get("feature_hash"), "feature_hash": matrix.get("feature_hash"),
