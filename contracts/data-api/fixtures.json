@@ -1,0 +1,10 @@
+[
+{"name":"happy","owner":"o1","kind":"task","op":"append","idempotency_key":"k1","items":[{"id":"t1"}],"grant":{"owner":"o1","kinds":["task"],"ops":["append"]},"audit_up":true,"surface":"data","seen_keys":[]},
+{"name":"idor","owner":"o2","kind":"task","op":"append","idempotency_key":"k2","items":[{"id":"t1"}],"grant":{"owner":"o1","kinds":["task"],"ops":["append"]},"audit_up":true,"surface":"data","seen_keys":[]},
+{"name":"kind_confusion","owner":"o1","kind":"envelope","op":"append","idempotency_key":"k3","items":[{"id":"e1"}],"grant":{"owner":"o1","kinds":["task"],"ops":["append"]},"audit_up":true,"surface":"data","seen_keys":[]},
+{"name":"redact_hit","owner":"o1","kind":"task","op":"append","idempotency_key":"k4","items":[{"id":"t2","secret":"REDACT_ME"}],"grant":{"owner":"o1","kinds":["task"],"ops":["append"]},"audit_up":true,"surface":"data","seen_keys":[]},
+{"name":"audit_down","owner":"o1","kind":"task","op":"append","idempotency_key":"k5","items":[{"id":"t3"}],"grant":{"owner":"o1","kinds":["task"],"ops":["append"]},"audit_up":false,"surface":"data","seen_keys":[]},
+{"name":"admin_404","owner":"o1","kind":"task","op":"admin","idempotency_key":"k6","items":[{"id":"t4"}],"grant":{"owner":"o1","kinds":["task"],"ops":["admin"]},"audit_up":true,"surface":"admin","seen_keys":[]},
+{"name":"idempotent_replay","owner":"o1","kind":"task","op":"append","idempotency_key":"k1","items":[{"id":"t1"}],"grant":{"owner":"o1","kinds":["task"],"ops":["append"]},"audit_up":true,"surface":"data","seen_keys":["k1"]},
+{"name":"empty_batch","owner":"o1","kind":"task","op":"append","idempotency_key":"k7","items":[],"grant":{"owner":"o1","kinds":["task"],"ops":["append"]},"audit_up":true,"surface":"data","seen_keys":[]}
+]

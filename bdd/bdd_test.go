@@ -54,6 +54,17 @@ func (s *dashState) openDashWithPlaywright() error {
 	return nil
 }
 
+func (s *dashState) noResidueWord(word string) error {
+	hits := s.probe.ErrorHits
+	if word == "No Data" {
+		hits = s.probe.NoDataHits
+	}
+	if len(hits) > 0 {
+		return fmt.Errorf("dash 渲染文本含 %s 残留: %v excerpt=%s", word, hits, s.probe.TextExcerpt)
+	}
+	return nil
+}
+
 func (s *dashState) noErrorResidue() error {
 	if len(s.probe.ErrorHits) > 0 {
 		return fmt.Errorf("dash 渲染文本含 Error 残留: %v excerpt=%s", s.probe.ErrorHits, s.probe.TextExcerpt)
@@ -82,8 +93,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	s := &dashState{}
 	ctx.Step(`^dash 概览页可达$`, s.dashReachable)
 	ctx.Step(`^Playwright 打开 dash 概览并截图$`, s.openDashWithPlaywright)
-	ctx.Step(`^渲染文本不含 "Error" 残留$`, s.noErrorResidue)
-	ctx.Step(`^渲染文本不含 "No Data" 残留$`, s.noNoDataResidue)
+	ctx.Step(`^渲染文本不含 "([^"]+)" 残留$`, s.noResidueWord)
 	ctx.Step(`^截图 artifact 已保存$`, s.screenshotSaved)
 }
 
